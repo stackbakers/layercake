@@ -1,10 +1,14 @@
 # vim: set ft=sh:
-#!/bin/sh
-
-SRC=/media/jrk/disk
-DST=/data/jrk/photos
+#!/bin/sh -x
 
 cmd=$1
+
+usage()
+{
+  cat << EOF
+  $0 [help|import] \$src \$dst
+EOF
+}
 
 recursiveCopy()
 {
@@ -34,9 +38,18 @@ recursiveCopy()
 
 }
 
-if [ "$cmd" = "import" ]; then
-  src=${2:-${SRC}}
-  dst=${3:-${DST}}
+if [ "$cmd" = "help" ]; then
+  usage
+  exit 0
+
+elif [ "$cmd" = "import" ]; then
+  if [ $# -ne 3 ]; then
+    usage
+    exit 1
+  fi
+
+  src=${2}
+  dst=${3}
 
   for ext in arw; do
     recursiveCopy $ext $src $dst
@@ -45,58 +58,3 @@ if [ "$cmd" = "import" ]; then
 else
   exit 1
 fi
-
-
-
-#   src=${2:-${SRC}}
-#   dst=${3:-${DST}}
-#
-#   datetime=$(date -Iseconds)
-#   import=import_${datetime}
-#
-#   echo -n "Import from \"${src}\" to \"${dst}\" [y/n]? "
-#   read yesno
-#   [ "${yesno}" = "y" ] || exit 0
-#
-#   # create unique import directory
-#   # mkdir "${dst}/${import}"
-#
-#   # echo "rsync -a $src $dst"
-#   # rsync --progress -a "${src}/" "${dst}/${import}"
-#
-#   # echo "cd $dst"
-#   # cd "$dst"
-#
-#   # # echo "exiftool .."
-#   # exiftool -r \
-#   #   '-filename<${datetimeoriginal}%+4c.${filetypeextension}' \
-#   #   '-filename<${datetimeoriginal}_${imagecount}%+4c.${filetypeextension}' \
-#   #   '-filename<${datetimeoriginal}_${filenumber}%+4c.${filetypeextension}' \
-#   #   -d '%Y/%m/%d/%FT%T%z' "${dst}/${import}"
-#
-#   # cd "${dst}/${import}"
-#
-#   # echo "exiftool .."
-#   # exiftool -r \
-#   #   '-filename<${datetimeoriginal}.${filetypeextension}' \
-#   #   '-filename<${datetimeoriginal}_${imagecount}.${filetypeextension}' \
-#   #   '-filename<${datetimeoriginal}_${filenumber}.${filetypeextension}' \
-#   #   -d "%Y/%m/%d/%FT%T%z" -o "${dst}" "${src}"
-#
-#   # A7RII specific
-#   exiftool -r \
-#     '-filename<${datetimeoriginal}_${FileName;s/.*DSC//;s/\.ARW//}.${filetypeextension}' \
-#     -d '%Y/%m/%d/%FT%T%z' -o "${dst}" "${src}"
-#
-#   # rsync --progress -a "${src}/" "${dst}/${import}"
-#
-#   # echo "rmdir $src"
-#   # rmdir "${dst}/${import}"
-#
-# else
-#   exit 1
-# fi
-#
-# # timelapse stuff
-# # i=0; for jpg in *.jpg; do mv -i $jpg $(printf '%04d' $i).jpg; i=$((i+1)); done
-# # ffmpeg -framerate 18 -f image2 -i '%04d.png' -an -vcodec libx264 -pix_fmt yuv420p -crf 17 -tune film -preset veryslow 2018-03-30_sunset_tauchersreuth_crf_17_tune_film_preset_veryslow_yuv240p.mp4
