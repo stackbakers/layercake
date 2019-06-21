@@ -22,11 +22,6 @@ recursiveCopy()
     *)   op=DateTimeOriginal
   esac
 
-  # # A7RII specific
-  # exiftool -r \
-  #   '-filename<${datetimeoriginal}_${FileName;s/.*DSC//;s/\.ARW//}.${filetypeextension}' \
-  #   -d '%Y/%m/%d/%FT%T%z' -o "${dst}" "${src}"
-
   # -P: preserve file modification date / time
   # -r: recursive
   # -ext ${EXT}: scan only for files extension ${EXT}
