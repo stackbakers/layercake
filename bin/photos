@@ -1,66 +1,102 @@
+# vim: set ft=sh:
 #!/bin/sh
 
-set -e
+SRC=/media/jrk/disk
+DST=/data/jrk/photos
 
-SRC=/run/media/jrk/disk/DCIM/100MSDCF
-DST=/data/photos
+cmd=$1
 
-arg=$1
+recursiveCopy()
+{
+  ext=$1
+  src=$2
+  dst=$3
 
-if [ "$arg" = "import" ]; then
+  case $ext in
+    arw) op=DateTimeOriginal
+    ;;
+    *)   op=DateTimeOriginal
+  esac
+
+  # # A7RII specific
+  # exiftool -r \
+  #   '-filename<${datetimeoriginal}_${FileName;s/.*DSC//;s/\.ARW//}.${filetypeextension}' \
+  #   -d '%Y/%m/%d/%FT%T%z' -o "${dst}" "${src}"
+
+  # -P: preserve file modification date / time
+  # -r: recursive
+  # -ext ${EXT}: scan only for files extension ${EXT}
+  # -o ${dst}: copy instead of move, where ${dst} is a dummy directory
+  exiftool -v -P -r -ext ${ext} -o ${dst} \
+    -d "${dst}/%Y/%m/%d/%FT%T%z" \
+    "-filename<\${${op}}_\${FileName;s/.*DSC//;s/\..*//}.%le" \
+    ${src}
+
+}
+
+if [ "$cmd" = "import" ]; then
   src=${2:-${SRC}}
   dst=${3:-${DST}}
 
-  datetime=$(date -Iseconds)
-  import=import_${datetime}
-
-  # pre_number=$(snapper -c data create -p -c empty-pre-post -t pre -d "Pre import ${datetime}")
-
-  # trap 'snapper -c data create -c empty-pre-post -t post --pre-number ${pre_number} -d "Post import ${datetime}"' EXIT
-
-  echo -n "Import from \"${src}\" to \"${dst}\" [y/n]? "
-  read yesno
-  [ "${yesno}" = "y" ] || exit 0
-
-  # create unique import directory
-  # mkdir "${dst}/${import}"
-
-  # echo "rsync -a $src $dst"
-  # rsync --progress -a "${src}/" "${dst}/${import}"
-
-  # echo "cd $dst"
-  # cd "$dst"
-
-  # # echo "exiftool .."
-  # exiftool -r \
-  #   '-filename<${datetimeoriginal}%+4c.${filetypeextension}' \
-  #   '-filename<${datetimeoriginal}_${imagecount}%+4c.${filetypeextension}' \
-  #   '-filename<${datetimeoriginal}_${filenumber}%+4c.${filetypeextension}' \
-  #   -d '%Y/%m/%d/%FT%T%z' "${dst}/${import}"
-
-  # cd "${dst}/${import}"
-
-  # echo "exiftool .."
-  # exiftool -r \
-  #   '-filename<${datetimeoriginal}.${filetypeextension}' \
-  #   '-filename<${datetimeoriginal}_${imagecount}.${filetypeextension}' \
-  #   '-filename<${datetimeoriginal}_${filenumber}.${filetypeextension}' \
-  #   -d "%Y/%m/%d/%FT%T%z" -o "${dst}" "${src}"
-
-  # A7RII specific
-  exiftool -r \
-    '-filename<${datetimeoriginal}_${FileName;s/.*DSC//;s/\.ARW//}.${filetypeextension}' \
-    -d '%Y/%m/%d/%FT%T%z' -o "${dst}" "${src}"
-
-  # rsync --progress -a "${src}/" "${dst}/${import}"
-
-  # echo "rmdir $src"
-  # rmdir "${dst}/${import}"
+  for ext in arw; do
+    recursiveCopy $ext $src $dst
+  done
 
 else
   exit 1
 fi
 
-# timelapse stuff
-# i=0; for jpg in *.jpg; do mv -i $jpg $(printf '%04d' $i).jpg; i=$((i+1)); done
-# ffmpeg -framerate 18 -f image2 -i '%04d.png' -an -vcodec libx264 -pix_fmt yuv420p -crf 17 -tune film -preset veryslow 2018-03-30_sunset_tauchersreuth_crf_17_tune_film_preset_veryslow_yuv240p.mp4
+
+
+#   src=${2:-${SRC}}
+#   dst=${3:-${DST}}
+#
+#   datetime=$(date -Iseconds)
+#   import=import_${datetime}
+#
+#   echo -n "Import from \"${src}\" to \"${dst}\" [y/n]? "
+#   read yesno
+#   [ "${yesno}" = "y" ] || exit 0
+#
+#   # create unique import directory
+#   # mkdir "${dst}/${import}"
+#
+#   # echo "rsync -a $src $dst"
+#   # rsync --progress -a "${src}/" "${dst}/${import}"
+#
+#   # echo "cd $dst"
+#   # cd "$dst"
+#
+#   # # echo "exiftool .."
+#   # exiftool -r \
+#   #   '-filename<${datetimeoriginal}%+4c.${filetypeextension}' \
+#   #   '-filename<${datetimeoriginal}_${imagecount}%+4c.${filetypeextension}' \
+#   #   '-filename<${datetimeoriginal}_${filenumber}%+4c.${filetypeextension}' \
+#   #   -d '%Y/%m/%d/%FT%T%z' "${dst}/${import}"
+#
+#   # cd "${dst}/${import}"
+#
+#   # echo "exiftool .."
+#   # exiftool -r \
+#   #   '-filename<${datetimeoriginal}.${filetypeextension}' \
+#   #   '-filename<${datetimeoriginal}_${imagecount}.${filetypeextension}' \
+#   #   '-filename<${datetimeoriginal}_${filenumber}.${filetypeextension}' \
+#   #   -d "%Y/%m/%d/%FT%T%z" -o "${dst}" "${src}"
+#
+#   # A7RII specific
+#   exiftool -r \
+#     '-filename<${datetimeoriginal}_${FileName;s/.*DSC//;s/\.ARW//}.${filetypeextension}' \
+#     -d '%Y/%m/%d/%FT%T%z' -o "${dst}" "${src}"
+#
+#   # rsync --progress -a "${src}/" "${dst}/${import}"
+#
+#   # echo "rmdir $src"
+#   # rmdir "${dst}/${import}"
+#
+# else
+#   exit 1
+# fi
+#
+# # timelapse stuff
+# # i=0; for jpg in *.jpg; do mv -i $jpg $(printf '%04d' $i).jpg; i=$((i+1)); done
+# # ffmpeg -framerate 18 -f image2 -i '%04d.png' -an -vcodec libx264 -pix_fmt yuv420p -crf 17 -tune film -preset veryslow 2018-03-30_sunset_tauchersreuth_crf_17_tune_film_preset_veryslow_yuv240p.mp4
