@@ -3,6 +3,42 @@
 
 cmd=$1
 
+_makeThumbnail()
+{
+  img=$1
+  idx=$2
+  exiftool -preview:all -b -w "${idx}/%d/%f.jpg" ${img} \
+           -execute -tagsfromfile @ -srcfile "${idx}/%d/%f.jpg" ${img} \
+           -overwrite_original
+}
+
+_isAnnexRepository()
+{
+  dir=$1
+  cd ${dir}
+  git annex status 2>&1 >/dev/null
+  gitstatus=$?
+  cd - 2>&1 > /dev/null
+
+  return $gitstatus
+}
+
+_withImage()
+{
+  img=$1
+  shift
+  fn=$1
+  shift
+  params=$@
+
+  ispresent=$(git annex info --fast ${img} | grep 'present' | cut -d' ' -f2)
+  if [ ${ispresent} = 'true' ]; then
+    ${fn} ${img} ${params}
+  else
+    git annex get ${img} && ${fn} ${img} ${params}; git annex drop ${img}
+  fi
+}
+
 usage()
 {
   cat << EOF
@@ -33,6 +69,32 @@ recursiveCopy()
 
 }
 
+updateIndex()
+{
+  src=${1}
+  idx=${2}
+  # src=$(readlink -f $1)
+  # idx=$(readlink -f $2)
+
+  _isAnnexRepository ${src}
+  isrepo=$?
+  if [ ${isrepo} -ne 0 ]; then
+    echo "${src} is not a git annex repository. Quiting."
+    exit 1
+  fi
+
+  cd ${src}
+  cd $(git rev-parse --show-toplevel)
+
+  raws=$(find ${src} \( -iname '*.arw' -or -iname '*.nef' \) -and -not -path '*/.git*')
+
+  for raw in ${raws}; do
+    echo "$raw"
+    # echo "$src/$raw"
+    _withImage ${raw} _makeThumbnail ${idx}
+  done
+}
+
 if [ "$cmd" = "help" ]; then
   usage
   exit 0
@@ -50,6 +112,18 @@ elif [ "$cmd" = "import" ]; then
     recursiveCopy $ext $src $dst
   done
 
+elif [ "$cmd" = "index" ]; then
+  if [ $# -ne 3 ]; then
+    usage
+    exit 1
+  fi
+
+  src=${2}
+  idx=${3}
+
+  updateIndex ${src} ${idx}
+
 else
+  usage
   exit 1
 fi
