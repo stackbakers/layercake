@@ -89,8 +89,6 @@ updateIndex()
   raws=$(find ${src} \( -iname '*.arw' -or -iname '*.nef' \) -and -not -path '*/.git*')
 
   for raw in ${raws}; do
-    echo "$raw"
-    # echo "$src/$raw"
     _withImage ${raw} _makeThumbnail ${idx}
   done
 }
