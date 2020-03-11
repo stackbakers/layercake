@@ -48,9 +48,9 @@ EOF
 
 recursiveCopy()
 {
-  ext=$1
-  src=$2
-  dst=$3
+  ext=${1}
+  src=${2}
+  dst=${3}
 
   case $ext in
     arw) op=DateTimeOriginal
@@ -62,10 +62,11 @@ recursiveCopy()
   # -r: recursive
   # -ext ${EXT}: scan only for files extension ${EXT}
   # -o ${dst}: copy instead of move, where ${dst} is a dummy directory
+
   exiftool -v -P -r -ext ${ext} -o ${dst} \
     -d "${dst}/%Y/%m/%d/%FT%T%z" \
     "-filename<\${${op}}_\${FileName;s/.*DSC//;s/\..*//}.%le" \
-    ${src}
+    "${src}"
 
 }
 
@@ -107,7 +108,7 @@ elif [ "$cmd" = "import" ]; then
   dst=${3}
 
   for ext in arw; do
-    recursiveCopy $ext $src $dst
+    recursiveCopy "${ext}" "${src}" "${dst}"
   done
 
 elif [ "$cmd" = "index" ]; then
