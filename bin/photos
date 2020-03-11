@@ -2,6 +2,7 @@
 #!/bin/sh -x
 
 cmd=$1
+dry_run=false
 
 _makeThumbnail()
 {
@@ -63,10 +64,18 @@ recursiveCopy()
   # -ext ${EXT}: scan only for files extension ${EXT}
   # -o ${dst}: copy instead of move, where ${dst} is a dummy directory
 
-  exiftool -v -P -r -ext ${ext} -o ${dst} \
-    -d "${dst}/%Y/%m/%d/%FT%T%z" \
-    "-filename<\${${op}}_\${FileName;s/.*DSC//;s/\..*//}.%le" \
-    "${src}"
+  if [ ${dry_run} = true ]; then
+    echo "exiftool -v -P -r -ext ${ext} -o ${dst} \
+      -d \"${dst}/%Y/%m/%d/%FT%T%z\" \
+      \"-filename<\${${op}}_\${FileName;s/.*DSC//;s/\..*//}.%le\" \
+      \"${src}\""
+
+  else
+    exiftool -v -P -r -ext ${ext} -o ${dst} \
+      -d "${dst}/%Y/%m/%d/%FT%T%z" \
+      "-filename<\${${op}}_\${FileName;s/.*DSC//;s/\..*//}.%le" \
+      "${src}"
+  fi
 
 }
 
@@ -93,6 +102,12 @@ updateIndex()
     _withImage ${raw} _makeThumbnail ${idx}
   done
 }
+
+if [ "$cmd" = "--dry-run" ]; then
+  dry_run=true
+  shift
+  cmd=$1
+fi
 
 if [ "$cmd" = "help" ]; then
   usage
