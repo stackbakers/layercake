@@ -1,9 +1,6 @@
 # vim: set ft=sh:
 #!/bin/sh -x
 
-cmd=$1
-dry_run=false
-
 _makeThumbnail()
 {
   img=$1
@@ -49,9 +46,10 @@ EOF
 
 recursiveCopy()
 {
-  ext=${1}
-  src=${2}
-  dst=${3}
+  dry_run=${1}
+  ext=${2}
+  src=${3}
+  dst=${4}
 
   case $ext in
     arw) op=DateTimeOriginal
@@ -103,41 +101,49 @@ updateIndex()
   done
 }
 
-if [ "$cmd" = "--dry-run" ]; then
-  dry_run=true
-  shift
+main()
+{
   cmd=$1
-fi
+  dry_run=false
 
-if [ "$cmd" = "help" ]; then
-  usage
-  exit 0
+  if [ "$cmd" = "--dry-run" ]; then
+    dry_run=true
+    shift
+    cmd=$1
+  fi
 
-elif [ "$cmd" = "import" ]; then
-  if [ $# -ne 3 ]; then
+  if [ "$cmd" = "help" ]; then
+    usage
+    exit 0
+
+  elif [ "$cmd" = "import" ]; then
+    if [ $# -ne 3 ]; then
+      usage
+      exit 1
+    fi
+
+    src=${2}
+    dst=${3}
+
+    for ext in arw; do
+      recursiveCopy ${dry_run} "${ext}" "${src}" "${dst}"
+    done
+
+  elif [ "$cmd" = "index" ]; then
+    if [ $# -ne 3 ]; then
+      usage
+      exit 1
+    fi
+
+    src=${2}
+    idx=${3}
+
+    updateIndex ${src} ${idx}
+
+  else
     usage
     exit 1
   fi
+}
 
-  src=${2}
-  dst=${3}
-
-  for ext in arw; do
-    recursiveCopy "${ext}" "${src}" "${dst}"
-  done
-
-elif [ "$cmd" = "index" ]; then
-  if [ $# -ne 3 ]; then
-    usage
-    exit 1
-  fi
-
-  src=${2}
-  idx=${3}
-
-  updateIndex ${src} ${idx}
-
-else
-  usage
-  exit 1
-fi
+main ${@}
