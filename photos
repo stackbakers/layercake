@@ -70,7 +70,7 @@ recursiveCopy()
       \"${src}\""
 
   else
-    exiftool -P -r -ext ${ext} -o ${dst} \
+    exiftool -v -P -r -ext ${ext} -o ${dst} \
       -d "${dst}/%Y/%m/%d/%FT%T%z" \
       "-filename<\${${op}}_\${FileName;s/.*DSC//;s/\..*//}.%le" \
       "${src}"
