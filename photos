@@ -70,23 +70,17 @@ recursiveCopy()
       \"${src}\""
 
   else
-    exiftool -v -P -r -ext ${ext} -o ${dst} \
+    exiftool -v -P -r ${src} -ext ${ext} -o ${dst} \
       -d "${dst}/%Y/%m/%d/%FT%T%z" \
-      "-filename<\${${op}}_\${FileName;s/.*DSC//;s/\..*//}.%le" \
-      "${src}"
+      "-filename<\${${op}}_\${FileName;s/.*DSC//;s/\..*//}.%le"
   fi
 
   if [ ${preview} = true ]; then
-    dryrun=""
-    if [ ${dry_run} = true ]; then
-      dryrun="--dry-run"
-    fi
-
-    exiftool -r "${src}" -ext ${ext} \
+    exiftool -P -r "${src}" -ext ${ext} \
       -d "${dst}/%Y/%m/%d/%FT%T%z" \
       -p "\${${op}}_\${FileName;s/.*DSC//;tr/A-Z/a-z/}" \
       | while read f; do
-          generatePreviewView ${dryrun} false ${f}
+          generatePreviewView ${dry_run} false ${f}
         done
   fi
 
@@ -124,9 +118,7 @@ generatePreviewView()
   dst=${4}
 
   if [ "x${dst}x" = "xx" ]; then
-    echo "src: ${src}"
     dst=$(echo ${src} | sed 's/\.arw$/_preview\.jpg/')
-    echo "dst: ${dst}"
   fi
 
   cmd="exiftool -b -PreviewImage ${src} | \
@@ -143,6 +135,7 @@ generatePreviewView()
     return
   fi
 
+  echo "Generating ${dst} .."
   eval ${cmd}
 }
 
@@ -168,7 +161,7 @@ main()
     fi
 
     preview=false
-    if [ "${2}" = "--preview" ]; then
+    if [ "${2}" = "--previews" ]; then
       preview=true
       shift
     fi
