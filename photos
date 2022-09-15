@@ -47,9 +47,10 @@ EOF
 recursiveCopy()
 {
   dry_run=${1}
-  ext=${2}
-  src=${3}
-  dst=${4}
+  preview=${2}
+  ext=${3}
+  src=${4}
+  dst=${5}
 
   case $ext in
     arw) op=DateTimeOriginal
@@ -69,10 +70,24 @@ recursiveCopy()
       \"${src}\""
 
   else
-    exiftool -v -P -r -ext ${ext} -o ${dst} \
+    exiftool -P -r -ext ${ext} -o ${dst} \
       -d "${dst}/%Y/%m/%d/%FT%T%z" \
       "-filename<\${${op}}_\${FileName;s/.*DSC//;s/\..*//}.%le" \
       "${src}"
+  fi
+
+  if [ ${preview} = true ]; then
+    dryrun=""
+    if [ ${dry_run} = true ]; then
+      dryrun="--dry-run"
+    fi
+
+    exiftool -r "${src}" -ext ${ext} \
+      -d "${dst}/%Y/%m/%d/%FT%T%z" \
+      -p "\${${op}}_\${FileName;s/.*DSC//;tr/A-Z/a-z/}" \
+      | while read f; do
+          generatePreviewView ${dryrun} false ${f}
+        done
   fi
 
 }
@@ -101,6 +116,36 @@ updateIndex()
   done
 }
 
+generatePreviewView()
+{
+  dry_run=${1}
+  overwrite=${2}
+  src=${3}
+  dst=${4}
+
+  if [ "x${dst}x" = "xx" ]; then
+    echo "src: ${src}"
+    dst=$(echo ${src} | sed 's/\.arw$/_preview\.jpg/')
+    echo "dst: ${dst}"
+  fi
+
+  cmd="exiftool -b -PreviewImage ${src} | \
+       convert -quality 50 -scale 50% - ${dst}; \
+       exiftool -tagsfromfile ${src} -orientation -overwrite_original ${dst}"
+
+  if [ -f "${dst}" -a ! ${overwrite} = true ]; then
+    echo "Skipping ${dst} (use --overwrite)"
+    return
+  fi
+
+  if [ ${dry_run} = true ]; then
+    echo ${cmd}
+    return
+  fi
+
+  eval ${cmd}
+}
+
 main()
 {
   cmd=$1
@@ -117,17 +162,25 @@ main()
     exit 0
 
   elif [ "$cmd" = "import" ]; then
-    if [ $# -ne 3 ]; then
+    if [ $# -lt 3 ]; then
       usage
       exit 1
+    fi
+
+    preview=false
+    if [ "${2}" = "--preview" ]; then
+      preview=true
+      shift
     fi
 
     src=${2}
     dst=${3}
 
     for ext in arw; do
-      recursiveCopy ${dry_run} "${ext}" "${src}" "${dst}"
+      recursiveCopy ${dry_run} ${preview} "${ext}" "${src}" "${dst}"
     done
+
+  # elif [ "$cmd" = "timelapse" ]; then
 
   elif [ "$cmd" = "index" ]; then
     if [ $# -ne 3 ]; then
@@ -139,6 +192,23 @@ main()
     idx=${3}
 
     updateIndex ${src} ${idx}
+
+  elif [ "$cmd" = "preview" ]; then
+    if [ $# -lt 2 ]; then
+      usage
+      exit 1
+    fi
+
+    overwrite=false
+    if [ "${2}" = "--overwrite" ]; then
+      overwrite=true
+      shift
+    fi
+
+    src=${2}
+    dst=${3}
+
+    generatePreviewView ${dry_run} ${overwrite} "${src}" "${dst}"
 
   else
     usage
