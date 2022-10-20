@@ -53,7 +53,7 @@ recursiveCopy()
   dst=${5}
 
   case $ext in
-    arw) op=DateTimeOriginal
+    arw|dng) op=DateTimeOriginal
     ;;
     *)   op=DateTimeOriginal
   esac
@@ -66,19 +66,19 @@ recursiveCopy()
   if [ ${dry_run} = true ]; then
     echo "exiftool -v -P -r -ext ${ext} -o ${dst} \
       -d \"${dst}/%Y/%m/%d/%FT%T%z\" \
-      \"-filename<\${${op}}_\${FileName;s/.*DSC//;s/\..*//}.%le\" \
+      \"-filename<\${${op}}_\${FileName;s/.*(DSC|DJI_)//;s/\..*//}.%le\" \
       \"${src}\""
 
   else
     exiftool -v -P -r ${src} -ext ${ext} -o ${dst} \
       -d "${dst}/%Y/%m/%d/%FT%T%z" \
-      "-filename<\${${op}}_\${FileName;s/.*DSC//;s/\..*//}.%le"
+      "-filename<\${${op}}_\${FileName;s/.*(DSC|DJI_)//;s/\..*//}.%le"
   fi
 
   if [ ${preview} = true ]; then
     exiftool -P -r "${src}" -ext ${ext} \
       -d "${dst}/%Y/%m/%d/%FT%T%z" \
-      -p "\${${op}}_\${FileName;s/.*DSC//;tr/A-Z/a-z/}" \
+      -p "\${${op}}_\${FileName;s/.*(DSC|DJI_)//;tr/A-Z/a-z/}" \
       | while read f; do
           generatePreviewView ${dry_run} false ${f}
         done
@@ -118,7 +118,14 @@ generatePreviewView()
   dst=${4}
 
   if [ "x${dst}x" = "xx" ]; then
-    dst=$(echo ${src} | sed 's/\.arw$/_preview\.jpg/')
+    case $src in
+      *\.arw)
+        dst=$(echo ${src} | sed 's/\.arw$/_preview\.jpg/')
+        ;;
+      *\.dng)
+        dst=$(echo ${src} | sed 's/\.dng$/_preview\.jpg/')
+        ;;
+    esac
   fi
 
   cmd="exiftool -b -PreviewImage ${src} | \
@@ -169,7 +176,7 @@ main()
     src=${2}
     dst=${3}
 
-    for ext in arw; do
+    for ext in arw dng; do
       recursiveCopy ${dry_run} ${preview} "${ext}" "${src}" "${dst}"
     done
 
