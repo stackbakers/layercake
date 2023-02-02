@@ -75,7 +75,7 @@ recursiveCopy()
       "-filename<\${${op}}_\${FileName;s/.*(DSC|DJI_)//;s/\..*//}.%le"
   fi
 
-  if [ ${preview} = true ]; then
+  if [ ${ext} != 'jpg' -a ${preview} = true ]; then
     exiftool -P -r "${src}" -ext ${ext} \
       -d "${dst}/%Y/%m/%d/%FT%T%z" \
       -p "\${${op}}_\${FileName;s/.*(DSC|DJI_)//;tr/A-Z/a-z/}" \
@@ -176,7 +176,7 @@ main()
     src=${2}
     dst=${3}
 
-    for ext in arw dng; do
+    for ext in jpg arw dng; do
       recursiveCopy ${dry_run} ${preview} "${ext}" "${src}" "${dst}"
     done
 
