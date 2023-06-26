@@ -121,11 +121,18 @@ generatePreviewView()
     case $src in
       *\.arw)
         dst=$(echo ${src} | sed 's/\.arw$/_preview\.jpg/')
+        jpg=$(echo ${src} | sed 's/\.arw$/\.jpg/')
         ;;
       *\.dng)
         dst=$(echo ${src} | sed 's/\.dng$/_preview\.jpg/')
+        jpg=$(echo ${src} | sed 's/\.dng$/\.jpg/')
         ;;
     esac
+  fi
+
+  if [ -f "${jpg}" ]; then
+    echo "Found ${jpg} for ${src}. Skipping preview generation."
+    return
   fi
 
   cmd="exiftool -b -PreviewImage ${src} | \
