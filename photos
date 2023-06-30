@@ -65,19 +65,19 @@ recursiveCopy()
 
   if [ ${dry_run} = true ]; then
     echo "exiftool -v -P -r -ext ${ext} -o ${dst} \
-      -d \"${dst}/%Y/%m/%d/%FT%H-%M-%S%z\" \
+      -d \"${dst}/%Y/%m/%d/%FT%T%z\" \
       \"-filename<\${${op}}_\${FileName;s/.*(DSC|DJI_)//;s/\..*//}.%le\" \
       \"${src}\""
 
   else
     exiftool -v -P -r ${src} -ext ${ext} -o ${dst} \
-      -d "${dst}/%Y/%m/%d/%FT%H-%M-%S%z" \
+      -d "${dst}/%Y/%m/%d/%FT%T%z" \
       "-filename<\${${op}}_\${FileName;s/.*(DSC|DJI_)//;s/\..*//}.%le"
   fi
 
   if [ ${ext} != 'jpg' -a ${preview} = true ]; then
     exiftool -P -r "${src}" -ext ${ext} \
-      -d "${dst}/%Y/%m/%d/%FT%H-%M-%S%z" \
+      -d "${dst}/%Y/%m/%d/%FT%T%z" \
       -p "\${${op}}_\${FileName;s/.*(DSC|DJI_)//;tr/A-Z/a-z/}" \
       | while read f; do
           generatePreviewView ${dry_run} false ${f}
