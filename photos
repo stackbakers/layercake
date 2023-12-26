@@ -183,7 +183,7 @@ main()
     src=${2}
     dst=${3}
 
-    for ext in jpg arw dng; do
+    for ext in jpg arw dng nef; do
       recursiveCopy ${dry_run} ${preview} "${ext}" "${src}" "${dst}"
     done
 
