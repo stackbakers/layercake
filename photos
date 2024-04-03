@@ -13,10 +13,8 @@ _makeThumbnail()
 _isAnnexRepository()
 {
   dir=$1
-  cd ${dir}
-  git annex status 2>&1 >/dev/null
+  git -C ${dir} annex status 2>&1 >/dev/null
   gitstatus=$?
-  cd - 2>&1 > /dev/null
 
   return $gitstatus
 }
@@ -42,6 +40,83 @@ usage()
   cat << EOF
   $0 [help|import] \$src \$dst
 EOF
+}
+
+rsyncCopy()
+{
+  dry_run=${1}
+  srcdir=${2}
+  dstdir=${3}
+
+  dry_run_flag=''
+  if [ ${dry_run} = true ]; then
+    dry_run_flag='--dry_run'
+  fi
+
+  srcdir_name=$(basename ${srcdir})
+  srcdate_epoch=$(stat -c '%Y' ${srcdir})
+  srcdate_dirfmt=$(date -d "@${srcdate_epoch}" '+%FT%H-%M-%S')
+  dstdir_import="${dstdir}/import/${srcdate_dirfmt}_${srcdir_name}"
+
+  mkdir -p ${dstdir_import}
+
+  rsync -a --progress ${dry_run_flag} ${srcdir}/ ${dstdir_import}
+
+  ret=${dstdir_import}
+}
+
+moveSymlinks()
+{
+  dry_run=${1}
+  preview=${2}
+  isrepo=${3}
+  ext=${4}
+  src=${5}
+  dst=${6}
+
+  date_spec='%Y/%m/%d/%FT%H-%M-%S'
+  path_spec='${DateTimeOriginal}_${FileName;s/.*(DSC|DJI_)//;s/\..*//}.${FileTypeExtension}'
+
+  # echo "moveSymlinks: ${dry_run}, ${preview}, ${isrepo}, ${ext}, ${src}, ${dst}"
+
+  find ${src} -iname "*.${ext}" | \
+    while read src_file; do
+
+      dst_file=${dst}/$(exiftool -d "$date_spec" -p "$path_spec" "$src_file")
+      dst_dir=$(dirname "${dst_file}")
+      src_file_realpath=$(realpath "${src_file}")
+
+      echo "\nmv ${src_file}\n-> ${dst_file}"
+      # echo "linking ${src_file}\n(${src_file_realpath})\nto ${dst_file}\n"
+      # echo "ln -sr \"${src_file_realpath}\" \"${dst_file}\""
+      # ln -sr "${src_file_realpath}" "${dst_file}"
+
+      if [ ${dry_run} = true ]; then
+        echo "mkdir -p \"${dst_dir}\""
+
+        if [ ${isrepo} -eq 0 ]; then
+          echo "git -C ${dst} mv \"${src_file}\" \"${dst_file}\""
+        else
+          echo "mv -n \"${src_file}\" \"${dst_file}\""
+        fi
+
+      else
+        # echo "mkdir -p \"${dst_dir}\""
+        mkdir -p "${dst_dir}"
+
+        if [ ${isrepo} -eq 0 ]; then
+          # echo "git -C \"${dst}\" mv -n \"${src_file}\" \"${dst_file}\""
+          git -C "${dst}" mv "${src_file}" "${dst_file}"
+        else
+          # echo "mv -n \"${src_file}\" \"${dst_file}\""
+          mv -n "${src_file}" "${dst_file}"
+        fi
+
+      fi
+
+      echo
+
+    done
 }
 
 recursiveCopy()
@@ -183,9 +258,30 @@ main()
     src=${2}
     dst=${3}
 
+    rsyncCopy ${dry_run} "${src}" "${dst}"
+    import_dir=$ret
+
+    _isAnnexRepository ${import_dir}
+    isrepo=$?
+
+    if [ ${isrepo} -eq 0 ]; then
+      git -C "${import_dir}" annex add "${import_dir}" \
+        && git -C "${import_dir}" annex sync
+    fi
+
     for ext in jpg arw dng nef; do
-      recursiveCopy ${dry_run} ${preview} "${ext}" "${src}" "${dst}"
+      moveSymlinks ${dry_run} ${preview} ${isrepo} "${ext}" "${import_dir}" "${dst}"
     done
+
+    if [ ${isrepo} -eq 0 ]; then
+      git -C "${import_dir}" annex sync
+    fi
+
+    rmdir "${import_dir}"
+
+    # for ext in jpg arw dng nef; do
+    #   recursiveCopy ${dry_run} ${preview} "${ext}" "${src}" "${dst}"
+    # done
 
   # elif [ "$cmd" = "timelapse" ]; then
 
