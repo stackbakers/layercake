@@ -60,7 +60,14 @@ rsyncCopy()
 
   mkdir -p ${dstdir_import}
 
-  rsync -a --progress ${dry_run_flag} ${srcdir}/ ${dstdir_import}
+  rsync -a --progress \
+    --include="*/" \
+    --include="*.[jJ][pP][gG]" \
+    --include="*.[aA][rR][wW]" \
+    --include="*.[dD][nN][gG]" \
+    --include="*.[nN][eE][fF]" \
+    --exclude="*" \
+    ${dry_run_flag} ${srcdir}/ ${dstdir_import}
 
   ret=${dstdir_import}
 }
