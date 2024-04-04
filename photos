@@ -368,32 +368,6 @@ main()
         git -C "${last_git_root_dir}" annex sync
       fi
 
-    exit 1
-
-    rsyncCopy ${dry_run} "${src}" "${dst}"
-    import_dir=$ret
-
-    isrepo=$(_isAnnexRepository ${import_dir})
-
-    if [ ${isrepo} = true ]; then
-      git -C "${import_dir}" annex add "${import_dir}" \
-        && git -C "${import_dir}" annex sync
-    fi
-
-    for ext in jpg arw dng nef; do
-      organizeByExif ${dry_run} ${preview} "${ext}" "${import_dir}" "${dst}"
-    done
-
-    if [ ${isrepo} = true ]; then
-      git -C "${import_dir}" annex sync
-    fi
-
-    rmdir "${import_dir}"
-
-    # for ext in jpg arw dng nef; do
-    #   recursiveCopy ${dry_run} ${preview} "${ext}" "${src}" "${dst}"
-    # done
-
   # elif [ "$cmd" = "timelapse" ]; then
 
   elif [ "$cmd" = "index" ]; then
