@@ -323,48 +323,48 @@ main()
 
     for src_filepath in $(eval find ${src} ${find_args}); do
 
-        dst_filepath="${dst}/$(exifFilepath ${src_filepath})"
-        dst_directory="$(dirname ${dst_filepath})"
+      dst_filepath="${dst}/$(exifFilepath ${src_filepath})"
+      dst_directory="$(dirname ${dst_filepath})"
 
-        [ ! -d "${dst_directory}" ] && mkdir -p "${dst_directory}"
+      [ ! -d "${dst_directory}" ] && mkdir -p "${dst_directory}"
 
-        # the dst directory changed..
-        if [ "${dst_directory}" != "${last_dst_directory}" ]; then
+      # the dst directory changed..
+      if [ "${dst_directory}" != "${last_dst_directory}" ]; then
 
-          # .. is it a git annex repo?
-          is_repo=$(_isAnnexRepository "${dst_directory}")
-          if [ ${is_repo} = true ]; then
+        # .. is it a git annex repo?
+        is_repo=$(_isAnnexRepository "${dst_directory}")
+        if [ ${is_repo} = true ]; then
 
-            # get the root directory
-            git_root_dir=$(_gitRootDirectory "${dst_directory}")
+          # get the root directory
+          git_root_dir=$(_gitRootDirectory "${dst_directory}")
 
-            # the root directory changed
-            if [ "${git_root_dir}" != "${last_git_root_dir}" ]; then
+          # the root directory changed
+          if [ "${git_root_dir}" != "${last_git_root_dir}" ]; then
 
-              if [ -z "${last_git_root_dir}" ]; then
-                last_git_root_dir="${git_root_dir}"
-              fi
-
-              git -C "${last_git_root_dir}" annex sync
+            if [ -z "${last_git_root_dir}" ]; then
+              last_git_root_dir="${git_root_dir}"
             fi
 
-            last_git_root_dir="${git_root_dir}"
+            git -C "${last_git_root_dir}" annex sync
           fi
 
-          last_dst_directory="${dst_directory}"
+          last_git_root_dir="${git_root_dir}"
         fi
 
-        rsyncCopyFile ${dry_run} "${src_filepath}" "${dst_filepath}"
+        last_dst_directory="${dst_directory}"
+      fi
 
-        if [ ${is_repo} = true ]; then
-          git -C "${dst_directory}" annex add "${dst_filepath}"
-        fi
-
-      done
+      rsyncCopyFile ${dry_run} "${src_filepath}" "${dst_filepath}"
 
       if [ ${is_repo} = true ]; then
-        git -C "${last_git_root_dir}" annex sync
+        git -C "${dst_directory}" annex add "${dst_filepath}"
       fi
+
+    done
+
+    if [ ${is_repo} = true ]; then
+      git -C "${last_git_root_dir}" annex sync
+    fi
 
   # elif [ "$cmd" = "timelapse" ]; then
 
