@@ -323,45 +323,7 @@ main()
     last_git_root_dir=
     last_dst_directory=
 
-    echo "LETS GO: ${src}"
-
-    # # set -- find ${src}
-    # set -- ${src}
-    # for ext in jpg arw dng nef; do
-    #   # find_arg="-iname '*.${ext}'"
-    #   if [ -z "${first}" ]; then
-    #     set -- "$@" -iname \'*.${ext}\'
-    #     # find_args="${find_arg}"
-    #   else
-    #     set -- "$@" -or -iname \'*.${ext}\'
-    #     # find_args="${find_args} -or ${find_arg}"
-    #   fi
-    #   first=false
-    # done
-
-
-    # set -- $(which find) ${src} ${find_args}
-
-#     set -- ls
-# if [ "$want_detail" = 1 ]; then
-#     set -- "$@" -l
-# fi
-# set -- "$@" "$targetdir"
-
-
-    # echo "$@"
-    # echo $(find "$@" )
-
-    #   echo $src_filepath
-    # done
-    # exit 1
-
-    # find ${src} "$foo" | \
-    #   while read src_filepath; do
-
     for src_filepath in $(eval find ${src} ${find_args}); do
-
-        echo "src_filepath (is_repo: ${is_repo})"
 
         dst_filepath="${dst}/$(exifFilepath ${src_filepath})"
         dst_directory="$(dirname ${dst_filepath})"
@@ -370,19 +332,13 @@ main()
 
         # the dst directory changed..
         if [ "${dst_directory}" != "${last_dst_directory}" ]; then
-          echo "DST_DIRECTORY CHANGED"
 
           # .. is it a git annex repo?
           is_repo=$(_isAnnexRepository "${dst_directory}")
-          # echo "is_repo: ${is_repo}"
           if [ ${is_repo} = true ]; then
-            echo "${dst_directory} IS A GIT ANNEX REPO"
 
             # get the root directory
             git_root_dir=$(_gitRootDirectory "${dst_directory}")
-            # echo "git_root_dir: ${git_root_dir}"
-
-            echo "ROOT DIR OF ${dst_directory}: ${git_root_dir}"
 
             # the root directory changed
             if [ "${git_root_dir}" != "${last_git_root_dir}" ]; then
@@ -390,8 +346,6 @@ main()
               if [ -z "${last_git_root_dir}" ]; then
                 last_git_root_dir="${git_root_dir}"
               fi
-
-              echo "GIT ROOT CHANGE SYNC: ${last_git_root_dir}"
 
               git -C "${last_git_root_dir}" annex sync
             fi
@@ -405,21 +359,14 @@ main()
         rsyncCopyFile ${dry_run} "${src_filepath}" "${dst_filepath}"
 
         if [ ${is_repo} = true ]; then
-          echo "ANNEX ADD FILE"
           git -C "${dst_directory}" annex add "${dst_filepath}"
         fi
 
       done
 
-      # echo -n "FINAL SYNC TBD... (last_git_root_dir: ${last_git_root_dir})"
-      echo -n "FINAL SYNC TBD... "
-      # is_repo=$(_isAnnexRepository "${last_git_root_dir}")
       if [ ${is_repo} = true ]; then
-        echo "FINAL SYNC: ${last_git_root_dir}"
         git -C "${last_git_root_dir}" annex sync
       fi
-
-    # done
 
     exit 1
 
