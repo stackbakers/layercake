@@ -13,10 +13,20 @@ _makeThumbnail()
 _isAnnexRepository()
 {
   dir=$1
-  git -C ${dir} annex status 2>&1 >/dev/null
+  git -C ${dir} annex status --fast 2>&1 >/dev/null
   gitstatus=$?
 
-  return $gitstatus
+  if [ ${gitstatus} -eq 0 ]; then
+    echo true
+  else
+    echo false
+  fi
+}
+
+_gitRootDirectory()
+{
+  dir=$1
+  git -C ${dir} rev-parse --show-toplevel
 }
 
 _withImage()
@@ -40,6 +50,25 @@ usage()
   cat << EOF
   $0 [help|import] \$src \$dst
 EOF
+}
+
+rsyncCopyFile()
+{
+  dry_run=${1}
+  src_filepath=${2}
+  dst_filepath=${3}
+
+  dry_run_flag=''
+  if [ ${dry_run} = true ]; then
+    dry_run_flag='--dry_run'
+  fi
+
+  rsync -a --progress \
+    ${dry_run_flag} \
+    ${src_filepath} \
+    ${dst_filepath}
+
+  ret=${dstdir_import}
 }
 
 rsyncCopy()
@@ -72,51 +101,67 @@ rsyncCopy()
   ret=${dstdir_import}
 }
 
-moveSymlinks()
+exifFilepath()
+{
+  file=${1}
+  date_spec='%Y/%m/%d/%FT%H-%M-%S'
+  path_spec='${DateTimeOriginal}_${FileName;s/.*(DSC|DJI_)//;s/\..*//}.${FileTypeExtension}'
+  exiftool -d "$date_spec" -p "$path_spec" "$file"
+}
+
+organizeByExif()
 {
   dry_run=${1}
   preview=${2}
-  isrepo=${3}
-  ext=${4}
-  src=${5}
-  dst=${6}
+  # isrepo=${3}
+  ext=${3}
+  src=${4}
+  dst=${5}
 
   date_spec='%Y/%m/%d/%FT%H-%M-%S'
   path_spec='${DateTimeOriginal}_${FileName;s/.*(DSC|DJI_)//;s/\..*//}.${FileTypeExtension}'
 
   # echo "moveSymlinks: ${dry_run}, ${preview}, ${isrepo}, ${ext}, ${src}, ${dst}"
 
+  last_dst_directory=''
+
   find ${src} -iname "*.${ext}" | \
     while read src_file; do
 
-      dst_file=${dst}/$(exiftool -d "$date_spec" -p "$path_spec" "$src_file")
-      dst_dir=$(dirname "${dst_file}")
-      src_file_realpath=$(realpath "${src_file}")
+      dst_filepath=${dst}/$(exiftool -d "$date_spec" -p "$path_spec" "$src_file")
+      dst_filename=$(basename "${dst_filepath}")
+      dst_directory=$(dirname "${dst_filepath}")
+      # src_file_realpath=$(realpath "${src_file}")
 
-      echo "\nmv ${src_file}\n-> ${dst_file}"
-      # echo "linking ${src_file}\n(${src_file_realpath})\nto ${dst_file}\n"
-      # echo "ln -sr \"${src_file_realpath}\" \"${dst_file}\""
-      # ln -sr "${src_file_realpath}" "${dst_file}"
+      echo "mv ${src_file}\n-> ${dst_filepath}"
+      # echo "linking ${src_file}\n(${src_file_realpath})\nto ${dst_filepath}\n"
+      # echo "ln -sr \"${src_file_realpath}\" \"${dst_filepath}\""
+      # ln -sr "${src_file_realpath}" "${dst_filepath}"
+
+      isrepo=false
+      if [ "${last_dst_directory}" -ne "${dst_directory}" ]; then
+        isrepo=$(_isAnnexRepository "${dst_directory}")
+      fi
 
       if [ ${dry_run} = true ]; then
-        echo "mkdir -p \"${dst_dir}\""
+        echo "mkdir -p \"${dst_directory}\""
 
-        if [ ${isrepo} -eq 0 ]; then
-          echo "git -C ${dst} mv \"${src_file}\" \"${dst_file}\""
+        if [ ${isrepo} = true ]; then
+          echo "git -C ${dst} mv \"${src_file}\" \"${dst_filepath}\""
         else
-          echo "mv -n \"${src_file}\" \"${dst_file}\""
+          echo "mv -n \"${src_file}\" \"${dst_filepath}\""
         fi
 
       else
-        # echo "mkdir -p \"${dst_dir}\""
-        mkdir -p "${dst_dir}"
+        # echo "mkdir -p \"${dst_directory}\""
+        mkdir -p "${dst_directory}"
 
-        if [ ${isrepo} -eq 0 ]; then
-          # echo "git -C \"${dst}\" mv -n \"${src_file}\" \"${dst_file}\""
-          git -C "${dst}" mv "${src_file}" "${dst_file}"
+        if [ ${isrepo} = true ]; then
+          # echo "git -C \"${dst}\" mv -n \"${src_file}\" \"${dst_filepath}\""
+          git -C "${dst}" mv "${src_file}" "${dst_filepath}"
         else
-          # echo "mv -n \"${src_file}\" \"${dst_file}\""
-          mv -n "${src_file}" "${dst_file}"
+          # echo "mv -n \"${src_file}\" \"${dst_filepath}\""
+          mv -n "${src_file}" "${dst_filepath}"
         fi
 
       fi
@@ -175,9 +220,8 @@ updateIndex()
   # src=$(readlink -f $1)
   # idx=$(readlink -f $2)
 
-  _isAnnexRepository ${src}
-  isrepo=$?
-  if [ ${isrepo} -ne 0 ]; then
+  isrepo=$(_isAnnexRepository ${src})
+  if [ ${isrepo} = true ]; then
     echo "${src} is not a git annex repository. Quiting."
     exit 1
   fi
@@ -265,22 +309,135 @@ main()
     src=${2}
     dst=${3}
 
+    find_args=
+    for ext in jpg arw dng nef; do
+      find_arg="-iname '*.${ext}'"
+      if [ -z "${find_args}" ]; then
+        find_args="${find_arg}"
+      else
+        find_args="${find_args} -or ${find_arg}"
+      fi
+    done
+
+    is_repo=
+    last_git_root_dir=
+    last_dst_directory=
+
+    echo "LETS GO: ${src}"
+
+    # # set -- find ${src}
+    # set -- ${src}
+    # for ext in jpg arw dng nef; do
+    #   # find_arg="-iname '*.${ext}'"
+    #   if [ -z "${first}" ]; then
+    #     set -- "$@" -iname \'*.${ext}\'
+    #     # find_args="${find_arg}"
+    #   else
+    #     set -- "$@" -or -iname \'*.${ext}\'
+    #     # find_args="${find_args} -or ${find_arg}"
+    #   fi
+    #   first=false
+    # done
+
+
+    # set -- $(which find) ${src} ${find_args}
+
+#     set -- ls
+# if [ "$want_detail" = 1 ]; then
+#     set -- "$@" -l
+# fi
+# set -- "$@" "$targetdir"
+
+
+    # echo "$@"
+    # echo $(find "$@" )
+
+    #   echo $src_filepath
+    # done
+    # exit 1
+
+    # find ${src} "$foo" | \
+    #   while read src_filepath; do
+
+    for src_filepath in $(eval find ${src} ${find_args}); do
+
+        echo "src_filepath (is_repo: ${is_repo})"
+
+        dst_filepath="${dst}/$(exifFilepath ${src_filepath})"
+        dst_directory="$(dirname ${dst_filepath})"
+
+        [ ! -d "${dst_directory}" ] && mkdir -p "${dst_directory}"
+
+        # the dst directory changed..
+        if [ "${dst_directory}" != "${last_dst_directory}" ]; then
+          echo "DST_DIRECTORY CHANGED"
+
+          # .. is it a git annex repo?
+          is_repo=$(_isAnnexRepository "${dst_directory}")
+          # echo "is_repo: ${is_repo}"
+          if [ ${is_repo} = true ]; then
+            echo "${dst_directory} IS A GIT ANNEX REPO"
+
+            # get the root directory
+            git_root_dir=$(_gitRootDirectory "${dst_directory}")
+            # echo "git_root_dir: ${git_root_dir}"
+
+            echo "ROOT DIR OF ${dst_directory}: ${git_root_dir}"
+
+            # the root directory changed
+            if [ "${git_root_dir}" != "${last_git_root_dir}" ]; then
+
+              if [ -z "${last_git_root_dir}" ]; then
+                last_git_root_dir="${git_root_dir}"
+              fi
+
+              echo "GIT ROOT CHANGE SYNC: ${last_git_root_dir}"
+
+              git -C "${last_git_root_dir}" annex sync
+            fi
+
+            last_git_root_dir="${git_root_dir}"
+          fi
+
+          last_dst_directory="${dst_directory}"
+        fi
+
+        rsyncCopyFile ${dry_run} "${src_filepath}" "${dst_filepath}"
+
+        if [ ${is_repo} = true ]; then
+          echo "ANNEX ADD FILE"
+          git -C "${dst_directory}" annex add "${dst_filepath}"
+        fi
+
+      done
+
+      # echo -n "FINAL SYNC TBD... (last_git_root_dir: ${last_git_root_dir})"
+      echo -n "FINAL SYNC TBD... "
+      # is_repo=$(_isAnnexRepository "${last_git_root_dir}")
+      if [ ${is_repo} = true ]; then
+        echo "FINAL SYNC: ${last_git_root_dir}"
+        git -C "${last_git_root_dir}" annex sync
+      fi
+
+    # done
+
+    exit 1
+
     rsyncCopy ${dry_run} "${src}" "${dst}"
     import_dir=$ret
 
-    _isAnnexRepository ${import_dir}
-    isrepo=$?
+    isrepo=$(_isAnnexRepository ${import_dir})
 
-    if [ ${isrepo} -eq 0 ]; then
+    if [ ${isrepo} = true ]; then
       git -C "${import_dir}" annex add "${import_dir}" \
         && git -C "${import_dir}" annex sync
     fi
 
     for ext in jpg arw dng nef; do
-      moveSymlinks ${dry_run} ${preview} ${isrepo} "${ext}" "${import_dir}" "${dst}"
+      organizeByExif ${dry_run} ${preview} "${ext}" "${import_dir}" "${dst}"
     done
 
-    if [ ${isrepo} -eq 0 ]; then
+    if [ ${isrepo} = true ]; then
       git -C "${import_dir}" annex sync
     fi
 
