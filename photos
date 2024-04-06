@@ -104,7 +104,7 @@ rsyncCopyFile()
 exifFilepath()
 {
   file=${1}
-  date_spec='%Y/%m/%d/%FT%H-%M-%S'
+  date_spec='%Y/%m/%d/%FT%T%z'
   path_spec='${DateTimeOriginal}_${FileName;s/.*(DSC|DJI_)//;s/\..*//}.${FileTypeExtension}'
   exiftool -d "$date_spec" -p "$path_spec" "$file"
 }
