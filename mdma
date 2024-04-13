@@ -324,7 +324,7 @@ main()
     usage
     exit 0
 
-  elif [ "$cmd" = "import" ]; then
+  elif [ "$cmd" = "photos" ]; then
     if [ $# -lt 3 ]; then
       usage
       exit 1
@@ -340,6 +340,17 @@ main()
     dst=${3}
 
     importCmd "${src}" "${dst}" jpg arw dng nef
+
+  elif [ "$cmd" = "videos" ]; then
+    if [ $# -lt 2 ]; then
+      usage
+      exit 1
+    fi
+
+    src=${1}
+    dst=${2}
+
+    importCmd "${src}" "${dst}" mp4
 
   # elif [ "$cmd" = "timelapse" ]; then
 
