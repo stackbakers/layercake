@@ -1,6 +1,8 @@
 # vim: set ft=sh:
 #!/bin/sh -x
 
+# MDMA - Manage Digital Media Assets
+
 _makeThumbnail()
 {
   img=$1
