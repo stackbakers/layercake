@@ -227,6 +227,8 @@ generatePreviewView()
 }
 
 importCmd() {
+  dry_run=$1
+  shift 1 2>/dev/null
   src=${1}
   shift 1 2>/dev/null
   dst=${1}
@@ -311,46 +313,75 @@ importCmd() {
 
 main()
 {
-  cmd=$1
-  dry_run=false
+  # dry_run=false
 
-  if [ "$cmd" = "--dry-run" ]; then
-    dry_run=true
-    shift
-    cmd=$1
-  fi
+  # if [ "$cmd" = "--dry-run" ]; then
+  #   dry_run=true
+  #   shift
+  #   cmd=$1
+  # fi
 
-  if [ "$cmd" = "help" ]; then
+  if [ "$1" = "help" -o $# -le 0 ]; then
+    # echo USAGE 1
     usage
     exit 0
+  fi
 
-  elif [ "$cmd" = "photos" ]; then
-    if [ $# -lt 3 ]; then
-      usage
-      exit 1
+  cmd=$1
+  shift
+
+  if [ "$cmd" = "import" ]; then
+    dry_run=false
+    if [ "$1" = "--dry-run" ]; then
+      dry_run=true
+      shift
     fi
 
     preview=false
-    if [ "${2}" = "--previews" ]; then
+    if [ "$1" = "--previews" ]; then
       preview=true
       shift
+    fi
+
+    # echo "# $# $1 $2 $3"
+    if [ $# -ne 3 ]; then
+      # echo USAGE 2
+      usage
+      exit 1
     fi
 
     src=${2}
     dst=${3}
 
-    importCmd "${src}" "${dst}" jpg arw dng nef
-
-  elif [ "$cmd" = "videos" ]; then
-    if [ $# -lt 2 ]; then
-      usage
+    if [ ! -d ${src} ]; then
+      echo "src folder (${src}) does not exists"
       exit 1
     fi
 
-    src=${1}
-    dst=${2}
+    if [ ! -d ${dst} ]; then
+      echo "dst folder (${dst}) does not exists"
+      exit 1
+    fi
 
-    importCmd "${src}" "${dst}" mp4
+    if [ "$1" = "--photos" ]; then
+
+      # preview=false
+      # if [ "${2}" = "--previews" ]; then
+      #   preview=true
+      #   shift
+      # fi
+
+      importCmd ${dry_run} "${src}" "${dst}" jpg arw dng nef
+
+    elif [ "$1" = "--videos" ]; then
+      # if [ $# -lt 2 ]; then
+      #   usage
+      #   exit 1
+      # fi
+
+      importCmd ${dry_run} "${src}" "${dst}" mp4
+
+    fi
 
   # elif [ "$cmd" = "timelapse" ]; then
 
@@ -366,6 +397,13 @@ main()
     updateIndex ${src} ${idx}
 
   elif [ "$cmd" = "preview" ]; then
+    dry_run=false
+    if [ "$cmd" = "--dry-run" ]; then
+      dry_run=true
+      shift
+      cmd=$1
+    fi
+
     if [ $# -lt 2 ]; then
       usage
       exit 1
