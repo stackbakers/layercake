@@ -118,66 +118,6 @@ exifFilepath()
   exiftool -d "$date_spec" -p "$path_spec" "$file"
 }
 
-# organizeByExif()
-# {
-#   dry_run=${1}
-#   preview=${2}
-#   # isrepo=${3}
-#   ext=${3}
-#   src=${4}
-#   dst=${5}
-#
-#   date_spec='%Y/%m/%d/%FT%H-%M-%S'
-#   path_spec='${DateTimeOriginal}_${FileName;s/.*(DSC|DJI_)//;s/\..*//}.${FileTypeExtension}'
-#
-#   last_dst_directory=''
-#
-#   find ${src} -iname "*.${ext}" | \
-#     while read src_file; do
-#
-#       dst_filepath=${dst}/$(exiftool -d "$date_spec" -p "$path_spec" "$src_file")
-#       dst_filename=$(basename "${dst_filepath}")
-#       dst_directory=$(dirname "${dst_filepath}")
-#       # src_file_realpath=$(realpath "${src_file}")
-#
-#       echo "mv ${src_file}\n-> ${dst_filepath}"
-#       # echo "linking ${src_file}\n(${src_file_realpath})\nto ${dst_filepath}\n"
-#       # echo "ln -sr \"${src_file_realpath}\" \"${dst_filepath}\""
-#       # ln -sr "${src_file_realpath}" "${dst_filepath}"
-#
-#       isrepo=false
-#       if [ "${last_dst_directory}" -ne "${dst_directory}" ]; then
-#         isrepo=$(_isAnnexRepository "${dst_directory}")
-#       fi
-#
-#       if [ ${dry_run} = true ]; then
-#         echo "mkdir -p \"${dst_directory}\""
-#
-#         if [ ${isrepo} = true ]; then
-#           echo "git -C ${dst} mv \"${src_file}\" \"${dst_filepath}\""
-#         else
-#           echo "mv -n \"${src_file}\" \"${dst_filepath}\""
-#         fi
-#
-#       else
-#         # echo "mkdir -p \"${dst_directory}\""
-#         mkdir -p "${dst_directory}"
-#
-#         if [ ${isrepo} = true ]; then
-#           # echo "git -C \"${dst}\" mv -n \"${src_file}\" \"${dst_filepath}\""
-#           git -C "${dst}" mv "${src_file}" "${dst_filepath}"
-#         else
-#           # echo "mv -n \"${src_file}\" \"${dst_filepath}\""
-#           mv -n "${src_file}" "${dst_filepath}"
-#         fi
-#
-#       fi
-#
-#       echo
-#
-#     done
-# }
-
 recursiveCopy()
 {
   dry_run=${1}
