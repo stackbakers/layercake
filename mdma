@@ -255,7 +255,7 @@ importCmd() {
 
   for src_filepath in $(eval find ${src} ${find_args}); do
 
-    dst_filepath="${dst}/$(exifFilepath ${src_filepath})"
+    dst_filepath="$(readlink -m ${dst}/$(exifFilepath ${src_filepath}))"
     dst_directory="$(dirname ${dst_filepath})"
 
     [ ! -d "${dst_directory}" ] && mkdir -p "${dst_directory}"
