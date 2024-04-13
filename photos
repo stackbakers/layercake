@@ -399,65 +399,6 @@ main()
 
     importCmd "${src}" "${dst}" jpg arw dng nef
 
-#     find_args=
-#     for ext in jpg arw dng nef; do
-#       find_arg="-iname '*.${ext}'"
-#       if [ -z "${find_args}" ]; then
-#         find_args="${find_arg}"
-#       else
-#         find_args="${find_args} -or ${find_arg}"
-#       fi
-#     done
-#
-#     is_repo=
-#     last_git_root_dir=
-#     last_dst_directory=
-#
-#     for src_filepath in $(eval find ${src} ${find_args}); do
-#
-#       dst_filepath="${dst}/$(exifFilepath ${src_filepath})"
-#       dst_directory="$(dirname ${dst_filepath})"
-#
-#       [ ! -d "${dst_directory}" ] && mkdir -p "${dst_directory}"
-#
-#       # the dst directory changed..
-#       if [ "${dst_directory}" != "${last_dst_directory}" ]; then
-#
-#         # .. is it a git annex repo?
-#         is_repo=$(_isAnnexRepository "${dst_directory}")
-#         if [ ${is_repo} = true ]; then
-#
-#           # get the root directory
-#           git_root_dir=$(_gitRootDirectory "${dst_directory}")
-#
-#           # the root directory changed
-#           if [ "${git_root_dir}" != "${last_git_root_dir}" ]; then
-#
-#             if [ -z "${last_git_root_dir}" ]; then
-#               last_git_root_dir="${git_root_dir}"
-#             fi
-#
-#             git -C "${last_git_root_dir}" annex sync
-#           fi
-#
-#           last_git_root_dir="${git_root_dir}"
-#         fi
-#
-#         last_dst_directory="${dst_directory}"
-#       fi
-#
-#       rsyncCopyFile ${dry_run} "${src_filepath}" "${dst_filepath}"
-#
-#       if [ ${is_repo} = true ]; then
-#         git -C "${dst_directory}" annex add "${dst_filepath}"
-#       fi
-#
-#     done
-#
-#     if [ ${is_repo} = true ]; then
-#       git -C "${last_git_root_dir}" annex sync
-#     fi
-
   # elif [ "$cmd" = "timelapse" ]; then
 
   elif [ "$cmd" = "index" ]; then
