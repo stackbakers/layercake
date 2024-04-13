@@ -104,8 +104,15 @@ rsyncCopyFile()
 exifFilepath()
 {
   file=${1}
+  ext=${file##*.}
+  op='DateTimeOriginal'
+
+  if [ "${ext}" = 'mp4' -o "${ext}" = 'MP4' ]; then
+    op='MediaCreateDate'
+  fi
+
   date_spec='%Y/%m/%d/%FT%T%z'
-  path_spec='${DateTimeOriginal}_${FileName;s/.*(DSC|DJI_)//;s/\..*//}.${FileTypeExtension}'
+  path_spec="\${${op}}_\${FileName;s/.*(DSC|DJI_)//;s/\..*//}.\${FileTypeExtension}"
   exiftool -d "$date_spec" -p "$path_spec" "$file"
 }
 
@@ -277,6 +284,89 @@ generatePreviewView()
   eval ${cmd}
 }
 
+importCmd() {
+  src=${1}
+  shift 1 2>/dev/null
+  dst=${1}
+
+  echo "src: ${src}; dst: ${dst}"
+
+  exts=''
+  while [ $# -gt 1 ]; do
+    shift 1 2>/dev/null
+    exts="${exts} ${1}"
+  done
+
+  find_args=
+  for ext in ${exts}; do
+    find_arg="-iname '*.${ext}'"
+    if [ -z "${find_args}" ]; then
+      find_args="${find_arg}"
+    else
+      find_args="${find_args} -or ${find_arg}"
+    fi
+  done
+
+  is_repo=
+  last_git_root_dir=
+  last_dst_directory=
+
+  for src_filepath in $(eval find ${src} ${find_args}); do
+
+    dst_filepath="${dst}/$(exifFilepath ${src_filepath})"
+    dst_directory="$(dirname ${dst_filepath})"
+
+    [ ! -d "${dst_directory}" ] && mkdir -p "${dst_directory}"
+
+    # the dst directory changed..
+    if [ "${dst_directory}" != "${last_dst_directory}" ]; then
+
+      # .. is it a git annex repo?
+      is_repo=$(_isAnnexRepository "${dst_directory}")
+      if [ ${is_repo} = true ]; then
+
+        # get the root directory
+        git_root_dir=$(_gitRootDirectory "${dst_directory}")
+
+        # the root directory changed
+        if [ "${git_root_dir}" != "${last_git_root_dir}" ]; then
+
+          if [ -z "${last_git_root_dir}" ]; then
+            last_git_root_dir="${git_root_dir}"
+          fi
+
+          git -C "${last_git_root_dir}" annex sync
+        fi
+
+        last_git_root_dir="${git_root_dir}"
+      fi
+
+      last_dst_directory="${dst_directory}"
+    fi
+
+    rsyncCopyFile ${dry_run} "${src_filepath}" "${dst_filepath}"
+
+    if [ ${ext} = 'mp4' ]; then
+       # -or -e $(basename -s mp4 ${src_filepath}).srt ]; then
+      # bn="$(basename -s .MP4 ${src_filepath})"
+      srt_src_fp="${src_filepath%.MP4}.SRT"
+      if [ -e "${srt_src_fp}" ]; then
+        srt_dst_fp="$(basename -s .mp4 ${dst_filepath})"
+        rsyncCopyFile ${dry_run} "${srt_src_fp}" "${srt_dst_fp}"
+      fi
+    fi
+
+    if [ ${is_repo} = true ]; then
+      git -C "${dst_directory}" annex add "${dst_filepath}"
+    fi
+
+  done
+
+  if [ ${is_repo} = true ]; then
+    git -C "${last_git_root_dir}" annex sync
+  fi
+}
+
 main()
 {
   cmd=$1
@@ -307,64 +397,66 @@ main()
     src=${2}
     dst=${3}
 
-    find_args=
-    for ext in jpg arw dng nef; do
-      find_arg="-iname '*.${ext}'"
-      if [ -z "${find_args}" ]; then
-        find_args="${find_arg}"
-      else
-        find_args="${find_args} -or ${find_arg}"
-      fi
-    done
+    importCmd "${src}" "${dst}" jpg arw dng nef
 
-    is_repo=
-    last_git_root_dir=
-    last_dst_directory=
-
-    for src_filepath in $(eval find ${src} ${find_args}); do
-
-      dst_filepath="${dst}/$(exifFilepath ${src_filepath})"
-      dst_directory="$(dirname ${dst_filepath})"
-
-      [ ! -d "${dst_directory}" ] && mkdir -p "${dst_directory}"
-
-      # the dst directory changed..
-      if [ "${dst_directory}" != "${last_dst_directory}" ]; then
-
-        # .. is it a git annex repo?
-        is_repo=$(_isAnnexRepository "${dst_directory}")
-        if [ ${is_repo} = true ]; then
-
-          # get the root directory
-          git_root_dir=$(_gitRootDirectory "${dst_directory}")
-
-          # the root directory changed
-          if [ "${git_root_dir}" != "${last_git_root_dir}" ]; then
-
-            if [ -z "${last_git_root_dir}" ]; then
-              last_git_root_dir="${git_root_dir}"
-            fi
-
-            git -C "${last_git_root_dir}" annex sync
-          fi
-
-          last_git_root_dir="${git_root_dir}"
-        fi
-
-        last_dst_directory="${dst_directory}"
-      fi
-
-      rsyncCopyFile ${dry_run} "${src_filepath}" "${dst_filepath}"
-
-      if [ ${is_repo} = true ]; then
-        git -C "${dst_directory}" annex add "${dst_filepath}"
-      fi
-
-    done
-
-    if [ ${is_repo} = true ]; then
-      git -C "${last_git_root_dir}" annex sync
-    fi
+#     find_args=
+#     for ext in jpg arw dng nef; do
+#       find_arg="-iname '*.${ext}'"
+#       if [ -z "${find_args}" ]; then
+#         find_args="${find_arg}"
+#       else
+#         find_args="${find_args} -or ${find_arg}"
+#       fi
+#     done
+#
+#     is_repo=
+#     last_git_root_dir=
+#     last_dst_directory=
+#
+#     for src_filepath in $(eval find ${src} ${find_args}); do
+#
+#       dst_filepath="${dst}/$(exifFilepath ${src_filepath})"
+#       dst_directory="$(dirname ${dst_filepath})"
+#
+#       [ ! -d "${dst_directory}" ] && mkdir -p "${dst_directory}"
+#
+#       # the dst directory changed..
+#       if [ "${dst_directory}" != "${last_dst_directory}" ]; then
+#
+#         # .. is it a git annex repo?
+#         is_repo=$(_isAnnexRepository "${dst_directory}")
+#         if [ ${is_repo} = true ]; then
+#
+#           # get the root directory
+#           git_root_dir=$(_gitRootDirectory "${dst_directory}")
+#
+#           # the root directory changed
+#           if [ "${git_root_dir}" != "${last_git_root_dir}" ]; then
+#
+#             if [ -z "${last_git_root_dir}" ]; then
+#               last_git_root_dir="${git_root_dir}"
+#             fi
+#
+#             git -C "${last_git_root_dir}" annex sync
+#           fi
+#
+#           last_git_root_dir="${git_root_dir}"
+#         fi
+#
+#         last_dst_directory="${dst_directory}"
+#       fi
+#
+#       rsyncCopyFile ${dry_run} "${src_filepath}" "${dst_filepath}"
+#
+#       if [ ${is_repo} = true ]; then
+#         git -C "${dst_directory}" annex add "${dst_filepath}"
+#       fi
+#
+#     done
+#
+#     if [ ${is_repo} = true ]; then
+#       git -C "${last_git_root_dir}" annex sync
+#     fi
 
   # elif [ "$cmd" = "timelapse" ]; then
 
