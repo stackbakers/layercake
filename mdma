@@ -62,7 +62,7 @@ rsyncCopyFile()
 
   dry_run_flag=''
   if [ ${dry_run} = true ]; then
-    dry_run_flag='--dry_run'
+    dry_run_flag='--dry-run'
   fi
 
   rsync -a --progress \
