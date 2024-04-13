@@ -15,7 +15,7 @@ _makeThumbnail()
 _isAnnexRepository()
 {
   dir=$1
-  git -C ${dir} annex status --fast 2>&1 >/dev/null
+  git -C ${dir} annex status --fast >/dev/null 2>&1
   gitstatus=$?
 
   if [ ${gitstatus} -eq 0 ]; then
