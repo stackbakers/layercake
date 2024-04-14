@@ -255,7 +255,7 @@ importCmd() {
 
   for src_filepath in $(eval find ${src} ${find_args}); do
 
-    dst_filepath="$(readlink -m ${dst}/$(exifFilepath ${src_filepath}))"
+    dst_filepath="$(realpath -sm ${dst}/$(exifFilepath ${src_filepath}))"
     dst_directory="$(dirname ${dst_filepath})"
 
     [ ! -d "${dst_directory}" ] && mkdir -p "${dst_directory}"
@@ -286,20 +286,40 @@ importCmd() {
       last_dst_directory="${dst_directory}"
     fi
 
+    unlock=false
+    if [ ${dry_run} = false -a ${is_repo} = true -a -L "${dst_filepath}" ]; then
+      git -C "${dst_directory}" annex unlock "${dst_filepath}"
+      unlock=true
+    fi
+
     rsyncCopyFile ${dry_run} "${src_filepath}" "${dst_filepath}"
 
     if [ ${dry_run} = false -a ${is_repo} = true ]; then
       git -C "${dst_directory}" annex add "${dst_filepath}"
     fi
 
+    if [ ${unlock} = true ]; then
+      git -C "${dst_directory}" annex lock "${dst_filepath}"
+    fi
+
     if [ ${ext} = 'mp4' ]; then
       srt_src_fp="${src_filepath%.MP4}.SRT"
+
       if [ -e "${srt_src_fp}" ]; then
         srt_dst_fp="${dst_filepath%.mp4}".srt
+
+        if [ ${unlock} = true ]; then
+          git -C "${dst_directory}" annex unlock "${srt_dst_fp}"
+        fi
+
         rsyncCopyFile ${dry_run} "${srt_src_fp}" "${srt_dst_fp}"
 
         if [ ${dry_run} = false -a ${is_repo} = true ]; then
           git -C "${dst_directory}" annex add "${srt_dst_fp}"
+        fi
+
+        if [ ${unlock} = true ]; then
+          git -C "${dst_directory}" annex lock "${srt_dst_fp}"
         fi
       fi
     fi
