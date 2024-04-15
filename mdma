@@ -322,6 +322,29 @@ importCmd() {
           git -C "${dst_directory}" annex lock "${srt_dst_fp}"
         fi
       fi
+
+      thm_path=${src_filepath%/DCIM*}/MISC/THM
+      scr_src_fn=${src_filepath##*/}
+      scr_src_fn=${scr_src_fn%.MP4}.SCR
+      scr_src_fp=${thm_path}/*/${scr_src_fn}
+
+      if [ -e ${scr_src_fp} ]; then
+        scr_dst_fp="${dst_filepath%.mp4}".scr
+
+        if [ -e "${scr_dst_fp}" -a ${unlock} = true ]; then
+          git -C "${dst_directory}" annex unlock "${scr_dst_fp}"
+        fi
+
+        rsyncCopyFile ${dry_run} "${scr_src_fp}" "${scr_dst_fp}"
+
+        if [ ${dry_run} = false -a ${is_repo} = true ]; then
+          git -C "${dst_directory}" annex add "${scr_dst_fp}"
+        fi
+
+        if [ ${unlock} = true ]; then
+          git -C "${dst_directory}" annex lock "${scr_dst_fp}"
+        fi
+      fi
     fi
 
   done
