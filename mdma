@@ -326,16 +326,7 @@ importCmd() {
 
 main()
 {
-  # dry_run=false
-
-  # if [ "$cmd" = "--dry-run" ]; then
-  #   dry_run=true
-  #   shift
-  #   cmd=$1
-  # fi
-
   if [ "$1" = "help" -o $# -le 0 ]; then
-    # echo USAGE 1
     usage
     exit 0
   fi
@@ -356,9 +347,7 @@ main()
       shift
     fi
 
-    # echo "# $# $1 $2 $3"
     if [ $# -ne 3 ]; then
-      # echo USAGE 2
       usage
       exit 1
     fi
@@ -387,11 +376,6 @@ main()
       importCmd ${dry_run} "${src}" "${dst}" jpg arw dng nef
 
     elif [ "$1" = "--videos" ]; then
-      # if [ $# -lt 2 ]; then
-      #   usage
-      #   exit 1
-      # fi
-
       importCmd ${dry_run} "${src}" "${dst}" mp4
 
     fi
