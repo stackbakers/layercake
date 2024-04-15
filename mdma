@@ -73,36 +73,6 @@ rsyncCopyFile()
   ret=${dstdir_import}
 }
 
-# rsyncCopy()
-# {
-#   dry_run=${1}
-#   srcdir=${2}
-#   dstdir=${3}
-#
-#   dry_run_flag=''
-#   if [ ${dry_run} = true ]; then
-#     dry_run_flag='--dry_run'
-#   fi
-#
-#   srcdir_name=$(basename ${srcdir})
-#   srcdate_epoch=$(stat -c '%Y' ${srcdir})
-#   srcdate_dirfmt=$(date -d "@${srcdate_epoch}" '+%FT%H-%M-%S')
-#   dstdir_import="${dstdir}/import/${srcdate_dirfmt}_${srcdir_name}"
-#
-#   mkdir -p ${dstdir_import}
-#
-#   rsync -a --progress \
-#     --include="*/" \
-#     --include="*.[jJ][pP][gG]" \
-#     --include="*.[aA][rR][wW]" \
-#     --include="*.[dD][nN][gG]" \
-#     --include="*.[nN][eE][fF]" \
-#     --exclude="*" \
-#     ${dry_run_flag} ${srcdir}/ ${dstdir_import}
-#
-#   ret=${dstdir_import}
-# }
-
 exifFilepath()
 {
   file=${1}
