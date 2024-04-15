@@ -56,9 +56,9 @@ EOF
 
 rsyncCopyFile()
 {
-  dry_run=${1}
-  src_filepath=${2}
-  dst_filepath=${3}
+  local dry_run=${1}
+  local src_filepath=${2}
+  local dst_filepath=${3}
 
   dry_run_flag=''
   if [ ${dry_run} = true ]; then
