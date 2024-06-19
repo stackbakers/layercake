@@ -188,47 +188,47 @@ importCmd() {
 
     [ ! -d "${dst_directory}" ] && mkdir -p "${dst_directory}"
 
-    # the dst directory changed..
-    if [ "${dst_directory}" != "${last_dst_directory}" ]; then
+#     # the dst directory changed..
+#     if [ "${dst_directory}" != "${last_dst_directory}" ]; then
+#
+#       # .. is it a git annex repo?
+#       is_repo=$(_isAnnexRepository "${dst_directory}")
+#       if [ ${is_repo} = true ]; then
+#
+#         # get the root directory
+#         git_root_dir=$(_gitRootDirectory "${dst_directory}")
+#
+#         # the root directory changed
+#         if [ "${git_root_dir}" != "${last_git_root_dir}" ]; then
+#
+#           if [ -z "${last_git_root_dir}" ]; then
+#             last_git_root_dir="${git_root_dir}"
+#           fi
+#
+#           git -C "${last_git_root_dir}" annex sync
+#         fi
+#
+#         last_git_root_dir="${git_root_dir}"
+#       fi
+#
+#       last_dst_directory="${dst_directory}"
+#     fi
 
-      # .. is it a git annex repo?
-      is_repo=$(_isAnnexRepository "${dst_directory}")
-      if [ ${is_repo} = true ]; then
-
-        # get the root directory
-        git_root_dir=$(_gitRootDirectory "${dst_directory}")
-
-        # the root directory changed
-        if [ "${git_root_dir}" != "${last_git_root_dir}" ]; then
-
-          if [ -z "${last_git_root_dir}" ]; then
-            last_git_root_dir="${git_root_dir}"
-          fi
-
-          git -C "${last_git_root_dir}" annex sync
-        fi
-
-        last_git_root_dir="${git_root_dir}"
-      fi
-
-      last_dst_directory="${dst_directory}"
-    fi
-
-    unlock=false
-    if [ ${dry_run} = false -a ${is_repo} = true -a -L "${dst_filepath}" ]; then
-      git -C "${dst_directory}" annex unlock "${dst_filepath}"
-      unlock=true
-    fi
+    # unlock=false
+    # if [ ${dry_run} = false -a ${is_repo} = true -a -L "${dst_filepath}" ]; then
+    #   git -C "${dst_directory}" annex unlock "${dst_filepath}"
+    #   unlock=true
+    # fi
 
     rsyncCopyFile ${dry_run} "${src_filepath}" "${dst_filepath}"
 
-    if [ ${dry_run} = false -a ${is_repo} = true ]; then
-      git -C "${dst_directory}" annex add "${dst_filepath}"
-    fi
+    # if [ ${dry_run} = false -a ${is_repo} = true ]; then
+    #   git -C "${dst_directory}" annex add "${dst_filepath}"
+    # fi
 
-    if [ ${unlock} = true ]; then
-      git -C "${dst_directory}" annex lock "${dst_filepath}"
-    fi
+    # if [ ${unlock} = true ]; then
+    #   git -C "${dst_directory}" annex lock "${dst_filepath}"
+    # fi
 
     if [ ${ext} = 'mp4' ]; then
       srt_src_fp="${src_filepath%.MP4}.SRT"
@@ -236,19 +236,19 @@ importCmd() {
       if [ -e "${srt_src_fp}" ]; then
         srt_dst_fp="${dst_filepath%.mp4}".srt
 
-        if [ ${unlock} = true ]; then
-          git -C "${dst_directory}" annex unlock "${srt_dst_fp}"
-        fi
+        # if [ ${unlock} = true ]; then
+        #   git -C "${dst_directory}" annex unlock "${srt_dst_fp}"
+        # fi
 
         rsyncCopyFile ${dry_run} "${srt_src_fp}" "${srt_dst_fp}"
 
-        if [ ${dry_run} = false -a ${is_repo} = true ]; then
-          git -C "${dst_directory}" annex add "${srt_dst_fp}"
-        fi
+        # if [ ${dry_run} = false -a ${is_repo} = true ]; then
+        #   git -C "${dst_directory}" annex add "${srt_dst_fp}"
+        # fi
 
-        if [ ${unlock} = true ]; then
-          git -C "${dst_directory}" annex lock "${srt_dst_fp}"
-        fi
+        # if [ ${unlock} = true ]; then
+        #   git -C "${dst_directory}" annex lock "${srt_dst_fp}"
+        # fi
       fi
 
       thm_path=${src_filepath%/DCIM*}/MISC/THM
@@ -259,27 +259,27 @@ importCmd() {
       if [ -e ${scr_src_fp} ]; then
         scr_dst_fp="${dst_filepath%.mp4}".scr
 
-        if [ -e "${scr_dst_fp}" -a ${unlock} = true ]; then
-          git -C "${dst_directory}" annex unlock "${scr_dst_fp}"
-        fi
+        # if [ -e "${scr_dst_fp}" -a ${unlock} = true ]; then
+        #   git -C "${dst_directory}" annex unlock "${scr_dst_fp}"
+        # fi
 
         rsyncCopyFile ${dry_run} "${scr_src_fp}" "${scr_dst_fp}"
 
-        if [ ${dry_run} = false -a ${is_repo} = true ]; then
-          git -C "${dst_directory}" annex add "${scr_dst_fp}"
-        fi
+        # if [ ${dry_run} = false -a ${is_repo} = true ]; then
+        #   git -C "${dst_directory}" annex add "${scr_dst_fp}"
+        # fi
 
-        if [ ${unlock} = true ]; then
-          git -C "${dst_directory}" annex lock "${scr_dst_fp}"
-        fi
+        # if [ ${unlock} = true ]; then
+        #   git -C "${dst_directory}" annex lock "${scr_dst_fp}"
+        # fi
       fi
     fi
 
   done
 
-  if [ ${dry_run} = false -a ${is_repo} = true ]; then
-    git -C "${last_git_root_dir}" annex sync
-  fi
+  # if [ ${dry_run} = false -a ${is_repo} = true ]; then
+  #   git -C "${last_git_root_dir}" annex sync
+  # fi
 }
 
 main()
