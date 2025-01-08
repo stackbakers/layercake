@@ -83,7 +83,7 @@ exifFilepath()
     op='MediaCreateDate'
   fi
 
-  date_spec='%Y/%m/%d/%FT%T%z'
+  date_spec='%Y/%m/%d/%FT%H-%M-%S%z'
   path_spec="\${${op}}_\${FileName;s/.*(DSC|DJI_)//;s/\..*//}.\${FileTypeExtension}"
   exiftool -d "$date_spec" -p "$path_spec" "$file"
 }
