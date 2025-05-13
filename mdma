@@ -3,7 +3,7 @@
 
 # MDMA - Manage Digital Media Assets
 
-DEBUG=true
+DEBUG=false
 
 debug()
 {
