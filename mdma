@@ -67,6 +67,9 @@ rsyncCopyFile()
   local src_filepath=${2}
   local dst_filepath=${3}
 
+  debug "rsyncCopyFile(): src_filepath=${src_filepath}"
+  debug "rsyncCopyFile(): dst_filepath=${dst_filepath}"
+
   dry_run_flag=''
   if [ ${dry_run} = true ]; then
     dry_run_flag='--dry-run'
