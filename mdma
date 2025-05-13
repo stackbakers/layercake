@@ -63,24 +63,24 @@ EOF
 
 rsyncCopyFile()
 {
-  local dry_run=${1}
-  local src_filepath=${2}
-  local dst_filepath=${3}
+  local dry_run="${1}"
+  local src_filepath="${2}"
+  local dst_filepath="${3}"
 
   debug "rsyncCopyFile(): src_filepath=${src_filepath}"
   debug "rsyncCopyFile(): dst_filepath=${dst_filepath}"
 
   dry_run_flag=''
-  if [ ${dry_run} = true ]; then
+  if [ "${dry_run}" = true ]; then
     dry_run_flag='--dry-run'
   fi
 
   rsync -a --progress \
     ${dry_run_flag} \
-    ${src_filepath} \
-    ${dst_filepath}
+    "${src_filepath}" \
+    "${dst_filepath}"
 
-  ret=${dstdir_import}
+  ret="${dstdir_import}"
 }
 
 exifFilepath()
