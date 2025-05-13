@@ -234,6 +234,12 @@ importCmd() {
 
     rsyncCopyFile ${dry_run} "${src_filepath}" "${dst_filepath}"
 
+    xmp_src_filepath="${src_filepath}.xmp"
+    if [ -e "${xmp_src_filepath}.xmp" ]; then
+      xmp_dst_filepath="${dst_filepath}.xmp"
+      rsyncCopyFile ${dry_run} "${src_filepath}" "${dst_filepath}"
+    fi
+
     # if [ ${dry_run} = false -a ${is_repo} = true ]; then
     #   git -C "${dst_directory}" annex add "${dst_filepath}"
     # fi
