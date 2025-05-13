@@ -191,13 +191,6 @@ importCmd() {
   last_git_root_dir=
   last_dst_directory=
 
-  # src_filepaths=$(eval find ${src} ${find_args})
-
-  # local IFS=$'\n'
-  # for src_filepath in ${src_filepaths}; do
-  # IFS=$'\n'; for f in $(eval find ${src} ${find_args}); do
-  # IFS=$'\n'; for src_filepath in ${src_filepaths}; do
-
   eval find ${src} ${find_args} | while read -r src_filepath; do
 
     debug "importCmd(): for: src_filepath=${src_filepath}"
@@ -241,13 +234,11 @@ importCmd() {
 
     rsyncCopyFile ${dry_run} "${src_filepath}" "${dst_filepath}"
 
-    # if [ ${ext} = 'arw' -o ${ext} = 'nef' -o ${ext} = 'jpg' ]; then
-      xmp_src_filepath="${src_filepath}.xmp"
-      if [ -e "${xmp_src_filepath}.xmp" ]; then
-        xmp_dst_filepath="${dst_filepath}.xmp"
-        rsyncCopyFile ${dry_run} "${src_filepath}" "${dst_filepath}"
-      fi
-    # fi
+    xmp_src_filepath="${src_filepath}.xmp"
+    if [ -e "${xmp_src_filepath}.xmp" ]; then
+      xmp_dst_filepath="${dst_filepath}.xmp"
+      rsyncCopyFile ${dry_run} "${src_filepath}" "${dst_filepath}"
+    fi
 
     # if [ ${dry_run} = false -a ${is_repo} = true ]; then
     #   git -C "${dst_directory}" annex add "${dst_filepath}"
