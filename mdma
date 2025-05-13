@@ -96,7 +96,7 @@ exifFilepath()
   fi
 
   date_spec='%Y/%m/%d/%FT%H-%M-%S%z'
-  path_spec="\${${op}}_\${FileName;s/.*(DSC|DJI_)//;s/\..*//}.\${FileTypeExtension}"
+  path_spec="\${${op}}_\${FileName;s/[^0-9]*//;s/\..*//}.\${FileTypeExtension}"
   exiftool -d "$date_spec" -p "$path_spec" "$file"
 }
 
