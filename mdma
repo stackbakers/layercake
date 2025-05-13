@@ -191,7 +191,9 @@ importCmd() {
   last_git_root_dir=
   last_dst_directory=
 
-  for src_filepath in $(eval find ${src} ${find_args}); do
+  eval find ${src} ${find_args} | while read -r src_filepath; do
+
+    debug "importCmd(): for: src_filepath=${src_filepath}"
 
     dst_filepath="$(realpath -sm ${dst}/$(exifFilepath ${src_filepath}))"
     dst_directory="$(dirname ${dst_filepath})"
