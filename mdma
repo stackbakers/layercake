@@ -198,8 +198,8 @@ importCmd() {
     debug "importCmd(): while loop: src_filepath=${src_filepath}"
 
     dst_filepath="$(realpath -sm "${dst}"/$(exifFilepath "${src_filepath}"))"
+    debug "importCmd(): while loop: dst_filepath=${dst_filepath}"
     dst_directory="$(dirname "${dst_filepath}")"
-
     debug "importCmd(): while loop: dst_directory=${dst_directory}"
 
     [ ! -d "${dst_directory}" ] && mkdir -p "${dst_directory}"
