@@ -85,8 +85,8 @@ rsyncCopyFile()
 
 exifFilepath()
 {
-  file=${1}
-  ext=${file##*.}
+  file="${1}"
+  ext="${file##*.}"
   op='DateTimeOriginal'
 
   debug "exifFilepath(): file=${file}; ext=${ext}"
@@ -197,8 +197,9 @@ importCmd() {
 
     debug "importCmd(): while loop: src_filepath=${src_filepath}"
 
-    dst_filepath="$(realpath -sm ${dst}/$(exifFilepath ${src_filepath}))"
-    dst_directory="$(dirname ${dst_filepath})"
+    dst_filepath="$(realpath -sm "${dst}"/$(exifFilepath "${src_filepath}"))"
+    dst_directory="$(dirname "${dst_filepath}")"
+
     debug "importCmd(): while loop: dst_directory=${dst_directory}"
 
     [ ! -d "${dst_directory}" ] && mkdir -p "${dst_directory}"
