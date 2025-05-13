@@ -3,6 +3,13 @@
 
 # MDMA - Manage Digital Media Assets
 
+DEBUG=true
+
+debug()
+{
+  [ "${DEBUG}" = 'true' ] && echo "DEBUG: $1"
+}
+
 _makeThumbnail()
 {
   img=$1
