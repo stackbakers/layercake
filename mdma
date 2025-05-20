@@ -279,6 +279,7 @@ importCmd() {
       debug "importCmd(): scr_src_fn1=${scr_src_fn}"
       scr_src_fn=${scr_src_fn%.MP4}.SCR
       debug "importCmd(): scr_src_fn2=${scr_src_fn}"
+      # TODO: replace globbing
       scr_src_fp=${thm_path}/*/${scr_src_fn}
       debug "importCmd(): scr_src_fp=${scr_src_fp}"
 
