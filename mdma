@@ -274,12 +274,17 @@ importCmd() {
       fi
 
       thm_path=${src_filepath%/DCIM*}/MISC/THM
+      debug "importCmd(): thm_path=${thm_path}"
       scr_src_fn=${src_filepath##*/}
+      debug "importCmd(): scr_src_fn1=${scr_src_fn}"
       scr_src_fn=${scr_src_fn%.MP4}.SCR
+      debug "importCmd(): scr_src_fn2=${scr_src_fn}"
       scr_src_fp=${thm_path}/*/${scr_src_fn}
+      debug "importCmd(): scr_src_fp=${scr_src_fp}"
 
       if [ -e ${scr_src_fp} ]; then
         scr_dst_fp="${dst_filepath%.mp4}".scr
+        debug "importCmd(): scr_dst_fp=${scr_dst_fp}"
 
         # if [ -e "${scr_dst_fp}" -a ${unlock} = true ]; then
         #   git -C "${dst_directory}" annex unlock "${scr_dst_fp}"
