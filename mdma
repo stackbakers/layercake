@@ -75,6 +75,8 @@ rsyncCopyFile()
     dry_run_flag='--dry-run'
   fi
 
+  echo "$(basename ${src_filepath}) => ${dst_filepath}"
+
   rsync -a --progress \
     ${dry_run_flag} \
     "${src_filepath}" \
