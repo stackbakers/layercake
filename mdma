@@ -75,10 +75,16 @@ rsyncCopyFile()
     dry_run_flag='--dry-run'
   fi
 
+  remove_source_files_flag=''
+  if [ "${remove_source_files}" = true ]; then
+    remove_source_files_flag='--remove-source-files'
+  fi
+
   echo "$(basename ${src_filepath}) => ${dst_filepath}"
 
-  rsync -a --progress \
+  rsync -a -z --info=progress2 \
     ${dry_run_flag} \
+    ${remove_source_files_flag} \
     "${src_filepath}" \
     "${dst_filepath}"
 
