@@ -4,6 +4,13 @@
 # MDMA - Manage Digital Media Assets
 
 DEBUG=false
+EXIFTOOL=$(which exiftool)
+EXIFTOOL_ARGS="-api largefilesupport=1"
+
+if [ ! -x "${EXIFTOOL}" ]; then
+  echo "This tool requires exiftool!"
+  exit 1
+fi
 
 debug()
 {
@@ -14,9 +21,10 @@ _makeThumbnail()
 {
   img=$1
   idx=$2
-  exiftool -preview:all -b -w "${idx}/%d/%f.jpg" ${img} \
-           -execute -tagsfromfile @ -srcfile "${idx}/%d/%f.jpg" ${img} \
-           -overwrite_original
+  ${EXIFTOOL} ${EXIFTOOL_ARGS} \
+    -preview:all -b -w "${idx}/%d/%f.jpg" ${img} \
+    -execute -tagsfromfile @ -srcfile "${idx}/%d/%f.jpg" ${img} \
+    -overwrite_original
 }
 
 _isAnnexRepository()
@@ -105,7 +113,8 @@ exifFilepath()
 
   date_spec='%Y/%m/%d/%FT%H-%M-%S%z'
   path_spec="\${${op}}_\${FileName;s/[^0-9]*//;s/\..*//}.\${FileTypeExtension}"
-  exiftool -d "$date_spec" -p "$path_spec" "$file"
+  ${EXIFTOOL} ${EXIFTOOL_ARGS} \
+    -d "$date_spec" -p "$path_spec" "$file"
 }
 
 updateIndex()
@@ -156,9 +165,11 @@ generatePreviewView()
     return
   fi
 
-  cmd="exiftool -b -PreviewImage ${src} | \
+  cmd="${EXIFTOOL} ${EXIFTOOL_ARGS} \
+         -b -PreviewImage ${src} | \
        convert -quality 50 -scale 50% - ${dst}; \
-       exiftool -tagsfromfile ${src} -orientation -overwrite_original ${dst}"
+       ${EXIFTOOL} ${EXIFTOOL_ARGS} \
+         -tagsfromfile ${src} -orientation -overwrite_original ${dst}"
 
   if [ -f "${dst}" -a ! ${overwrite} = true ]; then
     echo "Skipping ${dst} (use --overwrite)"
