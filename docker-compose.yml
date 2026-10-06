@@ -1,5 +1,6 @@
 services:
-  dev-project:
+  dev-project-template:
+    container_name: ${COMPOSE_PROJECT_NAME:?Run make init to set a project name}
     build:
       context: .
       dockerfile: infra/Dockerfile

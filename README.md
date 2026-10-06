@@ -34,32 +34,42 @@ make up
 make shell
 ```
 
-`make init` kopiert `.env.example` einmalig nach `.env`. Bestehende Einstellungen
-werden beibehalten. Auch `make build` und `make up` legen eine fehlende `.env` an.
+`make init` fragt einen Projekt- und Containernamen ab und speichert ihn als
+`COMPOSE_PROJECT_NAME` in `.env`. Der Name des Git-Stammverzeichnisses wird als
+Vorschlag angezeigt, aber nicht automatisch übernommen: Eine leere Eingabe wird
+abgelehnt. Erlaubt sind Kleinbuchstaben, Ziffern, Bindestriche und Unterstriche;
+der Name muss mit einem Buchstaben oder einer Ziffer beginnen.
+Eine fehlende `.env` wird aus `.env.example` angelegt. Bestehende Einstellungen
+bleiben bis auf den neu gewählten Namen erhalten. Auch `make build` und `make up`
+fragen bei fehlendem Namen nach. Für dieses Repository lautet der Projektname
+`dev-project-template`.
 Die lokale `.env` wird von Git und vom Docker-Build-Kontext ausgeschlossen.
 
 In `.env` können `BASE_IMAGE`, `USER_NAME`, `USER_HOME` und `TZ` angepasst werden.
 Benutzername und Home-Verzeichnis müssen zum Basis-Image passen. Für stabile
 Ableitungen einen festen Image-Tag oder Digest statt `latest` verwenden.
 
-Compose verwendet standardmäßig den Verzeichnisnamen als Projektnamen. Optional
-`COMPOSE_PROJECT_NAME` in `.env` setzen, um ihn festzulegen. Jedes Projekt benötigt
+`COMPOSE_PROJECT_NAME` legt sowohl den Compose-Projektnamen als auch den
+Containernamen fest. `make init` synchronisiert außerdem den Service-Schlüssel
+in `docker-compose.yml` sowie `name`, `service` und `runServices` in
+`.devcontainer/devcontainer.json`. Andere Make-Ziele gleichen diese Werte mit
+`.env` ab. Jedes Projekt benötigt
 einen eigenen Namen, damit Container und Home-Volumes getrennt bleiben.
 
 ## Verwendung
 
 ```sh
 make build   # baut das Projekt-Image auf dem vorhandenen Basis-Image
-make up      # baut das Projekt-Image und startet dev-project
+make up      # baut das Projekt-Image und startet den benannten Container
 make shell   # öffnet zsh im laufenden Container
-make tmux    # öffnet oder erstellt die tmux-Sitzung dev-project
+make tmux    # öffnet oder erstellt die tmux-Sitzung docker im Container
 make config  # prüft die Compose-Konfiguration
 make down    # entfernt Container und Netzwerk; das Home-Volume bleibt erhalten
 ```
 
 Für VS Code das neue Projekt auf dem Host öffnen und
 **Dev Containers: Reopen in Container** ausführen. Der `initializeCommand` führt
-`make build` auf dem Host aus. VS Code startet den Service `dev-project` und
+`make build` auf dem Host aus. VS Code startet den beim Initialisieren benannten Service und
 öffnet `/workspace` mit dem im Image festgelegten Benutzer. Die automatische
 UID/GID-Anpassung ist wie im Basis-Repository deaktiviert.
 
