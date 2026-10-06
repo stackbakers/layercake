@@ -1,6 +1,6 @@
 services:
-  devenv-template:
-    image: ${COMPOSE_IMAGE_NAME:?Run make init to set a project name}
+  mdma:
+    image: mdma:latest
     container_name: ${COMPOSE_PROJECT_NAME:?Run make init to set a project name}
     build:
       context: .

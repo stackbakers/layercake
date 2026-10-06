@@ -1,9 +1,9 @@
 {
-  "name": "devenv-template",
+  "name": "mdma",
   "dockerComposeFile": "../docker-compose.yml",
-  "service": "devenv-template",
+  "service": "mdma",
   "runServices": [
-    "devenv-template"
+    "mdma"
   ],
   "initializeCommand": [
     "make",
