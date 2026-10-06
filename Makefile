@@ -8,13 +8,7 @@ export CONTAINER_SHELL TMUX
 
 all: build
 
-init:
-	@sh infra/init.sh
-
-ensure-env:
-	@sh infra/init.sh --ensure
-
-build: ensure-env
+build:
 	python3 infra/dev-container.py build
 
 up: build
@@ -23,22 +17,22 @@ up: build
 recreate: build
 	python3 infra/dev-container.py up --recreate
 
-stop: ensure-env
+stop:
 	python3 infra/dev-container.py stop
 
 host-check:
 	python3 infra/dev-container.py check-host
 
-down: ensure-env
+down:
 	python3 infra/dev-container.py down
 
-config: ensure-env
+config:
 	python3 infra/dev-container.py config
 
-shell: ensure-env
+shell:
 	python3 infra/dev-container.py shell
 
-tmux: ensure-env
+tmux:
 	python3 infra/dev-container.py tmux
 
-.PHONY: all init ensure-env build up recreate stop host-check down config shell tmux
+.PHONY: all build up recreate stop host-check down config shell tmux
