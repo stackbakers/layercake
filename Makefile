@@ -29,6 +29,6 @@ shell: init
 	$(COMPOSE_CMD) exec -e TERM="$(TERM)" $(DEV_SERVICE) $(CONTAINER_SHELL)
 
 tmux: init
-	$(COMPOSE_CMD) exec -e TERM="$(TERM)" $(DEV_SERVICE) $(TMUX) new-session -A -s dev-project
+	$(COMPOSE_CMD) exec -e TERM="$(TERM)" $(DEV_SERVICE) $(TMUX) new-session -A -s docker
 
 .PHONY: all init build up down config shell tmux
