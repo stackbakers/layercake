@@ -1,0 +1,19 @@
+services:
+  dev-project:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile
+      args:
+        BASE_IMAGE: ${BASE_IMAGE:-env/base:latest}
+        USER_NAME: ${USER_NAME:-vscode}
+    volumes:
+      - .:/workspace
+      - home:${USER_HOME:-/home/vscode}
+    environment:
+      TZ: ${TZ:-Europe/Berlin}
+    working_dir: /workspace
+    init: true
+    command: ["sleep", "infinity"]
+
+volumes:
+  home:
