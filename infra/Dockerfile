@@ -64,6 +64,15 @@ RUN set -eu; \
 COPY --chmod=0755 infra/entrypoint.sh /usr/local/bin/dev-entrypoint
 COPY --chmod=0755 infra/docker-session.sh /usr/local/libexec/docker-session
 
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+    build-essential \
+    python3-pip \
+    python3-venv \
+    libimage-exiftool-perl \
+    && rm -rf /var/lib/apt/lists/*
+
 USER ${USER_NAME}
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/dev-entrypoint"]
