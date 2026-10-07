@@ -5,4 +5,10 @@
 __pycache__/
 node_modules/
 
-node_modules/
+# Python package artifacts
+*.pyc
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/

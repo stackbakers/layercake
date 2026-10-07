@@ -1,0 +1,101 @@
+# mdma profile schema
+
+Configuration lives in `$XDG_CONFIG_HOME/mdma/config.toml` (fallback
+`~/.config/mdma/config.toml`) or in a file passed with `--config`. Values are
+resolved with this precedence, highest first:
+
+1. explicit CLI options (`--target`, `--template`)
+2. the selected `[profiles.<name>]` table
+3. the `[global]` table
+4. built-in defaults
+
+Unknown keys, invalid types, invalid templates and impossible target
+combinations are configuration errors (exit code 2). Every error names the
+offending key.
+
+## Example
+
+```toml
+version = 1
+
+[global.transfer]
+batch_files = 200
+timeout_seconds = 30.0
+
+[profiles.home.target]
+kind = "local"
+root = "/srv/media"
+
+[profiles.home.naming]
+template = "{taken:%Y/%m/%d}/{taken:%Y-%m-%dT%H-%M-%S}_{original_stem}.{ext}"
+
+[profiles.home.time]
+photo_priority = ["DateTimeOriginal", "CreateDate"]
+video_priority = ["DateTimeOriginal", "CreationDate", "MediaCreateDate", "CreateDate"]
+quicktime_utc = false
+timezone_policy = "preserve"
+
+[[profiles.home.time.overrides]]
+match = 'DSC01234\.(ARW|JPG)'
+taken = "2026-10-07 14:23:51"
+offset = "+02:00"
+```
+
+## Schema
+
+Top level: `version` (optional, must be `1`), `global` (table), `profiles`
+(table of named profile tables). Any other top-level key is an error. Every
+section below is valid inside `global` and inside each profile.
+
+### `target`
+
+| Key | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `kind` | `local`, `ssh`, `nfs` | `local` | `ssh` and `nfs` are reserved variants: they validate, plan and report target-dependent checks as pending because no backend exists yet. |
+| `root` | string | `""` | required for `local` and `ssh` |
+| `host` | string | `""` | required for `ssh` |
+| `user` | string | `""` | `ssh` |
+| `port` | integer 1–65535 | `22` | `ssh` |
+| `export` | string `host:/path` | `""` | required for `nfs` |
+
+### `naming`
+
+| Key | Type | Default |
+| --- | --- | --- |
+| `template` | string | `{taken:%Y/%m/%d}/{taken:%Y-%m-%dT%H-%M-%S}_{original_stem}.{ext}` |
+
+Template fields: `taken` (optionally with a strftime format), `original_stem`,
+`ext`, `source_key`, `sha256`. Only numeric, locale-independent date
+directives are allowed (`%Y %m %d %H %M %S %y %j %f %%`). Attribute access,
+nested braces and unknown fields fail validation. `original_stem` removes
+only the final extension; `ext` is lowercase.
+
+### `time`
+
+| Key | Type | Default |
+| --- | --- | --- |
+| `photo_priority` | list of `DateTimeOriginal`, `CreateDate` | `["DateTimeOriginal", "CreateDate"]` |
+| `video_priority` | list of `DateTimeOriginal`, `CreationDate`, `MediaCreateDate`, `CreateDate` | `["DateTimeOriginal", "CreationDate", "MediaCreateDate", "CreateDate"]` |
+| `quicktime_utc` | bool | `false` — QuickTime times without an offset are preserved as camera wall time with recorded uncertainty; `true` interprets them as UTC |
+| `timezone_policy` | `preserve`, `convert` | `preserve` — wall time and explicit offsets are kept as data; the host timezone is never used |
+| `source_timezone` | IANA name | `""` — required when `timezone_policy = "convert"`; ambiguous or skipped DST times fall back to `_undated` |
+| `overrides` | list of tables | `[]` — device fallbacks applied when metadata yields no time; each table has `match` (filename regex), `taken` (`YYYY-MM-DD HH:MM:SS`), optional `offset` (`+HH:MM`) |
+
+### `rules`
+
+| Key | Type | Default |
+| --- | --- | --- |
+| `exclude_globs` | list of strings | `[]` — fnmatch patterns against the relative path or the file name; excluded entries stay visible in the inventory |
+
+### `transfer`
+
+| Key | Type | Default |
+| --- | --- | --- |
+| `batch_files` | positive integer | `200` — ExifTool batch size bound |
+| `timeout_seconds` | positive number | `30.0` — per-batch ExifTool timeout |
+
+### `device`
+
+| Key | Type | Default |
+| --- | --- | --- |
+| `automation` | bool | `false` — reserved for later device automation |

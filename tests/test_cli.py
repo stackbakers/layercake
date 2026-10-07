@@ -1,0 +1,175 @@
+"""CLI behavior: read-only commands, exit codes, legacy rejection (tasks 1.2, 4.1)."""
+
+from __future__ import annotations
+
+import json
+import os
+
+from tests.helpers import BaseCase
+
+
+class CliCase(BaseCase):
+    def source(self) -> str:
+        return self.make_source(
+            {
+                "DCIM/DSC0001.ARW": b"raw",
+                "DCIM/DSC0001.JPG": b"jpg",
+            }
+        )
+
+    def config_with_time(self, target: str) -> str:
+        return self.write_config(
+            self.local_profile(
+                target,
+                extra=(
+                    "[[profiles.test.time.overrides]]\n"
+                    "match = 'DSC0001\\.(ARW|JPG)'\n"
+                    'taken = "2026-10-07 14:23:51"\n'
+                    'offset = "+02:00"\n'
+                ),
+            )
+        )
+
+    def test_scan_json_on_fixture_tree(self) -> None:
+        src = self.source()
+        cfg = self.config_with_time(self.path("target"))
+        code, out, err = self.run_cli(
+            "scan", src, "--profile", "test", "--config", cfg, "--json"
+        )
+        self.assertEqual(err, "")
+        plan = json.loads(out)
+        dests = {m["source"]["display"]: m["destination"]["display"] for m in plan["mappings"]}
+        self.assertEqual(
+            dests["DCIM/DSC0001.ARW"], "2026/10/07/2026-10-07T14-23-51_DSC0001.arw"
+        )
+        self.assertEqual(
+            dests["DCIM/DSC0001.JPG"], "2026/10/07/2026-10-07T14-23-51_DSC0001.jpg"
+        )
+        self.assertEqual(code, 4)  # exiftool unavailable -> unresolved coverage
+
+    def test_scan_human_output_distinguishes_coverage(self) -> None:
+        src = self.source()
+        with open(os.path.join(src, "DCIM", "README.TXT"), "wb") as fh:
+            fh.write(b"?")
+        cfg = self.config_with_time(self.path("target"))
+        code, out, _ = self.run_cli("scan", src, "--profile", "test", "--config", cfg)
+        self.assertIn("selected-media coverage: 2 file(s)", out)
+        self.assertIn("whole-card coverage: NOT claimable", out)  # README.TXT unknown
+        self.assertEqual(code, 4)
+
+    def test_import_dry_run_matches_scan(self) -> None:
+        src = self.source()
+        cfg = self.config_with_time(self.path("target"))
+        code_scan, out_scan, _ = self.run_cli(
+            "scan", src, "--profile", "test", "--config", cfg, "--json"
+        )
+        code_import, out_import, _ = self.run_cli(
+            "import", src, "--profile", "test", "--config", cfg, "--dry-run", "--json"
+        )
+        self.assertEqual(code_scan, code_import)
+        self.assertEqual(out_scan, out_import)
+
+    def test_real_import_is_explicitly_unavailable(self) -> None:
+        src = self.source()
+        cfg = self.config_with_time(self.path("target"))
+        code, out, err = self.run_cli("import", src, "--profile", "test", "--config", cfg)
+        self.assertEqual(code, 2)
+        self.assertIn("not available", err)
+        self.assertEqual(out, "")
+
+    def test_legacy_forms_rejected_with_usage(self) -> None:
+        src = self.source()
+        for legacy in (
+            ["import", "--photos", src, self.path("target")],
+            ["import", "--videos", src, self.path("target")],
+        ):
+            code, out, err = self.run_cli(*legacy)
+            self.assertEqual(code, 2, legacy)
+            self.assertIn("usage:", err.lower())
+            self.assertIn("--profile", err)
+
+    def test_empty_uninitialized_target_creates_nothing(self) -> None:
+        src = self.source()
+        cfg = self.config_with_time(self.path("target"))
+        before = sorted(os.listdir(self.root))
+        code, out, _ = self.run_cli(
+            "scan", src, "--profile", "test", "--config", cfg, "--json"
+        )
+        after = sorted(os.listdir(self.root))
+        self.assertEqual(before, after)
+        plan = json.loads(out)
+        codes = [(i["severity"], i["code"]) for i in plan["issues"]]
+        self.assertIn(("pending", "target-uninitialized"), codes)
+        statuses = {m["status"] for m in plan["mappings"]}
+        self.assertIn("pending-target-check", statuses)
+        self.assertEqual(code, 4)
+
+    def test_unknown_file_blocks_whole_card_claim(self) -> None:
+        src = self.source()
+        with open(os.path.join(src, "DCIM", "README.TXT"), "wb") as fh:
+            fh.write(b"?")
+        cfg = self.config_with_time(self.path("target"))
+        code, out, _ = self.run_cli(
+            "scan", src, "--profile", "test", "--config", cfg, "--json"
+        )
+        plan = json.loads(out)
+        rels = [e["relative_path"]["display"] for e in plan["inventory"]]
+        self.assertIn("DCIM/README.TXT", rels)
+        classes = {e["relative_path"]["display"]: e["classification"] for e in plan["inventory"]}
+        self.assertEqual(classes["DCIM/README.TXT"], "unknown")
+        self.assertEqual(code, 4)
+
+    def test_bad_profile_exits_2(self) -> None:
+        src = self.source()
+        cfg = self.write_config("version = 1\nnonsense = 1\n")
+        code, _, err = self.run_cli("scan", src, "--profile", "test", "--config", cfg)
+        self.assertEqual(code, 2)
+        self.assertIn("nonsense", err)
+
+    def test_missing_source_exits_2(self) -> None:
+        cfg = self.config_with_time(self.path("target"))
+        code, _, err = self.run_cli(
+            "scan", self.path("nope"), "--profile", "test", "--config", cfg
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("cannot be inspected", err)
+
+    def test_source_inside_target_rejected(self) -> None:
+        target = self.path("target")
+        os.makedirs(os.path.join(target, "card"), exist_ok=True)
+        cfg = self.config_with_time(target)
+        code, _, err = self.run_cli(
+            "scan", os.path.join(target, "card"), "--profile", "test", "--config", cfg
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("overlap", err)
+
+    def test_symlinked_target_ancestor_rejected(self) -> None:
+        real = self.path("real-target")
+        os.makedirs(real)
+        link = self.path("link-target")
+        os.symlink(real, link)
+        cfg = self.config_with_time(link)
+        code, _, err = self.run_cli(
+            "scan", self.source(), "--profile", "test", "--config", cfg
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("symlink", err)
+
+    def test_journals_and_target_unchanged_by_planning(self) -> None:
+        src = self.source()
+        target = self.path("target")
+        os.makedirs(target)
+        with open(os.path.join(target, "journal.mdma"), "wb") as fh:
+            fh.write(b"keep")
+        cfg = self.config_with_time(target)
+        before = {
+            dirpath: sorted(os.listdir(dirpath))
+            for dirpath, _, _ in os.walk(self.root)
+        }
+        self.run_cli("scan", src, "--profile", "test", "--config", cfg, "--json")
+        after = {
+            dirpath: sorted(os.listdir(dirpath))
+            for dirpath, _, _ in os.walk(self.root)
+        }
+        self.assertEqual(before, after)

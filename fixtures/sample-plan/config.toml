@@ -1,0 +1,10 @@
+version = 1
+
+[profiles.sample.target]
+kind = "local"
+root = "REPLACED-BY-TEST/target"
+
+[[profiles.sample.time.overrides]]
+match = 'DSC01234\.(ARW|JPG)'
+taken = "2026-10-07 14:23:51"
+offset = "+02:00"

@@ -3,6 +3,7 @@ export DOCKER_CMD
 CONTAINER_SHELL ?= zsh
 TMUX            ?= tmux
 export CONTAINER_SHELL TMUX
+PYTHON          ?= python3
 
 .DEFAULT_GOAL := build
 
@@ -35,4 +36,24 @@ shell:
 tmux:
 	python3 infra/dev-container.py tmux
 
-.PHONY: all build up recreate stop host-check down config shell tmux
+# --- mdma package checks (run inside the container via `make shell`, or on
+# any host that has the optional dev dependencies installed) ---
+
+export PYTHONPATH := src$(if $(PYTHONPATH),:$(PYTHONPATH))
+
+test:
+	$(PYTHON) -m pytest -q
+
+test-plain:
+	$(PYTHON) -m unittest discover -s tests -t . -v
+
+lint:
+	$(PYTHON) -m ruff check src tests
+
+build-package:
+	$(PYTHON) -m build
+
+check: lint test
+	$(PYTHON) -m compileall -q src/mdma
+
+.PHONY: all build up recreate stop host-check down config shell tmux test test-plain lint build-package check

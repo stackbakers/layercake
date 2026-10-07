@@ -1,0 +1,219 @@
+"""Destination naming: template expansion, path safety and collision allocation.
+
+Only the documented fields ``taken``, ``original_stem``, ``ext``,
+``source_key`` and ``sha256`` are permitted, plus a fixed set of numeric
+strftime directives. No attribute access, no evaluation, no arbitrary Python
+formatting. Rendered paths must stay inside the target root.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+
+from mdma.registry import split_extension
+
+DEFAULT_TEMPLATE = "{taken:%Y/%m/%d}/{taken:%Y-%m-%dT%H-%M-%S}_{original_stem}.{ext}"
+
+ALLOWED_FIELDS = frozenset({"taken", "original_stem", "ext", "source_key", "sha256"})
+# Numeric / locale-independent strftime directives only, so plans are
+# identical on every host.
+ALLOWED_DIRECTIVES = frozenset("YmdHMSyjfm%")
+
+
+class TemplateError(ValueError):
+    """Invalid or unsafe template. CLI maps this to a configuration error."""
+
+
+@dataclass(frozen=True)
+class _Token:
+    literal: str = ""
+    field: str = ""
+    fmt: str = ""
+
+
+def validate_template(template: str, error_cls=TemplateError) -> None:
+    """Validate template grammar without rendering. Raises ``error_cls``."""
+    compile_template(template, error_cls)
+
+
+def compile_template(template: str, error_cls=TemplateError) -> list[_Token]:
+    tokens: list[_Token] = []
+    literal: list[str] = []
+    i = 0
+    while i < len(template):
+        ch = template[i]
+        if ch == "{":
+            end = template.find("}", i)
+            if end == -1:
+                raise error_cls(f"template: unbalanced '{{' at position {i}")
+            expr = template[i + 1 : end]
+            if "{" in expr or "}" in expr:
+                raise error_cls(f"template: nested braces are not allowed: {expr!r}")
+            field_name, sep, fmt = expr.partition(":")
+            if field_name not in ALLOWED_FIELDS:
+                raise error_cls(
+                    f"template: unknown field {field_name!r} "
+                    f"(allowed: {', '.join(sorted(ALLOWED_FIELDS))})"
+                )
+            if sep and field_name != "taken":
+                raise error_cls(f"template: field {field_name!r} does not take a format")
+            if sep:
+                _validate_date_format(fmt, error_cls)
+            if literal:
+                tokens.append(_Token(literal="".join(literal)))
+                literal.clear()
+            tokens.append(_Token(field=field_name, fmt=fmt))
+            i = end + 1
+        elif ch == "}":
+            raise error_cls(f"template: unbalanced '}}' at position {i}")
+        else:
+            literal.append(ch)
+            i += 1
+    if literal:
+        tokens.append(_Token(literal="".join(literal)))
+    return tokens
+
+
+def _validate_date_format(fmt: str, error_cls) -> None:
+    i = 0
+    while i < len(fmt):
+        ch = fmt[i]
+        if ch == "%":
+            if i + 1 >= len(fmt):
+                raise error_cls(f"template: dangling '%' in date format {fmt!r}")
+            directive = fmt[i + 1]
+            if directive not in ALLOWED_DIRECTIVES:
+                raise error_cls(
+                    f"template: unsupported date directive %{directive} "
+                    f"(allowed: {', '.join('%' + c for c in sorted(ALLOWED_DIRECTIVES))})"
+                )
+            i += 2
+        elif ch in "{}":
+            raise error_cls(f"template: braces are not allowed inside a date format")
+        else:
+            i += 1
+
+
+def stem_of(filename: str) -> str:
+    """``original_stem``: filename without the final extension only."""
+    return split_extension(filename)[0]
+
+
+def ext_of(filename: str) -> str:
+    """``ext``: final extension, lowercase, without the dot."""
+    return split_extension(filename)[1]
+
+
+def render_template(
+    tokens: list[_Token],
+    taken,
+    original_stem: str,
+    ext: str,
+    source_key: str,
+    sha256: str | None,
+    error_cls=TemplateError,
+) -> str:
+    out: list[str] = []
+    for tok in tokens:
+        if tok.literal:
+            out.append(tok.literal)
+            continue
+        if tok.field == "taken":
+            if taken is None:
+                raise error_cls("template uses 'taken' but no capture time was chosen")
+            out.append(taken.strftime(tok.fmt) if tok.fmt else taken.strftime("%Y-%m-%dT%H-%M-%S"))
+        elif tok.field == "original_stem":
+            out.append(original_stem)
+        elif tok.field == "ext":
+            out.append(ext)
+        elif tok.field == "source_key":
+            out.append(source_key)
+        elif tok.field == "sha256":
+            if not sha256:
+                raise error_cls("template uses 'sha256' but the source hash is unavailable")
+            out.append(sha256)
+    return "".join(out)
+
+
+def safe_relative_path(rendered: str, error_cls=ValueError) -> bytes:
+    """Reject absolute paths, parent components and oversized parts.
+
+    Returns the raw ``bytes`` relative path. ``rendered`` may contain any
+    filename data; it is treated as data, never executed.
+    """
+    if rendered.startswith("/"):
+        raise error_cls(f"template renders an absolute path: {rendered!r}")
+    parts = rendered.split("/")
+    for part in parts:
+        if part == "":
+            raise error_cls(f"template renders an empty path component: {rendered!r}")
+        if part in (".", ".."):
+            raise error_cls(f"template renders a parent/self component: {rendered!r}")
+        if "\x00" in part:
+            raise error_cls("template renders a NUL byte")
+        if len(part.encode("utf-8", "surrogateescape")) > 255:
+            raise error_cls(f"path component exceeds 255 bytes: {part!r}")
+    full = "/".join(parts)
+    if len(full.encode("utf-8", "surrogateescape")) > 4096:
+        raise error_cls("rendered path exceeds 4096 bytes")
+    return full.encode("utf-8", "surrogateescape")
+
+
+def split_body_ext(dest_rel: bytes) -> tuple[bytes, bytes]:
+    """Split a rendered media path into ``(body, .ext-chain)``.
+
+    The split happens at the first dot of the final component, so a
+    collision suffix keeps the whole extension chain together.
+    """
+    slash = dest_rel.rfind(b"/")
+    head, tail = dest_rel[: slash + 1], dest_rel[slash + 1 :]
+    dot = tail.find(b".")
+    if dot <= 0:
+        return dest_rel, b""
+    return head + tail[:dot], tail[dot:]
+
+
+def group_hash(members: list[bytes], member_hashes: dict[bytes, str | None]) -> str:
+    """SHA-256 over a canonical length-prefixed ordered member sequence.
+
+    Members are sorted by original-relative-path bytes; each entry is the
+    length-prefixed path followed by a hash-present flag and the 32-byte
+    digest. Content identity never relies on hash prefixes.
+    """
+    h = hashlib.sha256()
+    for rel in sorted(members):
+        digest = member_hashes.get(rel)
+        h.update(len(rel).to_bytes(8, "big"))
+        h.update(rel)
+        if digest:
+            h.update((1).to_bytes(1, "big"))
+            h.update(bytes.fromhex(digest))
+        else:
+            h.update((0).to_bytes(1, "big"))
+    return h.hexdigest()
+
+
+def allocate_suffix(
+    base_body: bytes,
+    base_ext: bytes,
+    occupied: set[bytes],
+    taken_bodies: set[bytes],
+    ghash: str,
+) -> tuple[bytes, bool]:
+    """Return the final body for a group, extending the hash as needed.
+
+    ``occupied`` are destination bodies already used by distinct content on
+    the target; ``taken_bodies`` are bodies allocated earlier in this plan.
+    The first free body is unsuffixed; otherwise a 12-character group-hash
+    suffix is used and extended through the full digest if necessary.
+    """
+    if base_body not in occupied and base_body not in taken_bodies:
+        return base_body, False
+    for n in range(12, len(ghash) + 1):
+        candidate = base_body + b"_" + ghash[:n].encode("ascii")
+        if candidate not in occupied and candidate not in taken_bodies:
+            return candidate, True
+    raise ValueError(
+        "full-digest collision between distinct contents; refusing to allocate a name"
+    )
