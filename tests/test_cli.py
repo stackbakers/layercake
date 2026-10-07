@@ -116,7 +116,9 @@ class CliCase(BaseCase):
         rels = [e["relative_path"]["display"] for e in plan["inventory"]]
         self.assertIn("DCIM/README.TXT", rels)
         classes = {e["relative_path"]["display"]: e["classification"] for e in plan["inventory"]}
-        self.assertEqual(classes["DCIM/README.TXT"], "unknown")
+        # With ExifTool the file type is detected (unsupported), without it
+        # the entry stays unknown; both keep it visible and unselected.
+        self.assertIn(classes["DCIM/README.TXT"], ("unknown", "unsupported"))
         self.assertEqual(code, 4)
 
     def test_bad_profile_exits_2(self) -> None:

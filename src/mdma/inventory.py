@@ -13,7 +13,7 @@ import os
 import stat
 from dataclasses import dataclass, field
 
-from mdma.models import InventoryEntry, Issue, SEV_ERROR, SEV_WARNING
+from mdma.models import SEV_ERROR, SEV_WARNING, InventoryEntry, Issue
 
 
 @dataclass
@@ -79,7 +79,10 @@ def check_target_ancestors(target_root: bytes) -> list[Issue]:
                 Issue(
                     severity=SEV_ERROR,
                     code="target-path-mismatch",
-                    message=f"target root does not match its resolved components ({tp.os_fsdecode(root)})",
+                    message=(
+                        "target root does not match its resolved components "
+                        f"({tp.os_fsdecode(root)})"
+                    ),
                     path=root,
                 )
             )

@@ -29,6 +29,12 @@ acceptance: unit tests that stub the `exiftool` executable verify the
 integration and parsing layer only, and no test presents mocked ExifTool
 output as evidence of camera conformance.
 
+`tests/test_real_exiftool.py` additionally runs the **real** ExifTool
+executable (when installed) against a generated 2x2 JPEG whose EXIF is
+written by ExifTool itself. This verifies actual ExifTool output end to end
+(tag provenance, offset handling, metadata-failure fallback) but is still
+not camera acceptance: the image is generated, not camera material.
+
 ## Real-camera fixtures (not in repository)
 
 Redistributable RAW/video fixtures are not included in this change, so

@@ -35,7 +35,7 @@ class PathEncodingCase(BaseCase):
             source=_source(),
             entries=[
                 InventoryEntry(
-                    rel_path="shoot.v2.DNG\n".encode("utf-8"),
+                    rel_path=b"shoot.v2.DNG\n",
                     classification="media",
                     media_kind="raw",
                     size=3,
@@ -46,7 +46,7 @@ class PathEncodingCase(BaseCase):
             mappings=[
                 Mapping(
                     source_rel=b"bad\xff.ARW",
-                    dest_rel="ünïcoded.jpg".encode("utf-8"),
+                    dest_rel="ünïcoded.jpg".encode(),
                     group_key="g",
                     role="media",
                     status="planned",
@@ -55,7 +55,7 @@ class PathEncodingCase(BaseCase):
             ],
         )
         revived = ImportPlan.from_json(plan.to_json())
-        self.assertEqual(revived.entries[0].rel_path, "shoot.v2.DNG\n".encode())
+        self.assertEqual(revived.entries[0].rel_path, b"shoot.v2.DNG\n")
         self.assertEqual(revived.mappings[0].source_rel, b"bad\xff.ARW")
         self.assertEqual(revived.mappings[0].dest_rel, "ünïcoded.jpg".encode())
         self.assertEqual(revived.to_json(), plan.to_json())

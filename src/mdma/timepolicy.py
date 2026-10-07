@@ -9,7 +9,7 @@ recorded uncertainty unless ``quicktime_utc`` is explicitly enabled.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from mdma.models import TimeChoice
@@ -98,6 +98,19 @@ def os_fsdecode(value: bytes) -> str:
     return value.decode("utf-8", "surrogateescape")
 
 
+def _companion_offset(tags: dict[str, str], tag: str) -> str | None:
+    """Explicit EXIF offset tag accompanying a datetime tag, if any."""
+    if tag == "DateTimeOriginal":
+        candidate = tags.get("OffsetTimeOriginal") or tags.get("OffsetTime")
+    elif tag in ("CreateDate",):
+        candidate = tags.get("OffsetTimeDigitized") or tags.get("OffsetTime")
+    else:
+        return None
+    if not candidate:
+        return None
+    return parse_offset(str(candidate))
+
+
 def choose_capture_time(
     tags: dict[str, str] | None,
     media_kind: str,
@@ -126,11 +139,21 @@ def choose_capture_time(
             except ValueError as exc:
                 warning = f"{tag} present but unusable ({exc})"
                 continue
+            if offset is None:
+                companion = _companion_offset(tags, tag)
+                if companion:
+                    sign = 1 if companion[0] == "+" else -1
+                    td = (
+                        timedelta(hours=int(companion[1:3]), minutes=int(companion[4:6]))
+                        * sign
+                    )
+                    dt = dt.replace(tzinfo=timezone(td))
+                    offset = companion
             uncertainty = None
             certainty = "exact" if offset else "wall"
             if tag in QUICKTIME_TAGS and not offset:
                 if quicktime_utc:
-                    dt = dt.replace(tzinfo=timezone.utc)
+                    dt = dt.replace(tzinfo=UTC)
                     offset = "+00:00"
                     certainty = "exact"
                     uncertainty = None
@@ -142,7 +165,7 @@ def choose_capture_time(
                 naive = dt.replace(tzinfo=None)
                 fold0 = naive.replace(fold=0, tzinfo=tz)
                 fold1 = naive.replace(fold=1, tzinfo=tz)
-                roundtrip = fold0.astimezone(timezone.utc).astimezone(tz)
+                roundtrip = fold0.astimezone(UTC).astimezone(tz)
                 if roundtrip.replace(tzinfo=None) != naive:
                     return None, (
                         f"nonexistent local time skipped by DST ({source_timezone}); "

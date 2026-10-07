@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from mdma.models import Group, Issue, SEV_WARNING
+from mdma.models import SEV_WARNING, Group, Issue
 from mdma.registry import (
     MediaInfo,
     is_sidecar_extension,

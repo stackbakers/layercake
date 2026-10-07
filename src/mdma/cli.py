@@ -15,7 +15,6 @@ with unresolved or excluded coverage, 130 interrupted.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 
 import mdma

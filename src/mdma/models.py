@@ -72,7 +72,7 @@ class SourceDescriptor:
         }
 
     @classmethod
-    def from_json(cls, obj: dict) -> "SourceDescriptor":
+    def from_json(cls, obj: dict) -> SourceDescriptor:
         return cls(
             root=decode_path(obj["root"]),
             identity_method=obj["identity_method"],
@@ -107,7 +107,7 @@ class InventoryEntry:
         }
 
     @classmethod
-    def from_json(cls, obj: dict) -> "InventoryEntry":
+    def from_json(cls, obj: dict) -> InventoryEntry:
         return cls(
             rel_path=decode_path(obj["relative_path"]),
             classification=obj["classification"],
@@ -142,7 +142,7 @@ class TimeChoice:
         }
 
     @classmethod
-    def from_json(cls, obj: dict) -> "TimeChoice":
+    def from_json(cls, obj: dict) -> TimeChoice:
         return cls(
             value_iso=obj["value"],
             offset=obj["offset"],
@@ -190,7 +190,7 @@ class Group:
         }
 
     @classmethod
-    def from_json(cls, obj: dict) -> "Group":
+    def from_json(cls, obj: dict) -> Group:
         dest = obj["destination"]
         return cls(
             key=obj["key"],
@@ -231,7 +231,7 @@ class Mapping:
         }
 
     @classmethod
-    def from_json(cls, obj: dict) -> "Mapping":
+    def from_json(cls, obj: dict) -> Mapping:
         return cls(
             source_rel=decode_path(obj["source"]),
             dest_rel=decode_path(obj["destination"]) if obj["destination"] else None,
@@ -258,7 +258,7 @@ class Issue:
         }
 
     @classmethod
-    def from_json(cls, obj: dict) -> "Issue":
+    def from_json(cls, obj: dict) -> Issue:
         return cls(
             severity=obj["severity"],
             code=obj["code"],
@@ -302,7 +302,7 @@ class ImportPlan:
         ).encode("utf-8", "surrogateescape")
 
     @classmethod
-    def from_json(cls, obj: dict) -> "ImportPlan":
+    def from_json(cls, obj: dict) -> ImportPlan:
         if obj.get("schema") != PLAN_SCHEMA:
             raise ValueError(f"unknown plan schema: {obj.get('schema')!r}")
         if obj.get("version") != PLAN_VERSION:

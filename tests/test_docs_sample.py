@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 
-from tests.helpers import BaseCase, write
+from tests.helpers import BaseCase
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SAMPLE = os.path.join(REPO, "fixtures", "sample-plan")
@@ -45,7 +45,6 @@ class DocsSampleCase(BaseCase):
         with open(cfg_path, "w", encoding="utf-8") as fh:
             fh.write(body.replace("REPLACED-BY-TEST/target", target))
 
-        from mdma.cli import main
 
         code, out, err = self.run_cli(
             "scan", src, "--profile", "sample", "--config", cfg_path, "--json"

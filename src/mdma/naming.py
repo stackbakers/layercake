@@ -90,7 +90,7 @@ def _validate_date_format(fmt: str, error_cls) -> None:
                 )
             i += 2
         elif ch in "{}":
-            raise error_cls(f"template: braces are not allowed inside a date format")
+            raise error_cls("template: braces are not allowed inside a date format")
         else:
             i += 1
 

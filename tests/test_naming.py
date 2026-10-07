@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import unittest
+from datetime import UTC, datetime
 
 from mdma.naming import (
     DEFAULT_TEMPLATE,
@@ -18,8 +19,8 @@ from mdma.naming import (
 )
 
 
-class TemplateCase:
-    TAKEN = datetime(2026, 10, 7, 14, 23, 51, tzinfo=timezone.utc)
+class TemplateCase(unittest.TestCase):
+    TAKEN = datetime(2026, 10, 7, 14, 23, 51, tzinfo=UTC)
 
 
 class TestSpecExample(TemplateCase):

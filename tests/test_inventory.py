@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import os
-import stat
-from types import SimpleNamespace
 from unittest import mock
 
 from mdma.inventory import check_overlap, check_target_ancestors, scan_tree

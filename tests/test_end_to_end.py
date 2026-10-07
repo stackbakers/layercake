@@ -51,9 +51,13 @@ class EndToEndCase(BaseCase):
         # Repeat planning produces identical mappings.
         code2, plan2, _ = self.run_json(src, cfg)
         self.assertEqual(code, code2)
-        strip = lambda p: [
-            {k: m[k] for k in ("source", "destination", "status")} for m in p["mappings"]
-        ]
+
+        def strip(p):
+            return [
+                {k: m[k] for k in ("source", "destination", "status")}
+                for m in p["mappings"]
+            ]
+
         self.assertEqual(strip(plan), strip(plan2))
 
     def test_suffix_allocation_follows_group_byte_order(self) -> None:
@@ -112,6 +116,8 @@ class EndToEndCase(BaseCase):
         self.assertEqual(mapping["role"], "fallback")
         self.assertTrue(mapping["destination"]["display"].startswith("_undated/"))
         self.assertTrue(mapping["destination"]["display"].endswith("DCIM/DSC09999.DNG"))
+        # The undated fallback must report its reason, whether metadata is
+        # absent entirely (no ExifTool) or present but unusable.
         self.assertTrue(
             any(i["code"] in ("time-unresolved", "exiftool-unavailable") for i in plan["issues"])
         )

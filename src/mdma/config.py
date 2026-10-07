@@ -106,7 +106,10 @@ def _check_type(section: str, key: str, value: object, spec: object) -> object:
         return list(value)
     if spec == "target_kind":
         if value not in TARGET_KINDS:
-            raise ConfigError(f"{where}: unknown target kind {value!r} (expected one of {', '.join(TARGET_KINDS)})")
+            raise ConfigError(
+                f"{where}: unknown target kind {value!r} "
+                f"(expected one of {', '.join(TARGET_KINDS)})"
+            )
         return value
     if spec == "tz_policy":
         if value not in TIMEZONE_POLICIES:
@@ -153,7 +156,9 @@ def _check_time_overrides(section: str, key: str, value: object) -> list[dict]:
         if not isinstance(item.get("match"), str) or not item["match"]:
             raise ConfigError(f"{where}[{i}].match: expected non-empty string (regular expression)")
         if not isinstance(item.get("taken"), str) or not item["taken"]:
-            raise ConfigError(f"{where}[{i}].taken: expected non-empty string (YYYY-MM-DD HH:MM:SS)")
+            raise ConfigError(
+                f"{where}[{i}].taken: expected non-empty string (YYYY-MM-DD HH:MM:SS)"
+            )
         try:
             from mdma.timepolicy import parse_exif_datetime
 
@@ -256,7 +261,9 @@ class EffectiveConfig:
         return [self.target.kind]
 
 
-def _effective(profile_name: str, global_data: dict, profile_data: dict, cli: dict) -> EffectiveConfig:
+def _effective(
+    profile_name: str, global_data: dict, profile_data: dict, cli: dict
+) -> EffectiveConfig:
     merged: dict[str, dict] = {}
     for section in _SPEC:
         base = dict(_DEFAULTS[section])
@@ -341,7 +348,9 @@ def _load_table(raw: bytes | None, origin: str) -> tuple[dict, dict]:
         pvalidated: dict = {}
         for section, value in pdata.items():
             if section not in _SPEC:
-                raise ConfigError(f"{origin}: unknown configuration section: profiles.{name}.{section}")
+                raise ConfigError(
+                    f"{origin}: unknown configuration section: profiles.{name}.{section}"
+                )
             _validate_section(pvalidated, section, value)
         profiles[name] = pvalidated
     return global_data, profiles
@@ -374,6 +383,10 @@ def load_config(
         if profiles or raw is not None:
             raise ConfigError(f"profile {profile_name!r} not found in {origin}")
         if profile_name != "default":
-            raise ConfigError(f"profile {profile_name!r} not found (no configuration file at {origin})")
+            raise ConfigError(
+                f"profile {profile_name!r} not found (no configuration file at {origin})"
+            )
 
-    return _effective(profile_name, global_data, profiles.get(profile_name, {}), cli_overrides or {})
+    return _effective(
+        profile_name, global_data, profiles.get(profile_name, {}), cli_overrides or {}
+    )

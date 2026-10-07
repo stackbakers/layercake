@@ -16,10 +16,6 @@ from mdma.grouping import classify_files, group_media
 from mdma.inventory import check_overlap, check_target_ancestors, scan_tree
 from mdma.metadata import BatchError, find_exiftool, hash_file, probe_files
 from mdma.models import (
-    ImportPlan,
-    Issue,
-    Mapping,
-    SourceDescriptor,
     ROLE_FALLBACK,
     ROLE_MEDIA,
     ROLE_SIDECAR,
@@ -31,6 +27,10 @@ from mdma.models import (
     STATUS_PENDING,
     STATUS_PLANNED,
     STATUS_SUFFIXED,
+    ImportPlan,
+    Issue,
+    Mapping,
+    SourceDescriptor,
 )
 from mdma.naming import (
     allocate_suffix,
@@ -197,7 +197,8 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
         choices: dict[bytes, object] = {}
         base_choice = None
         for candidate in (*raws, *stills, *videos):
-            priority = cfg.video_priority if classifications[candidate].media_kind == "video" else cfg.photo_priority
+            kind = classifications[candidate].media_kind
+            priority = cfg.video_priority if kind == "video" else cfg.photo_priority
             choice, warning = choose_capture_time(
                 tag_maps.get(candidate),
                 classifications[candidate].media_kind or "still",
@@ -240,15 +241,15 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
             group.base_time = base_choice
         else:
             group.undated = True
-            if group.time_warning:
-                issues.append(
-                    Issue(
-                        severity=SEV_WARNING,
-                        code="time-unresolved",
-                        message=group.time_warning,
-                        path=group.members[0],
-                    )
+            issues.append(
+                Issue(
+                    severity=SEV_WARNING,
+                    code="time-unresolved",
+                    message=group.time_warning
+                    or "no usable configured capture-time field",
+                    path=group.members[0],
                 )
+            )
 
     # --- destination allocation -------------------------------------------
     tokens = compile_template(cfg.template)
