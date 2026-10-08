@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from mdma.config import EffectiveConfig
+from mdma.grouping import classify_files
+from mdma.inventory import scan_tree
 from mdma.local_target import diagnose_local_target
 from mdma.models import PLAN_SCHEMA, PLAN_VERSION, decode_path, encode_path
 from mdma.planner import plan_import
@@ -724,7 +726,7 @@ def verify_job(
     try:
         row = connection.execute(
             """
-            SELECT j.target_uuid, t.root FROM jobs AS j
+            SELECT j.target_uuid, j.status, t.root FROM jobs AS j
             JOIN targets AS t ON t.target_uuid=j.target_uuid
             WHERE j.job_id=?
             """,
@@ -735,37 +737,64 @@ def verify_job(
 
     recovered = False
     recover_rejections: list[str] = []
-    if row is None:
-        if not recover_state:
-            raise AuditError(
-                f"job {job_id!r} was not found locally; rerun with --recover-state "
-                f"to rebuild mappings from target receipts"
-            )
+    if recover_state:
+        # Re-validate the target receipts on every explicit recovery
+        # request: a damaged receipt must not become invisible just because
+        # the job already exists locally again.
         report = recover_receipts(store, backend, diagnosis.target_uuid, job_id=job_id)
-        recovered = True
         recover_rejections = list(report.rejections)
-        if report.job_ids != {job_id} or report.recovered_receipts < 1:
-            detail = "".join(f"; {item}" for item in report.rejections[:5])
-            raise AuditError(
-                f"no supported receipt for job {job_id!r} exists on the target; "
-                f"state was not recovered{detail}"
-            )
-        connection = store.connect()
-        try:
-            row = connection.execute(
-                """
-                SELECT j.target_uuid, t.root FROM jobs AS j
-                JOIN targets AS t ON t.target_uuid=j.target_uuid
-                WHERE j.job_id=?
-                """,
-                (job_id,),
-            ).fetchone()
-        finally:
-            connection.close()
         if row is None:
-            raise AuditError(f"recovery did not produce a usable mapping for job {job_id!r}")
+            recovered = True
+            if report.job_ids != {job_id} or report.recovered_receipts < 1:
+                detail = "".join(f"; {item}" for item in report.rejections[:5])
+                raise AuditError(
+                    f"no supported receipt for job {job_id!r} exists on the target; "
+                    f"state was not recovered{detail}"
+                )
+            connection = store.connect()
+            try:
+                row = connection.execute(
+                    """
+                    SELECT j.target_uuid, j.status, t.root FROM jobs AS j
+                    JOIN targets AS t ON t.target_uuid=j.target_uuid
+                    WHERE j.job_id=?
+                    """,
+                    (job_id,),
+                ).fetchone()
+            finally:
+                connection.close()
+            if row is None:
+                raise AuditError(
+                    f"recovery did not produce a usable mapping for job {job_id!r}"
+                )
+        # Persist the incompleteness so later calls without --recover-state
+        # cannot present a partially recovered job as fully observed
+        # evidence; a later complete recovery clears the marker again.
+        with store.transaction() as connection:
+            if recover_rejections:
+                connection.execute(
+                    "UPDATE jobs SET status='recovered-incomplete', updated_at=? "
+                    "WHERE job_id=? AND status='recovered'",
+                    (_now(), job_id),
+                )
+            else:
+                connection.execute(
+                    "UPDATE jobs SET status='recovered', updated_at=? "
+                    "WHERE job_id=? AND status='recovered-incomplete'",
+                    (_now(), job_id),
+                )
+    elif row is None:
+        raise AuditError(
+            f"job {job_id!r} was not found locally; rerun with --recover-state "
+            f"to rebuild mappings from target receipts"
+        )
+    elif row[1] == "recovered-incomplete":
+        recover_rejections.append(
+            "local state was recovered only partially; rerun with --recover-state "
+            "to re-check the remaining receipts"
+        )
 
-    target_uuid, registered_root = row
+    target_uuid, _job_status, registered_root = row
     if target_uuid != diagnosis.target_uuid:
         raise AuditError(
             "configured path refers to a different target identity; rejecting the mapping"
@@ -926,6 +955,37 @@ def _receipt_backed_entries(
             (target_uuid,),
         ).fetchall()
     ]
+
+
+def _final_inventory(
+    source_root: bytes, exclude_globs: list[str]
+) -> tuple[set[bytes], set[bytes], list[tuple[bytes, str]], bool]:
+    """Lightweight current inventory mirroring the import's final check.
+
+    Returns selected paths, all regular-file paths, per-entry unresolved
+    classifications and inventory completeness. Classification is
+    registry-based (no metadata probing), exactly like the final
+    reconciliation an import performs before claiming coverage.
+    """
+    inventory = scan_tree(source_root, exclude_globs)
+    files = {
+        entry.rel_path: None for entry in inventory.entries if entry.classification == "file"
+    }
+    classifications = classify_files(files)
+    selected = {
+        rel
+        for rel, refined in classifications.items()
+        if refined.classification in ("media", "sidecar")
+    }
+    unresolved: list[tuple[bytes, str]] = []
+    for entry in inventory.entries:
+        refined = classifications.get(entry.rel_path)
+        classification = (
+            refined.classification if refined is not None else entry.classification
+        )
+        if classification not in ("media", "sidecar"):
+            unresolved.append((entry.rel_path, classification))
+    return selected, set(files), unresolved, inventory.complete
 
 
 def eligible_source(
@@ -1173,15 +1233,45 @@ def eligible_source(
                 )
             outcomes.append(outcome)
 
+    # Final lightweight inventory: the whole-card claim and the unresolved
+    # list must reflect the source as it stands at the END of the audit, not
+    # as it stood when the audit began.
+    audited_selected = {mapping.source_rel for mapping in plan.mappings}
+    final_selected, final_all_paths, final_unresolved, final_complete = _final_inventory(
+        source_root,
+        plan.effective_configuration.get("rules", {}).get("exclude_globs", []),
+    )
+    new_selected = final_selected - audited_selected
+    missing_selected = audited_selected - final_all_paths
+    initial_paths = audited_selected | {
+        decode_path(entry["source_path"]) for entry in unresolved
+    }
+    final_paths = final_selected | {rel for rel, _classification in final_unresolved}
+    inventory_changed = bool(
+        new_selected
+        or missing_selected
+        or final_paths != initial_paths
+        or not final_complete
+        or not plan.complete
+    )
+    unresolved_by_path = {
+        decode_path(entry["source_path"]): entry for entry in unresolved
+    }
+    for rel, classification in final_unresolved:
+        unresolved_by_path.setdefault(
+            rel, {"source_path": encode_path(rel), "classification": classification}
+        )
+
     eligible_outcomes = [o for o in outcomes if o.status == "eligible"]
     all_selected_eligible = bool(outcomes) and all(o.status == "eligible" for o in outcomes)
     # Rejected receipts leave evidence unobserved: no unrestricted whole-card
     # claim while the recovery report contains rejections.
     whole_card = (
         all_selected_eligible
-        and not unresolved
+        and not unresolved_by_path
         and not recover_rejections
-        and plan.complete
+        and not inventory_changed
+        and final_complete
     )
     group_summary: dict[str, dict] = {}
     for key in sorted(groups):
@@ -1203,8 +1293,9 @@ def eligible_source(
         "historical": False,
         "eligible": [o.to_json() for o in eligible_outcomes],
         "ineligible": [o.to_json() for o in outcomes if o.status == "ineligible"],
-        "unresolved": unresolved,
+        "unresolved": list(unresolved_by_path.values()),
         "recover_rejections": recover_rejections,
+        "inventory_changed_during_audit": inventory_changed,
         "groups": group_summary,
         "whole_card_covered": whole_card,
     }

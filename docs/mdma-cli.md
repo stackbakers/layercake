@@ -204,10 +204,16 @@ completely before use: schema and version, canonical job and target UUIDs,
 target identity match, root-relative normalized destination paths confined to
 the archive (never inside `.mdma`), member completeness and expected value
 types. Unsupported versions and malformed receipts are reported and never
-silently trusted or executed. A partially successful recovery is never
+silently trusted or executed. An explicit `--recover-state` re-validates the
+target receipts on every call, so a damaged receipt does not become invisible
+just because the job already exists locally again. A partially successful
+recovery is never
 reported as unrestricted success: rejected receipts appear as
 `recover_rejections` with `current: false` (exit 3), because evidence that
-could not be recovered was never observed. Recovered records stay historical
+could not be recovered was never observed, and the job is persistently marked
+with status `recovered-incomplete` so plain verify runs keep reporting it
+until a later complete recovery clears the marker. Recovered records stay
+historical
 candidates: they require fresh verification like any other evidence.
 Recovered configuration is historical data — it is never executed and its
 recorded target never redirects or reselects the audited target; the audit
@@ -234,7 +240,10 @@ rejected during automatic recovery are listed as `recover_rejections` and
 prevent an unrestricted whole-card claim. Per-file
 eligibility never implies that formatting the whole card is safe:
 `whole_card_covered` is claimed only when every selected member is eligible,
-no unresolved coverage remains and no receipt was rejected.
+the final source inventory taken at the end of the audit matches the audited
+selection, no unresolved coverage remains and no receipt was rejected
+(`inventory_changed_during_audit` reports a change such as a file appearing
+mid-audit).
 
 Eligibility is an observation at `checked_at`, not a lock on the future:
 later archive or source edits can invalidate it at any time, and mdma neither

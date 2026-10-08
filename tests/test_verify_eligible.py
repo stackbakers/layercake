@@ -599,6 +599,75 @@ class AuditCase(BaseCase):
         )
         self.assertIn("group membership changed while the audit was running", reasons)
 
+    def test_unknown_file_during_audit_blocks_whole_card_claim(self) -> None:
+        """The whole-card claim reflects the final inventory, not the initial one."""
+        job_id, src, target = self.setup_import()
+        from mdma import audit as audit_module
+        from mdma.audit import eligible_source
+        from mdma.config import load_config
+
+        cfg = load_config("test", self.config(target))
+        original = audit_module.verify_existing_candidate
+
+        def add_notes_during_verify(backend, source_path, destination_path, *args, **kwargs):
+            with open(os.path.join(src, "card", "new-notes.txt"), "wb") as stream:
+                stream.write(b"appeared during the audit")
+            return original(backend, source_path, destination_path, *args, **kwargs)
+
+        with patch.object(
+            audit_module, "verify_existing_candidate", add_notes_during_verify
+        ):
+            result = eligible_source(
+                self.store(),
+                LocalTargetBackend(cfg.target.root),
+                os.fsencode(src),
+                cfg,
+            )
+        # The audited group stays individually eligible, but the final
+        # inventory sees the new unknown file.
+        self.assertEqual(len(result["eligible"]), 2)
+        self.assertEqual(result["ineligible"], [])
+        displays = [entry["source_path"]["display"] for entry in result["unresolved"]]
+        self.assertIn("card/new-notes.txt", displays)
+        self.assertTrue(result["inventory_changed_during_audit"])
+        self.assertFalse(result["whole_card_covered"])
+
+    def test_partial_recovery_persists_across_repeated_calls(self) -> None:
+        job_id, src, target = self.setup_import(
+            {
+                "card/a/DSC0001.ARW": b"first image bytes",
+                "card/b/DSC0001.ARW": b"second image bytes",
+            }
+        )
+        self.corrupt_one_receipt(target, job_id)
+        os.unlink(self.state_db())
+        recover_args = (
+            "verify", job_id, "--profile", "test", "--config", self.config(target),
+            "--recover-state", "--json",
+        )
+
+        code, first, err = self.run_json(*recover_args)
+        self.assertEqual(err, "")
+        self.assertEqual(code, 3)
+        self.assertFalse(first["current"])
+        self.assertEqual(len(first["recover_rejections"]), 1)
+
+        # The identical second call must not lose the rejection just because
+        # the job now exists locally.
+        code, second, err = self.run_json(*recover_args)
+        self.assertEqual(err, "")
+        self.assertEqual(code, 3)
+        self.assertFalse(second["current"])
+        self.assertEqual(len(second["recover_rejections"]), 1)
+
+        # A plain verify also keeps reporting the partially recovered state.
+        code, third, err = self.run_json("verify", job_id, "--json")
+        self.assertEqual(code, 3)
+        self.assertFalse(third["current"])
+        self.assertTrue(
+            any("partially" in item for item in third["recover_rejections"])
+        )
+
     def corrupt_one_receipt(self, target: str, job_id: str) -> None:
         receipt_root = os.path.join(target, ".mdma", "receipts", job_id)
         receipts = []
