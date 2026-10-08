@@ -529,6 +529,129 @@ class AuditCase(BaseCase):
         self.assertEqual(err, "")
         self.assertEqual(code, 0)
         self.assertEqual(len(result["eligible"]), 2)
+        self.assertEqual(result["recover_rejections"], [])
+
+    def test_source_change_during_audit_blocks_the_whole_group(self) -> None:
+        """Members verified earlier are re-checked before the group is approved."""
+        job_id, src, target = self.setup_import()
+        from mdma import audit as audit_module
+        from mdma.audit import eligible_source
+        from mdma.config import load_config
+
+        cfg = load_config("test", self.config(target))
+        media = os.path.join(src, "card", "DSC0001.ARW")
+        original = audit_module.verify_existing_candidate
+
+        def mutate_after_verify(backend, source_path, destination_path, *args, **kwargs):
+            result = original(backend, source_path, destination_path, *args, **kwargs)
+            # Mutate the image while the sidecar is being verified: the
+            # earlier member's evidence must not survive the audit.
+            with open(media, "r+b") as stream:
+                stream.write(b"mutated during the audit!!")
+            return result
+
+        with patch.object(
+            audit_module, "verify_existing_candidate", mutate_after_verify
+        ):
+            result = eligible_source(
+                self.store(),
+                LocalTargetBackend(cfg.target.root),
+                os.fsencode(src),
+                cfg,
+            )
+        self.assertEqual(result["eligible"], [])
+        self.assertEqual(len(result["ineligible"]), 2)
+        self.assertFalse(result["whole_card_covered"])
+        reasons = " | ".join(
+            reason for entry in result["ineligible"] for reason in entry["reasons"]
+        )
+        self.assertIn("source changed while the audit was running", reasons)
+
+    def test_group_membership_change_during_audit_blocks_the_group(self) -> None:
+        job_id, src, target = self.setup_import()
+        from mdma import audit as audit_module
+        from mdma.audit import eligible_source
+        from mdma.config import load_config
+
+        cfg = load_config("test", self.config(target))
+        original = audit_module.verify_existing_candidate
+        new_member = os.path.join(src, "card", "DSC0001.MP4")
+
+        def add_member_during_verify(backend, source_path, destination_path, *args, **kwargs):
+            # A new same-stem media file appears during the audit: the
+            # audited group membership is no longer the current grouping.
+            with open(new_member, "wb") as stream:
+                stream.write(b"a video recorded onto the card mid-audit")
+            return original(backend, source_path, destination_path, *args, **kwargs)
+
+        with patch.object(
+            audit_module, "verify_existing_candidate", add_member_during_verify
+        ):
+            result = eligible_source(
+                self.store(),
+                LocalTargetBackend(cfg.target.root),
+                os.fsencode(src),
+                cfg,
+            )
+        self.assertEqual(result["eligible"], [])
+        reasons = " | ".join(
+            reason for entry in result["ineligible"] for reason in entry["reasons"]
+        )
+        self.assertIn("group membership changed while the audit was running", reasons)
+
+    def corrupt_one_receipt(self, target: str, job_id: str) -> None:
+        receipt_root = os.path.join(target, ".mdma", "receipts", job_id)
+        receipts = []
+        for directory, _subdirs, names in os.walk(receipt_root):
+            for name in sorted(names):
+                receipts.append(os.path.join(directory, name))
+        self.assertEqual(len(receipts), 2)
+        with open(receipts[1], "r+b") as stream:
+            stream.write(b"{corrupted receipt payload")
+
+    def test_partial_recovery_does_not_report_unrestricted_success(self) -> None:
+        job_id, src, target = self.setup_import(
+            {
+                "card/a/DSC0001.ARW": b"first image bytes",
+                "card/b/DSC0001.ARW": b"second image bytes",
+            }
+        )
+        self.corrupt_one_receipt(target, job_id)
+        os.unlink(self.state_db())
+
+        code, result, err = self.run_json(
+            "verify", job_id, "--profile", "test", "--config", self.config(target),
+            "--recover-state", "--json",
+        )
+        self.assertEqual(err, "")
+        self.assertEqual(code, 3)
+        self.assertTrue(result["recovered"])
+        self.assertFalse(result["current"])
+        self.assertEqual(len(result["recover_rejections"]), 1)
+        self.assertEqual(result["counts"], {"verified": 1})
+        self.assertTrue(
+            any("receipt recovery rejected" in issue for issue in result["issues"])
+        )
+
+    def test_eligible_surfaces_recovery_rejections(self) -> None:
+        job_id, src, target = self.setup_import(
+            {
+                "card/a/DSC0001.ARW": b"first image bytes",
+                "card/b/DSC0001.ARW": b"second image bytes",
+            }
+        )
+        self.corrupt_one_receipt(target, job_id)
+        os.unlink(self.state_db())
+
+        code, result, err = self.run_json(
+            "eligible", src, "--profile", "test", "--config", self.config(target), "--json"
+        )
+        self.assertEqual(len(result["recover_rejections"]), 1)
+        # The intact group stays individually eligible, but no unrestricted
+        # whole-card claim is made while receipts were rejected.
+        self.assertEqual(len(result["eligible"]), 1)
+        self.assertFalse(result["whole_card_covered"])
+        self.assertEqual(code, 3)
 
     def test_index_and_old_receipt_alone_never_authorize(self) -> None:
         job_id, src, target = self.setup_import()

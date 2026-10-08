@@ -204,17 +204,23 @@ completely before use: schema and version, canonical job and target UUIDs,
 target identity match, root-relative normalized destination paths confined to
 the archive (never inside `.mdma`), member completeness and expected value
 types. Unsupported versions and malformed receipts are reported and never
-silently trusted or executed. Recovered records stay historical candidates:
-they require fresh verification like any other evidence. Recovered
-configuration is historical data — it is never executed and its recorded
-target never redirects or reselects the audited target; the audit always reads
-the configured target.
+silently trusted or executed. A partially successful recovery is never
+reported as unrestricted success: rejected receipts appear as
+`recover_rejections` with `current: false` (exit 3), because evidence that
+could not be recovered was never observed. Recovered records stay historical
+candidates: they require fresh verification like any other evidence.
+Recovered configuration is historical data — it is never executed and its
+recorded target never redirects or reselects the audited target; the audit
+always reads the configured target.
 
 ### eligible SOURCE: time-bound observation, never deletion
 
 `eligible SOURCE --profile NAME` inventories the current source under the
 shared source claim, hashes every selected group member completely, and looks
-for durable import receipts that cover the current group. A receipt only
+for durable import receipts that cover the current group. Before any group is
+approved, every member is re-read and the group membership is re-derived: a
+source or grouping change during the audit invalidates the whole group
+instead of approving stale evidence. A receipt only
 covers a group when it records exactly the current group members (path and
 content): a changed source path, a reused card path with different content, an
 additional or detached sidecar all require a new import instead of inheriting
@@ -223,10 +229,12 @@ hashed against the current source bytes; a replaced, byte-identical target
 that fails current synchronization is not eligible. The result distinguishes
 `eligible` entries (with target path, full hash, evidence job and check time),
 `ineligible` entries with reasons, and `unresolved` coverage (unknown,
-unsupported, excluded or unreadable source entries) separately. Per-file
+unsupported, excluded or unreadable source entries) separately. Receipts
+rejected during automatic recovery are listed as `recover_rejections` and
+prevent an unrestricted whole-card claim. Per-file
 eligibility never implies that formatting the whole card is safe:
-`whole_card_covered` is claimed only when every selected member is eligible
-and no unresolved coverage remains.
+`whole_card_covered` is claimed only when every selected member is eligible,
+no unresolved coverage remains and no receipt was rejected.
 
 Eligibility is an observation at `checked_at`, not a lock on the future:
 later archive or source edits can invalidate it at any time, and mdma neither

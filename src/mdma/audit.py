@@ -614,10 +614,17 @@ class VerifyResult:
     recovered: bool
     observations: list[FileObservation] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
+    recover_rejections: list[str] = field(default_factory=list)
 
     @property
     def current(self) -> bool:
-        return all(o.status == AUDIT_VERIFIED for o in self.observations)
+        # A partial recovery (rejected receipts) never supports an
+        # unrestricted current-success statement: evidence that could not
+        # be recovered was never observed.
+        return (
+            not self.recover_rejections
+            and all(o.status == AUDIT_VERIFIED for o in self.observations)
+        )
 
     def counts(self) -> dict[str, int]:
         counts: dict[str, int] = {}
@@ -635,6 +642,7 @@ class VerifyResult:
             "recovered": self.recovered,
             "historical": False,
             "current": self.current,
+            "recover_rejections": list(self.recover_rejections),
             "counts": self.counts(),
             "files": [o.to_json() for o in self.observations],
             "issues": list(self.issues),
@@ -726,6 +734,7 @@ def verify_job(
         connection.close()
 
     recovered = False
+    recover_rejections: list[str] = []
     if row is None:
         if not recover_state:
             raise AuditError(
@@ -734,6 +743,7 @@ def verify_job(
             )
         report = recover_receipts(store, backend, diagnosis.target_uuid, job_id=job_id)
         recovered = True
+        recover_rejections = list(report.rejections)
         if report.job_ids != {job_id} or report.recovered_receipts < 1:
             detail = "".join(f"; {item}" for item in report.rejections[:5])
             raise AuditError(
@@ -796,6 +806,9 @@ def verify_job(
                 f"{_display(bytes(source_rel))}: {observation.status}: "
                 f"{observation.detail}"
             )
+    issues.extend(
+        f"receipt recovery rejected: {item}" for item in recover_rejections
+    )
 
     _write_observations(store, job_id, checked_at, observations)
     return VerifyResult(
@@ -805,6 +818,7 @@ def verify_job(
         recovered=recovered,
         observations=observations,
         issues=issues,
+        recover_rejections=recover_rejections,
     )
 
 
@@ -953,7 +967,8 @@ def eligible_source(
     # Load receipt mappings that are missing locally. The scan is idempotent:
     # receipts already imported are skipped, relevant missing ones are
     # validated completely and recovered as historical candidates only.
-    recover_receipts(store, backend, target_uuid, source_keys=source_keys)
+    recovery = recover_receipts(store, backend, target_uuid, source_keys=source_keys)
+    recover_rejections = list(recovery.rejections)
 
     entries_by_group: dict[tuple[str, str], list[tuple[bytes, bytes, str, int]]] = {}
     connection = store.connect()
@@ -969,7 +984,7 @@ def eligible_source(
 
     observations_by_job: dict[str, dict[bytes, dict]] = {}
 
-    outcomes: list[MemberOutcome] = []
+    group_results: list[dict] = []
     for group_key in sorted(groups):
         mappings = sorted(groups[group_key], key=lambda mapping: mapping.source_rel)
         snapshots: dict[bytes, object] = {}
@@ -1056,6 +1071,64 @@ def eligible_source(
                 }
                 break
 
+        group_results.append(
+            {
+                "group_key": group_key,
+                "mappings": mappings,
+                "snapshots": snapshots,
+                "blocked": blocked,
+                "covered_by": covered_by,
+                "candidate_notes": candidate_notes,
+            }
+        )
+
+    # Before any group is approved, re-read every member and re-derive the
+    # group membership: a source or grouping change during the audit
+    # invalidates the whole group instead of approving stale evidence.
+    fresh_plan = None
+    for result_item in group_results:
+        if not result_item["covered_by"]:
+            continue
+        group_reasons: list[str] = []
+        for mapping in result_item["mappings"]:
+            rel = mapping.source_rel
+            try:
+                current_snapshot = hash_source(os.path.join(source_root, rel))
+            except (OSError, SourceChangedError) as exc:
+                group_reasons.append(
+                    f"{_display(rel)}: source could not be re-read for the "
+                    f"stability re-check: {exc}"
+                )
+                continue
+            if current_snapshot != result_item["snapshots"].get(rel):
+                group_reasons.append(
+                    f"{_display(rel)}: source changed while the audit was running"
+                )
+        if fresh_plan is None:
+            fresh_plan = plan_import(source_root, cfg)
+        audit_members = {mapping.source_rel for mapping in result_item["mappings"]}
+        fresh_members = {
+            mapping.source_rel
+            for mapping in fresh_plan.mappings
+            if (mapping.group_key or "") == result_item["group_key"]
+        }
+        if fresh_members != audit_members:
+            group_reasons.append("group membership changed while the audit was running")
+        if group_reasons:
+            result_item["covered_by"] = {}
+            for mapping in result_item["mappings"]:
+                result_item["candidate_notes"].setdefault(mapping.source_rel, []).extend(
+                    group_reasons
+                )
+
+    outcomes: list[MemberOutcome] = []
+    for result_item in group_results:
+        group_key = result_item["group_key"]
+        mappings = result_item["mappings"]
+        snapshots = result_item["snapshots"]
+        blocked = result_item["blocked"]
+        candidate_notes = result_item["candidate_notes"]
+        covered_by = result_item["covered_by"]
         for mapping in mappings:
             rel = mapping.source_rel
             snapshot = snapshots.get(rel)
@@ -1102,7 +1175,14 @@ def eligible_source(
 
     eligible_outcomes = [o for o in outcomes if o.status == "eligible"]
     all_selected_eligible = bool(outcomes) and all(o.status == "eligible" for o in outcomes)
-    whole_card = all_selected_eligible and not unresolved and plan.complete
+    # Rejected receipts leave evidence unobserved: no unrestricted whole-card
+    # claim while the recovery report contains rejections.
+    whole_card = (
+        all_selected_eligible
+        and not unresolved
+        and not recover_rejections
+        and plan.complete
+    )
     group_summary: dict[str, dict] = {}
     for key in sorted(groups):
         members = [o for o in outcomes if o.group_id == key]
@@ -1124,6 +1204,7 @@ def eligible_source(
         "eligible": [o.to_json() for o in eligible_outcomes],
         "ineligible": [o.to_json() for o in outcomes if o.status == "ineligible"],
         "unresolved": unresolved,
+        "recover_rejections": recover_rejections,
         "groups": group_summary,
         "whole_card_covered": whole_card,
     }
