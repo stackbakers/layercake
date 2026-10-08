@@ -331,6 +331,65 @@ class JobRecoveryCase(BaseCase):
             [event["phase"] for event in result.progress_events],
         )
 
+    def test_failed_member_stays_failed_across_collision_restart(self) -> None:
+        real_copy = copy_verified_file
+        injected_failures: list[bytes] = []
+        raced_destinations: list[bytes] = []
+
+        def integrity_failure_then_race(
+            backend, source, destination, job_id, attempt_id, **kwargs
+        ):
+            if source.endswith(b"DSC0001.ARW") and not injected_failures:
+                injected_failures.append(source)
+                raise VerificationError("injected integrity failure")
+            if not raced_destinations:
+                # A competing process publishes different bytes at the
+                # sidecar destination just before the no-replace link.
+                raced_destinations.append(destination)
+                full_path = os.path.join(self.backend.root, destination)
+                os.makedirs(os.path.dirname(full_path), exist_ok=True)
+                with open(full_path, "wb") as stream:
+                    stream.write(b"competing destination bytes")
+            return real_copy(backend, source, destination, job_id, attempt_id, **kwargs)
+
+        with patch(
+            "mdma.jobs.copy_verified_file", side_effect=integrity_failure_then_race
+        ):
+            result = resume_job(self.store, self.backend, self.job_id)
+
+        self.assertEqual(result.status, "incomplete")
+        self.assertEqual(result.confirmed_groups, 0)
+        self.assertTrue(
+            any("injected integrity failure" in issue for issue in result.issues)
+        )
+        connection = self.store.connect()
+        try:
+            rows = {
+                bytes(row[0]): (row[1], bytes(row[2]))
+                for row in connection.execute(
+                    "SELECT source_path, state, destination_path "
+                    "FROM inventory_entries WHERE job_id=?",
+                    (self.job_id,),
+                )
+            }
+        finally:
+            connection.close()
+        self.assertEqual(rows[b"DCIM/DSC0001.ARW"][0], "failed")
+        self.assertEqual(rows[b"DCIM/DSC0001.ARW.xmp"][0], "verified")
+        # The failed media file was never published at any planned destination.
+        self.assertFalse(
+            os.path.exists(os.path.join(self.target.encode(), rows[b"DCIM/DSC0001.ARW"][1]))
+        )
+        # The sidecar moved to a suffixed destination; the raced original
+        # keeps the competing bytes untouched.
+        self.assertNotEqual(rows[b"DCIM/DSC0001.ARW.xmp"][1], raced_destinations[0])
+        with open(
+            os.path.join(self.target.encode(), rows[b"DCIM/DSC0001.ARW.xmp"][1]), "rb"
+        ) as stream:
+            self.assertEqual(stream.read(), b"sidecar metadata")
+        with open(os.path.join(self.target.encode(), raced_destinations[0]), "rb") as stream:
+            self.assertEqual(stream.read(), b"competing destination bytes")
+
     def _independent_job(self, name: str) -> tuple[str, str]:
         source_root = self.path(name)
         os.mkdir(source_root)

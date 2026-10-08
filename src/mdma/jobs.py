@@ -558,6 +558,10 @@ def resume_job(
         # discovered mid-transfer reallocates the whole group, so verified
         # members restart with it on the fresh destinations.
         attempt_verified: dict[bytes, tuple[int, bool]] = {}
+        # Members that failed in this run stay failed across collision
+        # restarts: integrity failures are never retried automatically, so a
+        # restart must not turn a failed member into a confirmed copy.
+        failed_members: set[bytes] = set()
         restart_group = True
         while restart_group:
             restart_group = False
@@ -567,6 +571,10 @@ def resume_job(
                 collision_source: bytes | None = None
                 for mapping in sorted(mappings, key=lambda value: value.source_rel):
                     if mapping.dest_rel is None or mapping.status == "error":
+                        continue
+                    if mapping.source_rel in failed_members:
+                        # Failed members are never transferred again in this
+                        # run, so their destination occupancy cannot collide.
                         continue
                     try:
                         target_entry = backend.stat_entry(mapping.dest_rel)
@@ -611,6 +619,10 @@ def resume_job(
                     _record_file_state(
                         store, job_id, mapping, group_key, "failed", issue=message
                     )
+                    continue
+                if mapping.source_rel in failed_members:
+                    # The recorded failure stands; a collision restart never
+                    # retries a failed member automatically.
                     continue
                 emit_progress("file-started")
                 source_path = os.path.join(source_root, mapping.source_rel)
@@ -750,6 +762,7 @@ def resume_job(
                         attempt_id=attempt_id,
                         issue=message,
                     )
+                    failed_members.add(mapping.source_rel)
                     emit_progress("file-failed", "incomplete", [message])
 
             if restart_group and collision_error is None:
