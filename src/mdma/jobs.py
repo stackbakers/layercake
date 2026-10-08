@@ -19,7 +19,7 @@ from mdma.local_target import diagnose_local_target
 from mdma.models import ImportPlan, Mapping
 from mdma.planner import build_source_descriptor, plan_import
 from mdma.receipts import confirm_group
-from mdma.sourceio import hash_source
+from mdma.sourceio import SourceChangedError, hash_source
 from mdma.state import StateError, StateStore
 from mdma.targets import LocalTargetBackend, TargetError
 from mdma.transfer import (
@@ -590,9 +590,22 @@ def resume_job(
                     except DestinationConflictError:
                         collision_source = mapping.source_rel
                         break
+                    except (SourceChangedError, VerificationError) as exc:
+                        # Integrity failures are never silently retried by the
+                        # per-file pass: record the member as failed for the
+                        # rest of this import and let independent members run.
+                        message = str(exc)
+                        issues.append(f"{mapping.source_rel!r}: {message}")
+                        _record_file_state(
+                            store, job_id, mapping, group_key, "failed", issue=message
+                        )
+                        failed_members.add(mapping.source_rel)
+                        emit_progress("file-failed", "incomplete", [message])
+                        continue
                     except (OSError, TargetError):
-                        # The per-file pass records ordinary I/O and integrity
-                        # failures while allowing independent group members to run.
+                        # Ordinary I/O errors stay tolerated here; the per-file
+                        # pass records them under its retry rules while
+                        # independent group members continue.
                         continue
                 if collision_source is None:
                     break

@@ -390,6 +390,45 @@ class JobRecoveryCase(BaseCase):
         with open(os.path.join(self.target.encode(), raced_destinations[0]), "rb") as stream:
             self.assertEqual(stream.read(), b"competing destination bytes")
 
+    def test_integrity_failure_in_preverification_is_recorded_not_retried(self) -> None:
+        from mdma.sourceio import SourceChangedError
+        from mdma.transfer import verify_existing_candidate as real_verify
+
+        first = resume_job(self.store, self.backend, self.job_id)
+        self.assertEqual(first.status, "completed")
+
+        injections: list[bytes] = []
+
+        def fail_source_once(backend, source, destination, **kwargs):
+            if not injections:
+                injections.append(destination)
+                raise SourceChangedError("source changed while verifying")
+            return real_verify(backend, source, destination, **kwargs)
+
+        with patch("mdma.jobs.verify_existing_candidate", side_effect=fail_source_once):
+            result = resume_job(self.store, self.backend, self.job_id)
+
+        self.assertEqual(result.status, "incomplete")
+        self.assertEqual(result.confirmed_groups, 0)
+        # The integrity failure was recorded and never repeated automatically.
+        self.assertEqual(len(injections), 1)
+        self.assertTrue(
+            any("source changed while verifying" in issue for issue in result.issues)
+        )
+        connection = self.store.connect()
+        try:
+            rows = {
+                bytes(row[0]): row[1]
+                for row in connection.execute(
+                    "SELECT source_path, state FROM inventory_entries WHERE job_id=?",
+                    (self.job_id,),
+                )
+            }
+        finally:
+            connection.close()
+        self.assertEqual(rows[b"DCIM/DSC0001.ARW"], "failed")
+        self.assertEqual(rows[b"DCIM/DSC0001.ARW.xmp"], "verified")
+
     def _independent_job(self, name: str) -> tuple[str, str]:
         source_root = self.path(name)
         os.mkdir(source_root)
