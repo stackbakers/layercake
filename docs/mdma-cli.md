@@ -210,9 +210,11 @@ just because the job already exists locally again. A partially successful
 recovery is never
 reported as unrestricted success: rejected receipts appear as
 `recover_rejections` with `current: false` (exit 3), because evidence that
-could not be recovered was never observed, and the job is persistently marked
-with status `recovered-incomplete` so plain verify runs keep reporting it
-until a later complete recovery clears the marker. Recovered records stay
+could not be recovered was never observed, and the shared recovery path
+persistently marks every affected job with status `recovered-incomplete` —
+whether the recovery was the explicit `--recover-state` or the automatic one
+performed by `eligible` — so later runs keep reporting it until a complete
+recovery clears the marker. Recovered records stay
 historical
 candidates: they require fresh verification like any other evidence.
 Recovered configuration is historical data — it is never executed and its

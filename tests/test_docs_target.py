@@ -71,6 +71,7 @@ class DocsTargetCase(BaseCase):
             "never redirects or reselects the audited target",
             "re-validates the target receipts on every call",
             "status `recovered-incomplete`",
+            "the automatic one performed by `eligible`",
             "the final source inventory taken at the end of the audit",
             "`inventory_changed_during_audit` reports a change",
             "reported as unrestricted success",

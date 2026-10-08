@@ -668,6 +668,33 @@ class AuditCase(BaseCase):
             any("partially" in item for item in third["recover_rejections"])
         )
 
+    def test_eligible_recovery_marker_survives_into_verify(self) -> None:
+        """The automatic recovery inside eligible must persist partial state."""
+        job_id, src, target = self.setup_import(
+            {
+                "card/a/DSC0001.ARW": b"first image bytes",
+                "card/b/DSC0001.ARW": b"second image bytes",
+            }
+        )
+        self.corrupt_one_receipt(target, job_id)
+        os.unlink(self.state_db())
+
+        code, result, err = self.run_json(
+            "eligible", src, "--profile", "test", "--config", self.config(target), "--json"
+        )
+        self.assertEqual(len(result["recover_rejections"]), 1)
+        self.assertEqual(code, 3)
+
+        # The shared recovery path recorded the partial state, so a plain
+        # verify cannot claim current success over unobserved evidence.
+        code, result, err = self.run_json("verify", job_id, "--json")
+        self.assertEqual(code, 3)
+        self.assertFalse(result["current"])
+        self.assertTrue(result["recover_rejections"])
+        self.assertTrue(
+            any("partially" in item for item in result["recover_rejections"])
+        )
+
     def corrupt_one_receipt(self, target: str, job_id: str) -> None:
         receipt_root = os.path.join(target, ".mdma", "receipts", job_id)
         receipts = []

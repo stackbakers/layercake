@@ -382,13 +382,29 @@ class RecoveryReport:
     recovered_receipts: int = 0
     rejections: list[str] = field(default_factory=list)
     job_ids: set[str] = field(default_factory=set)
+    rejected_jobs: set[str] = field(default_factory=set)
 
     def to_json(self) -> dict:
         return {
             "recovered_receipts": self.recovered_receipts,
             "rejections": list(self.rejections),
             "job_ids": sorted(self.job_ids),
+            "rejected_jobs": sorted(self.rejected_jobs),
         }
+
+
+def _job_of_receipt_path(receipt_path: bytes) -> str | None:
+    """Attribute a target receipt path to its canonical job UUID, if any."""
+    parts = receipt_path.split(b"/")
+    if len(parts) < 4 or parts[0] != INTERNAL_NAMESPACE or parts[1] != b"receipts":
+        return None
+    try:
+        candidate = parts[2].decode("ascii")
+        if str(uuid.UUID(candidate)) != candidate:
+            return None
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return candidate
 
 
 def _synthetic_plan(receipt: dict) -> str:
@@ -534,6 +550,9 @@ def recover_receipts(
                     continue
         except (ReceiptRejected, TargetError, OSError) as exc:
             report.rejections.append(f"{_display(receipt_path)}: {exc}")
+            rejected_job = _job_of_receipt_path(receipt_path)
+            if rejected_job is not None:
+                report.rejected_jobs.add(rejected_job)
             continue
         with store.transaction() as connection:
             if _recover_one_receipt(
@@ -542,6 +561,25 @@ def recover_receipts(
             ):
                 report.recovered_receipts += 1
         report.job_ids.add(receipt["job_id"])
+
+    # Persist recovery incompleteness in the shared path so every caller
+    # (explicit verify --recover-state and the automatic recovery inside
+    # eligible) records it: a partially recovered job must never resurface
+    # as fully observed evidence on a later call. A scan without rejections
+    # clears the marker again.
+    with store.transaction() as connection:
+        for rejected_job in sorted(report.rejected_jobs):
+            connection.execute(
+                "UPDATE jobs SET status='recovered-incomplete', updated_at=? "
+                "WHERE job_id=? AND status='recovered'",
+                (_now(), rejected_job),
+            )
+        for recovered_job in sorted(report.job_ids - report.rejected_jobs):
+            connection.execute(
+                "UPDATE jobs SET status='recovered', updated_at=? "
+                "WHERE job_id=? AND status='recovered-incomplete'",
+                (_now(), recovered_job),
+            )
     return report
 
 
@@ -766,22 +804,6 @@ def verify_job(
             if row is None:
                 raise AuditError(
                     f"recovery did not produce a usable mapping for job {job_id!r}"
-                )
-        # Persist the incompleteness so later calls without --recover-state
-        # cannot present a partially recovered job as fully observed
-        # evidence; a later complete recovery clears the marker again.
-        with store.transaction() as connection:
-            if recover_rejections:
-                connection.execute(
-                    "UPDATE jobs SET status='recovered-incomplete', updated_at=? "
-                    "WHERE job_id=? AND status='recovered'",
-                    (_now(), job_id),
-                )
-            else:
-                connection.execute(
-                    "UPDATE jobs SET status='recovered', updated_at=? "
-                    "WHERE job_id=? AND status='recovered-incomplete'",
-                    (_now(), job_id),
                 )
     elif row is None:
         raise AuditError(
