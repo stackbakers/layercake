@@ -942,9 +942,14 @@ def _resolve_in_plan_collisions(
             return None
         return anchor_body + suffix + dest[len(anchor_body) :]
 
-    def claim(mapping: Mapping, dest: bytes, identical: bool) -> None:
+    def claim(
+        mapping: Mapping, dest: bytes, identical: bool, suffixed: bool = True
+    ) -> None:
         mapping.dest_rel = dest
-        mapping.status = STATUS_IDENTICAL if identical else STATUS_SUFFIXED
+        if identical:
+            mapping.status = STATUS_IDENTICAL
+        elif suffixed:
+            mapping.status = STATUS_SUFFIXED
         claimed[dest] = mapping
 
     def try_place(candidates) -> list[tuple[Mapping, bytes, bool]] | None:
@@ -965,8 +970,11 @@ def _resolve_in_plan_collisions(
         group_mappings = sorted(by_key.pop(key, []), key=lambda m: m.source_rel)
         if not group_mappings:
             continue
-        if any(m.dest_rel is None for m in group_mappings):
-            continue  # already-failed mappings stay failed
+        # A failed mapping remains an explicit error, but must not suppress
+        # collision checks for other valid files in the same group.
+        group_mappings = [m for m in group_mappings if m.dest_rel is not None]
+        if not group_mappings:
+            continue
 
         identity_of: dict[bytes, bytes] = {}
         for mapping in group_mappings:
@@ -1048,7 +1056,7 @@ def _resolve_in_plan_collisions(
                 if checked is None:
                     continue
                 for mapping, dest, identical in checked:
-                    claim(mapping, dest, identical)
+                    claim(mapping, dest, identical, suffixed=bool(suffix))
                 if suffix:
                     issues.append(
                         Issue(
