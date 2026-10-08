@@ -46,7 +46,11 @@ if hasattr(errno, "ESTALE"):
 
 
 def _is_retryable(exc: Exception) -> bool:
-    return isinstance(exc, OSError) and exc.errno in _RETRYABLE_ERRNOS
+    return (
+        isinstance(exc, OSError)
+        and not isinstance(exc, (SourceChangedError, VerificationError, TargetIntegrityError))
+        and exc.errno in _RETRYABLE_ERRNOS
+    )
 
 
 def _now() -> str:
@@ -590,10 +594,12 @@ def resume_job(
                     except DestinationConflictError:
                         collision_source = mapping.source_rel
                         break
-                    except (SourceChangedError, VerificationError, TargetIntegrityError) as exc:
-                        # Integrity failures are never silently retried by the
-                        # per-file pass: record the member as failed for the
-                        # rest of this import and let independent members run.
+                    except (OSError, TargetError) as exc:
+                        # Only classified transient errors may be attempted
+                        # again in the per-file pass. All other failures stand
+                        # for this run, including integrity and persistence errors.
+                        if _is_retryable(exc):
+                            continue
                         message = str(exc)
                         issues.append(f"{mapping.source_rel!r}: {message}")
                         _record_file_state(
@@ -601,11 +607,6 @@ def resume_job(
                         )
                         failed_members.add(mapping.source_rel)
                         emit_progress("file-failed", "incomplete", [message])
-                        continue
-                    except (OSError, TargetError):
-                        # Ordinary I/O errors stay tolerated here; the per-file
-                        # pass records them under its retry rules while
-                        # independent group members continue.
                         continue
                 if collision_source is None:
                     break

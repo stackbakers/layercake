@@ -488,6 +488,78 @@ class JobRecoveryCase(BaseCase):
         with open(destination, "rb") as stream:
             self.assertEqual(stream.read(), original)
 
+    def test_target_fsync_eio_in_preverification_is_recorded_not_retried(self) -> None:
+        self.assertEqual(resume_job(self.store, self.backend, self.job_id).status, "completed")
+        mapping = min(self.plan.mappings, key=lambda item: item.source_rel)
+        destination = os.path.join(self.backend.root, mapping.dest_rel)
+        target_stat = os.stat(destination)
+        real_fsync = os.fsync
+        target_syncs = 0
+
+        def fail_target_once(fd: int) -> None:
+            nonlocal target_syncs
+            current = os.fstat(fd)
+            if (current.st_dev, current.st_ino) == (target_stat.st_dev, target_stat.st_ino):
+                target_syncs += 1
+                if target_syncs == 1:
+                    raise OSError(errno.EIO, "target file fsync failed")
+            real_fsync(fd)
+
+        with patch("mdma.targets.os.fsync", side_effect=fail_target_once):
+            result = resume_job(self.store, self.backend, self.job_id)
+
+        self.assertEqual(target_syncs, 1)
+        self.assertEqual(result.status, "incomplete")
+        self.assertEqual(result.confirmed_groups, 0)
+        self.assertTrue(any("target file fsync failed" in issue for issue in result.issues))
+        connection = self.store.connect()
+        try:
+            states = {
+                bytes(path): state
+                for path, state in connection.execute(
+                    "SELECT source_path, state FROM inventory_entries WHERE job_id=?",
+                    (self.job_id,),
+                )
+            }
+        finally:
+            connection.close()
+        self.assertEqual(states[mapping.source_rel], "failed")
+        self.assertEqual(states[b"DCIM/DSC0001.ARW.xmp"], "verified")
+
+    def test_preverification_only_retries_classified_transient_errors(self) -> None:
+        from mdma.targets import TargetError
+
+        mapping = min(self.plan.mappings, key=lambda item: item.source_rel)
+        for error, expected_status, expected_calls in (
+            (TargetError("candidate changed during synchronization"), "incomplete", 1),
+            (OSError(errno.EAGAIN, "temporary contention"), "completed", 2),
+        ):
+            with self.subTest(error=type(error).__name__):
+                baseline = resume_job(self.store, self.backend, self.job_id)
+                self.assertEqual(baseline.status, "completed")
+                real_sync = self.backend.sync_existing
+                calls = 0
+
+                def fail_candidate_once(
+                    relative_path: bytes, failure=error, sync=real_sync
+                ) -> None:
+                    nonlocal calls
+                    if relative_path == mapping.dest_rel:
+                        calls += 1
+                        if calls == 1:
+                            raise failure
+                    sync(relative_path)
+
+                with patch.object(
+                    self.backend, "sync_existing", side_effect=fail_candidate_once
+                ):
+                    result = resume_job(self.store, self.backend, self.job_id)
+
+                self.assertEqual(result.status, expected_status)
+                self.assertEqual(calls, expected_calls)
+                if expected_status == "incomplete":
+                    self.assertTrue(any(str(error) in issue for issue in result.issues))
+
     def _independent_job(self, name: str) -> tuple[str, str]:
         source_root = self.path(name)
         os.mkdir(source_root)
