@@ -11,7 +11,7 @@ from pathlib import Path
 
 from mdma.targets import NETWORK_FILESYSTEMS, TargetError, filesystem_type
 
-STATE_SCHEMA_VERSION = 1
+STATE_SCHEMA_VERSION = 2
 
 
 class StateError(Exception):
@@ -109,10 +109,10 @@ class StateStore:
         try:
             connection.execute("PRAGMA foreign_keys=ON")
             current_version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if current_version not in (0, STATE_SCHEMA_VERSION):
+            if current_version not in (0, 1, STATE_SCHEMA_VERSION):
                 raise StateError(
                     f"unsupported journal schema version {current_version}; "
-                    f"this mdma supports {STATE_SCHEMA_VERSION}"
+                    f"this mdma supports up to {STATE_SCHEMA_VERSION}"
                 )
             mode = connection.execute("PRAGMA journal_mode=WAL").fetchone()[0]
             if mode.lower() != "wal":
@@ -127,11 +127,13 @@ class StateStore:
     def _migrate(self, connection: sqlite3.Connection, version: int) -> None:
         if version == STATE_SCHEMA_VERSION:
             return
-        if version != 0:
+        if version not in (0, 1):
             raise StateError(f"no migration path from journal schema version {version}")
         try:
             connection.execute("BEGIN EXCLUSIVE")
-            self._apply_v1(connection)
+            if version == 0:
+                self._apply_v1(connection)
+            self._apply_v2(connection)
             connection.execute(f"PRAGMA user_version={STATE_SCHEMA_VERSION}")
             connection.commit()
         except BaseException:
@@ -222,6 +224,25 @@ class StateStore:
         )
         for statement in statements:
             connection.execute(statement)
+
+    def _apply_v2(self, connection: sqlite3.Connection) -> None:
+        """Add the target-scoped content index (verification candidates only).
+
+        The index key is target UUID plus full hash and byte size; every
+        matching path is retained so no global canonical file is chosen.
+        """
+        connection.execute(
+            """
+            CREATE TABLE content_index (
+                target_uuid TEXT NOT NULL REFERENCES targets(target_uuid) ON DELETE CASCADE,
+                sha256 TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                path BLOB NOT NULL,
+                indexed_at TEXT NOT NULL,
+                PRIMARY KEY (target_uuid, sha256, size, path)
+            )
+            """
+        )
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

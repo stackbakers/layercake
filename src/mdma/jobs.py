@@ -30,6 +30,64 @@ from mdma.transfer import (
 )
 
 
+def _index_adoption_candidates(
+    store: StateStore,
+    target_uuid: str,
+    entry_sha256: str | None,
+    entry_size: int | None,
+    reserved: set[bytes],
+    adopted: set[bytes],
+) -> list[bytes]:
+    """Ordered index candidates for one content key; never evidence itself.
+
+    The planned destination, destinations reserved by other mappings and
+    paths already adopted in this run are excluded so two members can never
+    claim the same archive file.
+    """
+    if not entry_sha256 or entry_size is None:
+        return []
+    from mdma.audit import index_candidates
+
+    return [
+        path
+        for path in index_candidates(store, target_uuid, entry_sha256, entry_size)
+        if path not in reserved and path not in adopted
+    ]
+
+
+def _adopt_index_candidate(
+    store: StateStore,
+    plan: ImportPlan,
+    job_id: str,
+    mapping: Mapping,
+    candidate: bytes,
+) -> None:
+    """Adopt a freshly verified archive file under its existing name."""
+    planned = mapping.dest_rel
+    mapping.dest_rel = candidate
+    mapping.status = "adopted-index-candidate"
+    saved_plan = plan.to_json_bytes().decode("utf-8")
+    with store.transaction() as connection:
+        connection.execute(
+            """
+            UPDATE inventory_entries SET destination_path=?
+            WHERE job_id=? AND source_path=?
+            """,
+            (candidate, job_id, mapping.source_rel),
+        )
+        connection.execute(
+            """
+            UPDATE transfers SET destination_path=?
+            WHERE job_id=? AND source_path=? AND destination_path=?
+            """,
+            (candidate, job_id, mapping.source_rel, planned),
+        )
+        connection.execute(
+            "UPDATE jobs SET saved_plan=?, updated_at=? WHERE job_id=?",
+            (saved_plan, _now(), job_id),
+        )
+
+
 class JobError(StateError):
     """A local import job cannot be created or resumed safely."""
 
@@ -461,7 +519,7 @@ def resume_job(
     job_id: str,
 ) -> JobResult:
     """Resume from the saved plan after freshly reconciling source and target bytes."""
-    plan, _target_uuid, _target_root = _load_job(store, backend, job_id)
+    plan, target_uuid, _target_root = _load_job(store, backend, job_id)
     source_root = plan.source.root
     saved_selected = {mapping.source_rel for mapping in plan.mappings}
     exclude_globs = plan.effective_configuration.get("rules", {}).get("exclude_globs", [])
@@ -514,6 +572,13 @@ def resume_job(
     mappings_by_group: dict[str, list[Mapping]] = {}
     for mapping in plan.mappings:
         mappings_by_group.setdefault(_group_id(mapping), []).append(mapping)
+    entry_hints = {
+        entry.rel_path: (entry.sha256, entry.size) for entry in plan.entries
+    }
+    adopted_paths: set[bytes] = set()
+    reserved_destinations = {
+        mapping.dest_rel for mapping in plan.mappings if mapping.dest_rel is not None
+    }
     last_verified_at: str | None = None
     cleanup_failed = False
     progress_events: list[dict] = []
@@ -686,20 +751,63 @@ def resume_job(
                                     backend, source_path, mapping.dest_rel
                                 )
                         else:
-                            copied = True
-                            try:
-                                verified = copy_verified_file(
-                                    backend,
-                                    source_path,
-                                    mapping.dest_rel,
+                            copied = False
+                            verified = None
+                            # Index candidates may hold this content under an
+                            # existing archive name. Adoption happens only
+                            # after a complete fresh source/target hash pair;
+                            # a stale same-size/mtime candidate is rejected
+                            # here and the importer falls back to copying.
+                            reserved = reserved_destinations - {mapping.dest_rel}
+                            for candidate in _index_adoption_candidates(
+                                store,
+                                target_uuid,
+                                *entry_hints.get(mapping.source_rel, (None, None)),
+                                reserved,
+                                adopted_paths,
+                            ):
+                                try:
+                                    verified = verify_existing_candidate(
+                                        backend, source_path, candidate
+                                    )
+                                except DestinationConflictError:
+                                    continue
+                                except (OSError, TargetError):
+                                    continue
+                                break
+                            if verified is not None:
+                                _adopt_index_candidate(
+                                    store,
+                                    plan,
                                     job_id,
-                                    attempt_id,
+                                    mapping,
+                                    candidate,
                                 )
-                            except FileExistsError:
-                                copied = False
-                                verified = verify_existing_candidate(
-                                    backend, source_path, mapping.dest_rel
+                                adopted_paths.add(candidate)
+                                reserved_destinations.discard(mapping.dest_rel)
+                                reserved_destinations.add(candidate)
+                                emit_progress(
+                                    "file-adopted",
+                                    event_issues=[
+                                        f"content adopted from existing archive file "
+                                        f"{candidate!r}"
+                                    ],
                                 )
+                            else:
+                                copied = True
+                                try:
+                                    verified = copy_verified_file(
+                                        backend,
+                                        source_path,
+                                        mapping.dest_rel,
+                                        job_id,
+                                        attempt_id,
+                                    )
+                                except FileExistsError:
+                                    copied = False
+                                    verified = verify_existing_candidate(
+                                        backend, source_path, mapping.dest_rel
+                                    )
                         last_error = None
                         break
                     except DestinationConflictError:

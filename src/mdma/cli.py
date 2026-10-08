@@ -5,6 +5,9 @@ Commands:
     mdma import SOURCE --profile NAME [--dry-run] [--config PATH] [--json]
     mdma status JOB_ID [--json]
     mdma resume JOB_ID [--json]
+    mdma index-target --profile NAME [--config PATH] [--json]
+    mdma verify JOB_ID [--profile NAME] [--recover-state] [--json]
+    mdma eligible SOURCE --profile NAME [--config PATH] [--json]
 
 Real imports use the verified local backend; there is no fallback to the
 historical shell implementation.
@@ -22,6 +25,12 @@ import os
 import sys
 
 import mdma
+from mdma.audit import (
+    AuditError,
+    eligible_source,
+    index_target,
+    verify_job,
+)
 from mdma.config import ConfigError, EffectiveConfig, load_config
 from mdma.jobs import (
     JobError,
@@ -99,14 +108,80 @@ def build_parser() -> argparse.ArgumentParser:
         cmd = sub.add_parser(name, help=help_text, description=help_text)
         cmd.add_argument("job_id", help="import job UUID")
         cmd.add_argument("--json", action="store_true", help="emit versioned JSON")
+
+    cmd = sub.add_parser(
+        "index-target",
+        help="enumerate and fully hash archive content into the local content index",
+        description=(
+            "Read-only archive indexing: media are never renamed, modified or "
+            "deleted; entries only become verification candidates."
+        ),
+    )
+    cmd.add_argument(
+        "--profile",
+        required=True,
+        help="profile name from the mdma TOML configuration",
+    )
+    cmd.add_argument("--config", default=None, help="explicit configuration file path")
+    cmd.add_argument("--json", action="store_true", help="emit the versioned JSON report")
+    cmd.add_argument(
+        "--target",
+        default=None,
+        help="override target root from the profile (CLI value wins)",
+    )
+
+    cmd = sub.add_parser(
+        "verify",
+        help="freshly audit a job's current target bytes against recorded evidence",
+        description=(
+            "Read complete current destination files, compare them to recorded "
+            "full hashes and the target identity, and record audit observations. "
+            "Historical receipts are never rewritten."
+        ),
+    )
+    cmd.add_argument("job_id", help="import job UUID")
+    cmd.add_argument(
+        "--profile",
+        default=None,
+        help="profile used to locate the target when local state is missing",
+    )
+    cmd.add_argument("--config", default=None, help="explicit configuration file path")
+    cmd.add_argument(
+        "--recover-state",
+        action="store_true",
+        help="rebuild local mappings from supported target receipts",
+    )
+    cmd.add_argument("--json", action="store_true", help="emit the versioned JSON report")
+
+    cmd = sub.add_parser(
+        "eligible",
+        help="report current per-source deletion eligibility",
+        description=(
+            "Compare current full source and target hashes and durable receipt "
+            "evidence. Reports an observation at check time; never deletes files."
+        ),
+    )
+    cmd.add_argument("source", help="source root to audit")
+    cmd.add_argument(
+        "--profile",
+        required=True,
+        help="profile name from the mdma TOML configuration",
+    )
+    cmd.add_argument("--config", default=None, help="explicit configuration file path")
+    cmd.add_argument("--json", action="store_true", help="emit the versioned JSON report")
+    cmd.add_argument(
+        "--target",
+        default=None,
+        help="override target root from the profile (CLI value wins)",
+    )
     return parser
 
 
 def _cli_overrides(args: argparse.Namespace) -> dict:
     overrides: dict = {}
-    if args.target is not None:
+    if getattr(args, "target", None) is not None:
         overrides["target"] = {"root": args.target}
-    if args.template is not None:
+    if getattr(args, "template", None) is not None:
         overrides["naming"] = {"template": args.template}
     return overrides
 
@@ -226,6 +301,85 @@ def _report_job_result(result, json_output: bool) -> int:
     return _import_exit(result)
 
 
+def _report_index(result, json_output: bool) -> int:
+    if json_output:
+        _emit_json(result)
+        return EXIT_OK
+    print(f"target UUID: {result['target_uuid']}")
+    print(f"indexed at: {result['indexed_at']}")
+    counts = result["counts"]
+    print(
+        f"indexed: {counts['indexed']} file(s) "
+        f"(media={counts['media']}, sidecar={counts['sidecar']})"
+    )
+    print(f"internal namespace excluded: {result['namespace_excluded']}")
+    for label in ("unstable", "unreadable", "unsupported"):
+        entries = result[label]
+        print(f"{label}: {len(entries)}")
+        for entry in entries:
+            print(f"  {entry}")
+    return EXIT_OK
+
+
+def _report_verify(result, json_output: bool) -> int:
+    if json_output:
+        _emit_json(result.to_json())
+    else:
+        print(f"job: {result.job_id}")
+        state = "current" if result.current else "NOT confirmed by this audit"
+        print(f"audit result: {state} (observed at {result.checked_at})")
+        if result.recovered:
+            print("state: recovered from target receipts before this audit")
+        counts = result.counts()
+        print(
+            "observations: " + (", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "none")
+        )
+        for observation in result.observations:
+            source = observation.source_rel.decode("utf-8", "backslashreplace")
+            if observation.status == "verified":
+                print(f"  {source}: verified")
+            else:
+                detail = observation.detail or ""
+                print(f"  {source}: {observation.status}: {detail}")
+        for issue in result.issues:
+            print(f"issue: {issue}")
+    return EXIT_OK if result.current else EXIT_ERROR
+
+
+def _report_eligible(result, json_output: bool) -> int:
+    if json_output:
+        _emit_json(result)
+    else:
+        print(f"checked at: {result['checked_at']} (observation, not a guarantee)")
+        for entry in result["eligible"]:
+            source = entry["source_path"]["display"]
+            target = entry["target_path"]["display"] if entry["target_path"] else "(none)"
+            note = (
+                f" (prior failed observation: {entry['prior_failed_observation']})"
+                if entry["prior_failed_observation"]
+                else ""
+            )
+            print(f"eligible: {source} -> {target}{note}")
+        for entry in result["ineligible"]:
+            source = entry["source_path"]["display"]
+            if entry["reasons"]:
+                for reason in entry["reasons"]:
+                    print(f"ineligible: {source}: {reason}")
+            else:
+                print(f"ineligible: {source}")
+        for entry in result["unresolved"]:
+            source = entry["source_path"]["display"]
+            print(f"unresolved coverage: {source} ({entry['classification']})")
+        coverage = "complete" if result["whole_card_covered"] else "NOT claimable"
+        print(f"whole-card coverage: {coverage}")
+        print("eligibility is time-bound; mdma never deletes files")
+    if result["ineligible"]:
+        return EXIT_ERROR
+    if result["unresolved"] or not result["whole_card_covered"]:
+        return EXIT_COVERAGE
+    return EXIT_OK
+
+
 def _run(args: argparse.Namespace) -> int:
     if args.command in ("init-target", "doctor"):
         try:
@@ -273,6 +427,65 @@ def _run(args: argparse.Namespace) -> int:
             print(f"groups: {result['groups']}")
             print(f"entries: {result['entries']}")
         return EXIT_OK
+
+    if args.command == "index-target":
+        try:
+            cfg = load_config(args.profile, args.config, _cli_overrides(args))
+            if cfg.target.kind != "local" or not cfg.target.root:
+                raise ConfigError("index-target requires a configured local target root")
+            backend = LocalTargetBackend(cfg.target.root)
+            result = index_target(StateStore(), backend)
+        except (ConfigError, AuditError, StateError, TargetError, OSError) as exc:
+            print(f"index error: {exc}", file=sys.stderr)
+            return EXIT_CONFIG
+        return _report_index(result, args.json)
+
+    if args.command == "verify":
+        store = StateStore()
+        try:
+            if args.profile is not None:
+                cfg = load_config(args.profile, args.config, {})
+                if cfg.target.kind != "local" or not cfg.target.root:
+                    raise ConfigError("verify requires a configured local target root")
+                target_root = os.fsencode(cfg.target.root)
+            elif args.config is not None:
+                raise ConfigError("verify --config requires --profile")
+            else:
+                try:
+                    target_root = job_target_root(store, args.job_id)
+                except JobError:
+                    raise ConfigError(
+                        f"job {args.job_id!r} was not found locally; to rebuild "
+                        f"mappings from target receipts, rerun with --profile NAME "
+                        f"--recover-state"
+                    ) from None
+            result = verify_job(
+                store,
+                LocalTargetBackend(target_root),
+                args.job_id,
+                recover_state=args.recover_state,
+            )
+        except (ConfigError, JobError, AuditError, StateError, TargetError, OSError) as exc:
+            print(f"verify error: {exc}", file=sys.stderr)
+            return EXIT_CONFIG
+        return _report_verify(result, args.json)
+
+    if args.command == "eligible":
+        source_root = args.source.encode("utf-8", "surrogateescape")
+        try:
+            cfg = load_config(args.profile, args.config, _cli_overrides(args))
+            if cfg.target.kind != "local" or not cfg.target.root:
+                raise ConfigError("eligible requires a configured local target root")
+            backend = LocalTargetBackend(cfg.target.root)
+            with claim_source(source_root):
+                result = eligible_source(StateStore(), backend, source_root, cfg)
+        except SourceBusyError as exc:
+            print(f"source busy: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        except (ConfigError, AuditError, StateError, TargetError, OSError, ValueError) as exc:
+            print(f"eligibility error: {exc}", file=sys.stderr)
+            return EXIT_CONFIG
+        return _report_eligible(result, args.json)
 
     if args.command == "resume":
         store = StateStore()

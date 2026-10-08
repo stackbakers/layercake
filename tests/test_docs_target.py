@@ -55,6 +55,29 @@ class DocsTargetCase(BaseCase):
         ):
             self.assertIn(phrase, normalized_docs)
 
+    def test_audit_commands_are_documented(self) -> None:
+        """Archive-audit commands stay grounded in the command documentation."""
+        docs = open(os.path.join(REPO, "docs", "mdma-cli.md"), encoding="utf-8").read()
+        normalized_docs = " ".join(docs.split())
+        for phrase in (
+            "mdma index-target --profile NAME",
+            "mdma verify JOB_ID [--profile NAME] [--recover-state] [--json]",
+            "mdma eligible SOURCE --profile NAME",
+            "candidates, never evidence",
+            "it never creates capture receipts by itself",
+            "the importer falls back to copying to its planned destination",
+            "through the normal target receipt protocol",
+            "never inside `.mdma`",
+            "never redirects or reselects the audited target",
+            "observation at `checked_at`, not a lock on the future",
+            "mdma neither deletes files nor offers a deletion command",
+            "only a durable receipt paired with fresh verification does",
+            "as `unstable` — unstable entries are never stored",
+            "replaced` (different size",
+            "corrupted` (same size, different bytes)",
+        ):
+            self.assertIn(phrase, normalized_docs)
+
     def test_recovery_documentation_matches_journal_fixtures(self) -> None:
         docs = open(os.path.join(REPO, "docs", "mdma-cli.md"), encoding="utf-8").read()
         normalized_docs = " ".join(docs.split())

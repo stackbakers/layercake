@@ -7,6 +7,9 @@ mdma scan SOURCE --profile NAME [--config PATH] [--json] [--target ROOT] [--temp
 mdma import SOURCE --profile NAME [--dry-run] [--config PATH] [--json] [--target ROOT] [--template T]
 mdma status JOB_ID [--json]
 mdma resume JOB_ID [--json]
+mdma index-target --profile NAME [--config PATH] [--json] [--target ROOT]
+mdma verify JOB_ID [--profile NAME] [--recover-state] [--json]
+mdma eligible SOURCE --profile NAME [--config PATH] [--json] [--target ROOT]
 ```
 
 ## Local target requirements
@@ -153,6 +156,86 @@ and outcome. The final object is `mdma.import-result`; `status` returns
 
 Legacy argument forms such as `import --photos SOURCE TARGET` are rejected
 with the supported profile-based usage (exit 2); they are not translated.
+
+## Archive indexing, audits and eligibility
+
+### index-target: candidates, never evidence
+
+`index-target` enumerates an initialized archive through the same backend as
+imports, skips the internal `.mdma` namespace and completely hashes every
+regular media and known sidecar candidate with a streaming SHA-256. It never
+renames, modifies or deletes archive content: legacy filenames and bytes stay
+exactly as they are, and the command writes nothing inside the target. Entries
+that are not media or sidecar candidates are reported as `unsupported`,
+unreadable entries as `unreadable`, and files that change while being hashed
+as `unstable` — unstable entries are never stored as trusted matches. The
+result updates only the local target-scoped content index (key: target UUID,
+full hash and byte size, with every matching path retained); it never creates
+capture receipts by itself.
+
+Index content is a candidate list only. During a real import, a candidate is
+used only after the same fresh verification as any other duplicate: complete
+source hash, target and ancestor synchronization, complete target hash and a
+final source-stability check. A stale candidate — for example archive bytes
+that were corrupted after indexing while size and modification time were
+preserved — fails that comparison and the importer falls back to copying to
+its planned destination. When a candidate does verify, the import *adopts* the
+existing archive file under its current name instead of imposing the newly
+planned name, records the adopted path in the job plan and confirms the group
+through the normal target receipt protocol. Preserving existing archive names
+takes precedence over renaming adopted media.
+
+### verify JOB: fresh current audit
+
+`verify JOB` reads every complete current destination file of a job on the
+target, synchronizes it like a live duplicate check and compares the full hash
+and size against the recorded evidence. It validates the configured target
+identity first: a path that now refers to a different target UUID is rejected
+instead of approving similarly named files. Each file receives a current
+observation — `verified`, `missing`, `unreadable`, `replaced` (different size
+or no longer a regular file) or `corrupted` (same size, different bytes) —
+together with the observed hash and `checked_at`. Observations are stored in
+the local journal; immutable historical receipts are never rewritten by an
+audit, and a failed observation overrides the earlier success in later views.
+
+With `--recover-state`, verify can rebuild local mappings from supported,
+well-formed target receipts when local state was lost. Receipts are validated
+completely before use: schema and version, canonical job and target UUIDs,
+target identity match, root-relative normalized destination paths confined to
+the archive (never inside `.mdma`), member completeness and expected value
+types. Unsupported versions and malformed receipts are reported and never
+silently trusted or executed. Recovered records stay historical candidates:
+they require fresh verification like any other evidence. Recovered
+configuration is historical data — it is never executed and its recorded
+target never redirects or reselects the audited target; the audit always reads
+the configured target.
+
+### eligible SOURCE: time-bound observation, never deletion
+
+`eligible SOURCE --profile NAME` inventories the current source under the
+shared source claim, hashes every selected group member completely, and looks
+for durable import receipts that cover the current group. A receipt only
+covers a group when it records exactly the current group members (path and
+content): a changed source path, a reused card path with different content, an
+additional or detached sidecar all require a new import instead of inheriting
+the old receipt. Every candidate destination is then freshly synchronized and
+hashed against the current source bytes; a replaced, byte-identical target
+that fails current synchronization is not eligible. The result distinguishes
+`eligible` entries (with target path, full hash, evidence job and check time),
+`ineligible` entries with reasons, and `unresolved` coverage (unknown,
+unsupported, excluded or unreadable source entries) separately. Per-file
+eligibility never implies that formatting the whole card is safe:
+`whole_card_covered` is claimed only when every selected member is eligible
+and no unresolved coverage remains.
+
+Eligibility is an observation at `checked_at`, not a lock on the future:
+later archive or source edits can invalidate it at any time, and mdma neither
+deletes files nor offers a deletion command. An index entry or an old receipt
+alone never authorizes eligibility — only a durable receipt paired with fresh
+verification does. Exit codes: 0 when everything selected is eligible with no
+unresolved coverage, 3 when any selected file is ineligible, 4 when selected
+media are eligible but unresolved coverage remains, 2 for configuration or
+target errors.
 
 ## Exit codes
 
