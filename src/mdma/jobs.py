@@ -367,13 +367,27 @@ def _reallocate_conflicted_group(
     replanned = plan_import(plan.source.root, _saved_effective_config(plan))
     saved_entries = {entry.rel_path: entry for entry in plan.entries}
     fresh_entries = {entry.rel_path: entry for entry in replanned.entries}
-    mapped_sources = {mapping.source_rel for mapping in plan.mappings}
-    fresh_sources = {mapping.source_rel for mapping in replanned.mappings}
-    if mapped_sources != fresh_sources:
+    current_by_source = {mapping.source_rel: mapping for mapping in plan.mappings}
+    fresh_by_source = {mapping.source_rel: mapping for mapping in replanned.mappings}
+    group_sources = [
+        mapping.source_rel
+        for mapping in plan.mappings
+        if _group_id(mapping) == group_key
+    ]
+    fresh_group_sources = {
+        mapping.source_rel
+        for mapping in replanned.mappings
+        if _group_id(mapping) == group_key
+    }
+    # Only the affected group has to remain stable. Independent groups may
+    # have failed or vanished from the source without their problems
+    # blocking this group's collision resolution.
+    if set(group_sources) != fresh_group_sources:
         raise VerificationError(
-            "source selection changed while resolving a destination collision"
+            "source selection of the affected group changed while resolving "
+            "a destination collision"
         )
-    for source_rel in mapped_sources:
+    for source_rel in group_sources:
         saved_entry = saved_entries.get(source_rel)
         fresh_entry = fresh_entries.get(source_rel)
         if (
@@ -383,16 +397,19 @@ def _reallocate_conflicted_group(
             or saved_entry.size != fresh_entry.size
         ):
             raise VerificationError(
-                "source content changed while resolving a destination collision"
+                "source content of the affected group changed while resolving "
+                "a destination collision"
             )
 
-    current_by_source = {mapping.source_rel: mapping for mapping in plan.mappings}
-    fresh_by_source = {mapping.source_rel: mapping for mapping in replanned.mappings}
-    group_sources = [
-        mapping.source_rel
+    # The job's remaining groups keep the destinations reserved by the
+    # saved plan. They are not necessarily published at the target yet, so
+    # the fresh plan cannot see them; they must stay off limits here.
+    reserved_destinations = {
+        mapping.dest_rel
         for mapping in plan.mappings
-        if _group_id(mapping) == group_key
-    ]
+        if mapping.dest_rel is not None and _group_id(mapping) != group_key
+    }
+
     changes: list[tuple[Mapping, Mapping]] = []
     for source_rel in group_sources:
         current = current_by_source[source_rel]
@@ -401,6 +418,11 @@ def _reallocate_conflicted_group(
             raise VerificationError(
                 f"planner could not allocate a safe collision destination for "
                 f"{source_rel!r}"
+            )
+        if replacement.dest_rel in reserved_destinations:
+            raise VerificationError(
+                f"planner proposed a destination reserved by another group of "
+                f"this job for {source_rel!r}"
             )
         if replacement.dest_rel == current.dest_rel:
             raise VerificationError(
@@ -531,41 +553,215 @@ def resume_job(
     emit_progress("reconciling")
 
     for group_key, mappings in sorted(mappings_by_group.items()):
-        verified_candidates = {}
         collision_error: str | None = None
-        while True:
-            collision_source: bytes | None = None
+        # Members already verified in the current group attempt. A collision
+        # discovered mid-transfer reallocates the whole group, so verified
+        # members restart with it on the fresh destinations.
+        attempt_verified: dict[bytes, tuple[int, bool]] = {}
+        restart_group = True
+        while restart_group:
+            restart_group = False
+            verified_candidates = {}
+            attempt_verified.clear()
+            while True:
+                collision_source: bytes | None = None
+                for mapping in sorted(mappings, key=lambda value: value.source_rel):
+                    if mapping.dest_rel is None or mapping.status == "error":
+                        continue
+                    try:
+                        target_entry = backend.stat_entry(mapping.dest_rel)
+                        if target_entry is None or not stat.S_ISREG(
+                            target_entry.st_mode
+                        ):
+                            continue
+                        verified_candidates[mapping.source_rel] = verify_existing_candidate(
+                            backend,
+                            os.path.join(source_root, mapping.source_rel),
+                            mapping.dest_rel,
+                        )
+                    except DestinationConflictError:
+                        collision_source = mapping.source_rel
+                        break
+                    except (OSError, TargetError):
+                        # The per-file pass records ordinary I/O and integrity
+                        # failures while allowing independent group members to run.
+                        continue
+                if collision_source is None:
+                    break
+                try:
+                    _reallocate_conflicted_group(store, plan, job_id, group_key)
+                except (OSError, TargetError, ValueError) as exc:
+                    collision_error = str(exc)
+                    break
+                verified_candidates.clear()
+                emit_progress(
+                    "destination-resolved",
+                    event_issues=[
+                        f"occupied destination for {collision_source!r} was suffixed"
+                    ],
+                )
+
+            if collision_error is not None:
+                break
+
             for mapping in sorted(mappings, key=lambda value: value.source_rel):
                 if mapping.dest_rel is None or mapping.status == "error":
-                    continue
-                try:
-                    target_entry = backend.stat_entry(mapping.dest_rel)
-                    if target_entry is None or not stat.S_ISREG(target_entry.st_mode):
-                        continue
-                    verified_candidates[mapping.source_rel] = verify_existing_candidate(
-                        backend,
-                        os.path.join(source_root, mapping.source_rel),
-                        mapping.dest_rel,
+                    message = "saved plan has no valid destination"
+                    issues.append(f"{mapping.source_rel!r}: {message}")
+                    _record_file_state(
+                        store, job_id, mapping, group_key, "failed", issue=message
                     )
-                except DestinationConflictError:
-                    collision_source = mapping.source_rel
-                    break
-                except (OSError, TargetError):
-                    # The per-file pass records ordinary I/O and integrity
-                    # failures while allowing independent group members to run.
                     continue
-            if collision_source is None:
-                break
-            try:
-                _reallocate_conflicted_group(store, plan, job_id, group_key)
-            except (OSError, TargetError, ValueError) as exc:
-                collision_error = str(exc)
-                break
-            verified_candidates.clear()
-            emit_progress(
-                "destination-resolved",
-                event_issues=[f"occupied destination for {collision_source!r} was suffixed"],
-            )
+                emit_progress("file-started")
+                source_path = os.path.join(source_root, mapping.source_rel)
+                attempt_id: str | None = None
+                verified = None
+                copied = False
+                last_error: Exception | None = None
+                for retry_number in range(len(_RETRY_DELAYS) + 1):
+                    attempt_id = str(uuid.uuid4())
+                    transfer_id = str(uuid.uuid4())
+                    with store.transaction() as connection:
+                        connection.execute(
+                            """
+                            INSERT INTO transfers(transfer_id, job_id, source_path,
+                                                  destination_path, attempt_id, state, updated_at)
+                            VALUES (?, ?, ?, ?, ?, 'transferring', ?)
+                            """,
+                            (
+                                transfer_id,
+                                job_id,
+                                mapping.source_rel,
+                                mapping.dest_rel,
+                                attempt_id,
+                                _now(),
+                            ),
+                        )
+                        connection.execute(
+                            """
+                            UPDATE inventory_entries SET state='transferring', issue=NULL
+                            WHERE job_id=? AND source_path=?
+                            """,
+                            (job_id, mapping.source_rel),
+                        )
+                    try:
+                        target_entry = backend.stat_entry(mapping.dest_rel)
+                        if target_entry is not None:
+                            if stat.S_ISLNK(target_entry.st_mode) or not stat.S_ISREG(
+                                target_entry.st_mode
+                            ):
+                                raise VerificationError(
+                                    "existing destination is not a regular file"
+                                )
+                            copied = False
+                            verified = verified_candidates.pop(mapping.source_rel, None)
+                            if verified is None:
+                                verified = verify_existing_candidate(
+                                    backend, source_path, mapping.dest_rel
+                                )
+                        else:
+                            copied = True
+                            try:
+                                verified = copy_verified_file(
+                                    backend,
+                                    source_path,
+                                    mapping.dest_rel,
+                                    job_id,
+                                    attempt_id,
+                                )
+                            except FileExistsError:
+                                copied = False
+                                verified = verify_existing_candidate(
+                                    backend, source_path, mapping.dest_rel
+                                )
+                        last_error = None
+                        break
+                    except DestinationConflictError:
+                        # A competing process occupied the planned destination
+                        # with different bytes after the group pre-pass, for
+                        # example just before the no-replace link. Resolve it
+                        # group-wise and restart the group on the reallocated
+                        # destinations instead of leaving the group incomplete.
+                        try:
+                            _reallocate_conflicted_group(store, plan, job_id, group_key)
+                        except (OSError, TargetError, ValueError) as exc:
+                            collision_error = str(exc)
+                        else:
+                            restart_group = True
+                            emit_progress(
+                                "destination-resolved",
+                                event_issues=[
+                                    f"occupied destination for {mapping.source_rel!r} "
+                                    f"was suffixed"
+                                ],
+                            )
+                        break
+                    except Exception as exc:
+                        last_error = exc
+                        if not _is_retryable(exc) or retry_number == len(_RETRY_DELAYS):
+                            break
+                        with store.transaction() as connection:
+                            connection.execute(
+                                """
+                                UPDATE transfers SET state='retrying', updated_at=?
+                                WHERE job_id=? AND source_path=? AND attempt_id=?
+                                """,
+                                (_now(), job_id, mapping.source_rel, attempt_id),
+                            )
+                        delay = _RETRY_DELAYS[retry_number]
+                        emit_progress(
+                            "retrying",
+                            "retrying",
+                            [f"attempt failed transiently; retry in {delay}s: {exc}"],
+                        )
+                        time.sleep(delay)
+
+                if restart_group or collision_error is not None:
+                    break
+
+                if verified is not None and attempt_id is not None:
+                    last_verified_at = verified.verified_at
+                    files_completed += 1
+                    verified_bytes += verified.size
+                    if copied:
+                        transferred_bytes += verified.size
+                    _record_file_state(
+                        store,
+                        job_id,
+                        mapping,
+                        group_key,
+                        "verified",
+                        attempt_id=attempt_id,
+                        digest=verified.sha256,
+                        size=verified.size,
+                        verified_at=verified.verified_at,
+                    )
+                    attempt_verified[mapping.source_rel] = (verified.size, copied)
+                    emit_progress("file-verified")
+                else:
+                    message = str(last_error or "transfer did not produce verified content")
+                    issues.append(f"{mapping.source_rel!r}: {message}")
+                    _record_file_state(
+                        store,
+                        job_id,
+                        mapping,
+                        group_key,
+                        "failed",
+                        attempt_id=attempt_id,
+                        issue=message,
+                    )
+                    emit_progress("file-failed", "incomplete", [message])
+
+            if restart_group and collision_error is None:
+                # The group restarts on its reallocated destinations; members
+                # verified before the collision are transferred again under
+                # their new names, so discount their progress counters.
+                for size, was_copied in attempt_verified.values():
+                    files_completed -= 1
+                    verified_bytes -= size
+                    if was_copied:
+                        transferred_bytes -= size
+                continue
 
         if collision_error is not None:
             message = f"destination collision could not be safely resolved: {collision_error}"
@@ -582,130 +778,6 @@ def resume_job(
                     f"{cleanup_issue}"
                 )
             continue
-
-        for mapping in sorted(mappings, key=lambda value: value.source_rel):
-            if mapping.dest_rel is None or mapping.status == "error":
-                message = "saved plan has no valid destination"
-                issues.append(f"{mapping.source_rel!r}: {message}")
-                _record_file_state(
-                    store, job_id, mapping, group_key, "failed", issue=message
-                )
-                continue
-            emit_progress("file-started")
-            source_path = os.path.join(source_root, mapping.source_rel)
-            attempt_id: str | None = None
-            verified = None
-            copied = False
-            last_error: Exception | None = None
-            for retry_number in range(len(_RETRY_DELAYS) + 1):
-                attempt_id = str(uuid.uuid4())
-                transfer_id = str(uuid.uuid4())
-                with store.transaction() as connection:
-                    connection.execute(
-                        """
-                        INSERT INTO transfers(transfer_id, job_id, source_path,
-                                              destination_path, attempt_id, state, updated_at)
-                        VALUES (?, ?, ?, ?, ?, 'transferring', ?)
-                        """,
-                        (
-                            transfer_id,
-                            job_id,
-                            mapping.source_rel,
-                            mapping.dest_rel,
-                            attempt_id,
-                            _now(),
-                        ),
-                    )
-                    connection.execute(
-                        """
-                        UPDATE inventory_entries SET state='transferring', issue=NULL
-                        WHERE job_id=? AND source_path=?
-                        """,
-                        (job_id, mapping.source_rel),
-                    )
-                try:
-                    target_entry = backend.stat_entry(mapping.dest_rel)
-                    if target_entry is not None:
-                        if stat.S_ISLNK(target_entry.st_mode) or not stat.S_ISREG(
-                            target_entry.st_mode
-                        ):
-                            raise VerificationError(
-                                "existing destination is not a regular file"
-                            )
-                        copied = False
-                        verified = verified_candidates.pop(mapping.source_rel, None)
-                        if verified is None:
-                            verified = verify_existing_candidate(
-                                backend, source_path, mapping.dest_rel
-                            )
-                    else:
-                        copied = True
-                        try:
-                            verified = copy_verified_file(
-                                backend,
-                                source_path,
-                                mapping.dest_rel,
-                                job_id,
-                                attempt_id,
-                            )
-                        except FileExistsError:
-                            copied = False
-                            verified = verify_existing_candidate(
-                                backend, source_path, mapping.dest_rel
-                            )
-                    last_error = None
-                    break
-                except Exception as exc:
-                    last_error = exc
-                    if not _is_retryable(exc) or retry_number == len(_RETRY_DELAYS):
-                        break
-                    with store.transaction() as connection:
-                        connection.execute(
-                            """
-                            UPDATE transfers SET state='retrying', updated_at=?
-                            WHERE job_id=? AND source_path=? AND attempt_id=?
-                            """,
-                            (_now(), job_id, mapping.source_rel, attempt_id),
-                        )
-                    delay = _RETRY_DELAYS[retry_number]
-                    emit_progress(
-                        "retrying",
-                        "retrying",
-                        [f"attempt failed transiently; retry in {delay}s: {exc}"],
-                    )
-                    time.sleep(delay)
-
-            if verified is not None and attempt_id is not None:
-                last_verified_at = verified.verified_at
-                files_completed += 1
-                verified_bytes += verified.size
-                if copied:
-                    transferred_bytes += verified.size
-                _record_file_state(
-                    store,
-                    job_id,
-                    mapping,
-                    group_key,
-                    "verified",
-                    attempt_id=attempt_id,
-                    digest=verified.sha256,
-                    size=verified.size,
-                    verified_at=verified.verified_at,
-                )
-                emit_progress("file-verified")
-            else:
-                message = str(last_error or "transfer did not produce verified content")
-                issues.append(f"{mapping.source_rel!r}: {message}")
-                _record_file_state(
-                    store,
-                    job_id,
-                    mapping,
-                    group_key,
-                    "failed",
-                    attempt_id=attempt_id,
-                    issue=message,
-                )
-                emit_progress("file-failed", "incomplete", [message])
 
         connection = store.connect()
         try:

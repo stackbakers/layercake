@@ -286,6 +286,156 @@ class JobRecoveryCase(BaseCase):
         with open(full_path, "rb") as stream:
             self.assertEqual(stream.read(), b"foreign target data")
 
+    def test_publication_race_with_foreign_bytes_reallocates_group(self) -> None:
+        real_publish = self.backend.publish_no_replace
+        raced_destinations: list[bytes] = []
+
+        def compete_before_link(staging_path: bytes, destination: bytes) -> None:
+            # A competing process wins the publication race with different
+            # bytes right before the no-replace link.
+            if not raced_destinations:
+                raced_destinations.append(destination)
+                full_path = os.path.join(self.backend.root, destination)
+                os.makedirs(os.path.dirname(full_path), exist_ok=True)
+                with open(full_path, "wb") as stream:
+                    stream.write(b"competing destination bytes")
+            real_publish(staging_path, destination)
+
+        with patch.object(
+            self.backend, "publish_no_replace", side_effect=compete_before_link
+        ):
+            result = resume_job(self.store, self.backend, self.job_id)
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(len(raced_destinations), 1)
+        raced = raced_destinations[0]
+        with open(os.path.join(self.target.encode(), raced), "rb") as stream:
+            self.assertEqual(stream.read(), b"competing destination bytes")
+        connection = self.store.connect()
+        try:
+            new_destinations = [
+                bytes(row[0])
+                for row in connection.execute(
+                    "SELECT destination_path FROM inventory_entries WHERE job_id=?",
+                    (self.job_id,),
+                )
+            ]
+        finally:
+            connection.close()
+        self.assertNotIn(raced, new_destinations)
+        for destination in new_destinations:
+            with open(os.path.join(self.target.encode(), destination), "rb") as stream:
+                self.assertNotEqual(stream.read(), b"competing destination bytes")
+        self.assertIn(
+            "destination-resolved",
+            [event["phase"] for event in result.progress_events],
+        )
+
+    def _independent_job(self, name: str) -> tuple[str, str]:
+        source_root = self.path(name)
+        os.mkdir(source_root)
+        for filename, content in (("A.JPG", b"first"), ("B.JPG", b"second")):
+            with open(os.path.join(source_root, filename), "wb") as stream:
+                stream.write(content)
+        with patch("mdma.state.filesystem_type", return_value="ext4"):
+            config = load_config("test", self.config_path)
+            plan = plan_import(os.fsencode(source_root), config)
+        return create_job(self.store, self.backend, plan), source_root
+
+    def _saved_destinations(self, job_id: str) -> dict[bytes, bytes]:
+        connection = self.store.connect()
+        try:
+            return {
+                bytes(row[0]): bytes(row[1])
+                for row in connection.execute(
+                    "SELECT source_path, destination_path FROM inventory_entries "
+                    "WHERE job_id=? AND destination_path IS NOT NULL",
+                    (job_id,),
+                )
+            }
+        finally:
+            connection.close()
+
+    def test_missing_source_in_independent_group_does_not_block_collision(self) -> None:
+        independent_job, source_root = self._independent_job("independent-source")
+        collided = self._saved_destinations(independent_job)[b"A.JPG"]
+        full_path = os.path.join(self.target.encode(), collided)
+        os.makedirs(os.path.dirname(full_path), exist_ok=True)
+        with open(full_path, "wb") as stream:
+            stream.write(b"foreign target data")
+        os.unlink(os.path.join(source_root, "B.JPG"))
+
+        result = resume_job(self.store, self.backend, independent_job)
+
+        self.assertEqual(result.status, "incomplete")
+        self.assertEqual(result.confirmed_groups, 1)
+        self.assertEqual(result.selected_media_confirmed, 1)
+        connection = self.store.connect()
+        try:
+            rows = {
+                bytes(row[0]): (row[1], bytes(row[2]))
+                for row in connection.execute(
+                    "SELECT source_path, state, destination_path "
+                    "FROM inventory_entries WHERE job_id=?",
+                    (independent_job,),
+                )
+            }
+        finally:
+            connection.close()
+        self.assertEqual(rows[b"A.JPG"][0], "confirmed")
+        self.assertNotEqual(rows[b"A.JPG"][1], collided)
+        self.assertEqual(rows[b"B.JPG"][0], "failed")
+        with open(full_path, "rb") as stream:
+            self.assertEqual(stream.read(), b"foreign target data")
+        with open(os.path.join(self.target.encode(), rows[b"A.JPG"][1]), "rb") as stream:
+            self.assertEqual(stream.read(), b"first")
+
+    def test_reallocation_keeps_destinations_reserved_by_other_groups(self) -> None:
+        independent_job, _source_root = self._independent_job("reserved-source")
+        destinations = self._saved_destinations(independent_job)
+        collided = destinations[b"A.JPG"]
+        reserved = destinations[b"B.JPG"]
+        full_path = os.path.join(self.target.encode(), collided)
+        os.makedirs(os.path.dirname(full_path), exist_ok=True)
+        with open(full_path, "wb") as stream:
+            stream.write(b"foreign target data")
+
+        def propose_reserved_destination(*args, **kwargs):
+            fresh = plan_import(*args, **kwargs)
+            for mapping in fresh.mappings:
+                if mapping.source_rel == b"A.JPG":
+                    mapping.dest_rel = reserved
+                    mapping.status = "collision-suffixed"
+            return fresh
+
+        with patch(
+            "mdma.jobs.plan_import", side_effect=propose_reserved_destination
+        ):
+            result = resume_job(self.store, self.backend, independent_job)
+
+        self.assertEqual(result.status, "incomplete")
+        self.assertTrue(
+            any("reserved by another group" in issue for issue in result.issues)
+        )
+        connection = self.store.connect()
+        try:
+            rows = {
+                bytes(row[0]): (row[1], bytes(row[2]))
+                for row in connection.execute(
+                    "SELECT source_path, state, destination_path "
+                    "FROM inventory_entries WHERE job_id=?",
+                    (independent_job,),
+                )
+            }
+        finally:
+            connection.close()
+        self.assertEqual(rows[b"A.JPG"][0], "failed")
+        self.assertEqual(rows[b"A.JPG"][1], collided)
+        self.assertEqual(rows[b"B.JPG"][0], "confirmed")
+        self.assertEqual(rows[b"B.JPG"][1], reserved)
+        with open(os.path.join(self.target.encode(), reserved), "rb") as stream:
+            self.assertEqual(stream.read(), b"second")
+
     def test_classified_transient_error_retries_with_new_attempt(self) -> None:
         real_copy = copy_verified_file
         attempts: list[str] = []
