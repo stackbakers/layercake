@@ -40,6 +40,7 @@ from mdma.naming import (
     compile_template,
     ext_of,
     group_hash,
+    group_suffixes,
     render_template,
     safe_relative_path,
     source_suffix_candidates,
@@ -421,7 +422,18 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
             return dest, check_target_state(dest, source, source_hash)
         # TARGET_DIFFERENT and TARGET_DIRECTORY both need a new name: the
         # existing entry can never equal the planned content.
+        if _destination_symlink_component(target_root, dest):
+            issues.append(
+                Issue(
+                    severity=SEV_ERROR,
+                    code="destination-symlink",
+                    message="destination path contains an existing symlink",
+                    path=source,
+                )
+            )
+            return dest, STATUS_ERROR
         body, ext_chain = split_body_ext(dest)
+        saw_symlink = False
         for suffix in source_suffix_candidates(source):
             candidate = body + suffix + ext_chain
             try:
@@ -436,6 +448,9 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
                     )
                 )
                 return dest, STATUS_ERROR
+            if _destination_symlink_component(target_root, candidate):
+                saw_symlink = True
+                continue
             state = _target_state(target_root, candidate, source_hash)
             if state == TARGET_MISSING:
                 issues.append(
@@ -455,9 +470,11 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
         issues.append(
             Issue(
                 severity=SEV_ERROR,
-                code="allocation-exhausted",
+                code="destination-symlink" if saw_symlink else "allocation-exhausted",
                 message=(
-                    "no conflict-free destination could be allocated for this file"
+                    "destination path contains an existing symlink"
+                    if saw_symlink
+                    else "no conflict-free destination could be allocated for this file"
                 ),
                 path=source,
             )
@@ -466,7 +483,12 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
 
     def finalize(dest: bytes | None, source: bytes, status: str) -> tuple[bytes | None, str]:
         """Validate the final destination path (P2: suffix/sidecar forms may
-        exceed path limits even when the base render was valid)."""
+        exceed path limits even when the base render was valid).
+
+        Error mappings carry no destination.
+        """
+        if status == STATUS_ERROR:
+            return None, STATUS_ERROR
         if dest is None:
             return None, status
         try:
@@ -483,7 +505,16 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
             return None, STATUS_ERROR
         return dest, status
 
-    def check_symlink(dest: bytes, source: bytes, status: str) -> str:
+    def check_symlink(
+        dest: bytes | None, source: bytes, status: str
+    ) -> tuple[bytes | None, str]:
+        """Flag an existing symlink component in the destination path.
+
+        Error mappings carry no destination, so a rejected mapping can never
+        look plannable.
+        """
+        if dest is None:
+            return None, status
         if _destination_symlink_component(target_root, dest):
             issues.append(
                 Issue(
@@ -493,8 +524,8 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
                     path=source,
                 )
             )
-            return STATUS_ERROR
-        return status
+            return None, STATUS_ERROR
+        return dest, status
 
     def sidecar_ext_bytes(sidecar_rel: bytes) -> bytes:
         name = sidecar_rel.rsplit(b"/", 1)[-1].decode("utf-8", "surrogateescape")
@@ -507,21 +538,120 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
         time_warnings = [group.time_warning] if group.time_warning else []
 
         if group.undated:
-            group.dest_status = STATUS_PLANNED
+            # Undated groups resolve collisions at group level so members
+            # and sidecars keep one shared suffix and their naming
+            # relationship (IMG.ARW + IMG.ARW.xmp stay related).
+            member_body_chain: dict[bytes, tuple[bytes, bytes]] = {}
             for member in sorted(group.members):
-                dest, status = resolve_standalone_conflict(
-                    undated_dest(member), member, member_hashes.get(member)
-                )
-                dest, status = finalize(dest, member, status)
-                mappings.append(
-                    Mapping(
-                        member,
-                        dest,
-                        group.key,
-                        ROLE_FALLBACK,
-                        status,
-                        warnings=["no usable capture time; placed under _undated"],
+                member_body_chain[member] = split_body_ext(undated_dest(member))
+            primary = sorted(group.members)[0]
+            undated_group_sidecars = tuple(sorted(group.sidecars.items()))
+
+            def undated_forms(
+                suffix: bytes,
+                *,
+                body_chain=member_body_chain,
+                sidecars=undated_group_sidecars,
+                primary_member=primary,
+                hashes=member_hashes,
+            ) -> list[tuple[bytes, bytes, str | None]]:
+                forms: list[tuple[bytes, bytes, str | None]] = [
+                    (body + suffix + chain, member, hashes.get(member))
+                    for member, (body, chain) in sorted(body_chain.items())
+                ]
+                for rel, (kind, assoc) in sidecars:
+                    ext = sidecar_ext_bytes(rel)
+                    if kind == "compound" and assoc is not None:
+                        a_body, a_chain = body_chain[assoc]
+                        dest = a_body + suffix + a_chain + b"." + ext
+                    else:
+                        p_body, p_chain = body_chain[primary_member]
+                        dest = p_body + suffix + strip_final_ext(p_chain) + b"." + ext
+                    forms.append((dest, rel, hashes.get(rel)))
+                return forms
+
+            chosen_suffix: bytes | None = None
+            chosen_forms: list[tuple[bytes, bytes, str | None]] = []
+            saw_symlink = False
+            path_error: str | None = None
+            if target_available:
+                for suffix in group_suffixes(ghash):
+                    forms = undated_forms(suffix)
+                    try:
+                        for dest, _source, _hash in forms:
+                            check_path_limits(dest)
+                    except ValueError as exc:
+                        path_error = str(exc)
+                        continue
+                    if any(
+                        _destination_symlink_component(target_root, dest)
+                        for dest, _source, _hash in forms
+                    ):
+                        saw_symlink = True
+                        continue
+                    blocked = False
+                    for dest, _source, source_hash in forms:
+                        state = _target_state(target_root, dest, source_hash)
+                        if _target_blocks_allocation(state):
+                            blocked = True
+                            break
+                    if blocked:
+                        continue
+                    chosen_suffix, chosen_forms = suffix, forms
+                    break
+            else:
+                chosen_suffix, chosen_forms = b"", undated_forms(b"")
+
+            if chosen_suffix is None:
+                issues.append(
+                    Issue(
+                        severity=SEV_ERROR,
+                        code="destination-symlink" if saw_symlink else "allocation-exhausted",
+                        message=(
+                            "destination path contains an existing symlink"
+                            if saw_symlink
+                            else path_error
+                            or "no conflict-free destination could be allocated for this group"
+                        ),
+                        path=primary,
                     )
+                )
+                group.dest_status = STATUS_ERROR
+                for member in sorted(group.members) + sorted(group.sidecars):
+                    mappings.append(
+                        Mapping(member, None, group.key, ROLE_FALLBACK, STATUS_ERROR)
+                    )
+                continue
+
+            if chosen_suffix:
+                issues.append(
+                    Issue(
+                        severity=SEV_WARNING,
+                        code="name-conflict-distinct-content",
+                        message=(
+                            "undated destination is already occupied; a deterministic "
+                            "group suffix was allocated for all members and sidecars"
+                        ),
+                        path=primary,
+                    )
+                )
+                group.dest_status = STATUS_SUFFIXED
+            else:
+                group.dest_status = STATUS_PLANNED
+            for dest, source, source_hash in chosen_forms:
+                if chosen_suffix:
+                    status = STATUS_SUFFIXED
+                else:
+                    status = check_target_state(dest, source, source_hash)
+                dest, status = finalize(dest, source, status)
+                if status != STATUS_ERROR:
+                    dest, status = check_symlink(dest, source, status)
+                role = ROLE_SIDECAR if source in group.sidecars else ROLE_FALLBACK
+                warnings = []
+                if source in group.members:
+                    warnings = ["no usable capture time; placed under _undated"]
+                mappings.append(
+                    Mapping(source, dest, group.key, role, status, warnings=warnings)
                 )
         else:
             taken = render_taken(group.base_time)
@@ -649,7 +779,7 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
                     status = STATUS_SUFFIXED
                 member_dest, status = finalize(member_dest, member, status)
                 if status != STATUS_ERROR:
-                    status = check_symlink(member_dest, member, status)
+                    member_dest, status = check_symlink(member_dest, member, status)
                 mappings.append(
                     Mapping(
                         member,
@@ -662,17 +792,18 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
                 )
 
         for sidecar_rel in sorted(group.sidecars):
+            if group.undated:
+                # Undated groups already emitted their sidecar mappings
+                # (group-level allocation, shared suffix).
+                continue
             kind, associated = group.sidecars[sidecar_rel]
-            if group.undated or group.dest_body is None:
-                base = undated_dest(sidecar_rel)
-            else:
-                base = group.dest_body + sidecar_chain(sidecar_rel, kind, associated)
+            base = group.dest_body + sidecar_chain(sidecar_rel, kind, associated)
             dest, status = resolve_standalone_conflict(
                 base, sidecar_rel, member_hashes.get(sidecar_rel)
             )
             dest, status = finalize(dest, sidecar_rel, status)
             if status != STATUS_ERROR:
-                status = check_symlink(dest, sidecar_rel, status)
+                dest, status = check_symlink(dest, sidecar_rel, status)
             mappings.append(Mapping(sidecar_rel, dest, group.key, ROLE_SIDECAR, status))
 
     for rel in sorted(fallback_sidecars):
@@ -680,6 +811,8 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
             fallback_dest(rel), rel, member_hashes.get(rel)
         )
         dest, status = finalize(dest, rel, status)
+        if status != STATUS_ERROR:
+            dest, status = check_symlink(dest, rel, status)
         issues.append(
             Issue(
                 severity=SEV_WARNING,
@@ -690,7 +823,9 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
         )
         mappings.append(Mapping(rel, dest, None, ROLE_FALLBACK, status))
 
-    mappings = _resolve_in_plan_collisions(mappings, issues)
+    mappings = _resolve_in_plan_collisions(
+        mappings, issues, target_root, target_available, member_hashes
+    )
     mappings.sort(key=lambda m: m.source_rel)
 
     for backend in cfg.unresolved_backends():
@@ -727,41 +862,92 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
     )
 
 
-def _resolve_in_plan_collisions(mappings: list[Mapping], issues: list[Issue]) -> list[Mapping]:
+def _resolve_in_plan_collisions(
+    mappings: list[Mapping],
+    issues: list[Issue],
+    target_root: bytes,
+    target_available: bool,
+    hashes: dict[bytes, str | None],
+) -> list[Mapping]:
     """Deterministically split duplicate in-plan destinations between mappings.
 
-    Group media bodies are unique by allocation; this pass protects sidecar,
-    undated and fallback mappings (e.g. case-variant sidecar names) with a
-    12-character digest of the source path.
+    Duplicates arise when distinct sources resolve to one destination (for
+    example case-variant sidecar extensions or a lowercased ``{ext}``).
+    Resolution uses the same checks as the rest of the allocation: path
+    limits, symlink components, and target occupancy (different content, a
+    directory, a symlink or an unverifiable entry block a candidate). A
+    duplicate is never left at an occupied address; when no candidate is
+    free the mapping becomes an explicit error.
     """
     claimed: dict[bytes, Mapping] = {}
     for mapping in sorted(mappings, key=lambda m: m.source_rel):
         if mapping.dest_rel is None:
             continue
-        owner = claimed.get(mapping.dest_rel)
-        if owner is None:
+        if mapping.dest_rel not in claimed:
             claimed[mapping.dest_rel] = mapping
             continue
-        digest = hashlib.sha256(mapping.source_rel).hexdigest()[:12]
-        slash = mapping.dest_rel.rfind(b"/")
-        head, tail = mapping.dest_rel[: slash + 1], mapping.dest_rel[slash + 1 :]
-        dot = tail.find(b".")
-        if dot <= 0:
-            new_tail = tail + b"_" + digest.encode("ascii")
-        else:
-            new_tail = tail[:dot] + b"_" + digest.encode("ascii") + tail[dot:]
-        mapping.dest_rel = head + new_tail
-        mapping.status = STATUS_SUFFIXED
+
+        body, ext_chain = split_body_ext(mapping.dest_rel)
+        resolved = False
+        saw_symlink = False
+        for suffix in source_suffix_candidates(mapping.source_rel):
+            candidate = body + suffix + ext_chain
+            try:
+                check_path_limits(candidate)
+            except ValueError as exc:
+                issues.append(
+                    Issue(
+                        severity=SEV_ERROR,
+                        code="destination-path-invalid",
+                        message=str(exc),
+                        path=mapping.source_rel,
+                    )
+                )
+                mapping.dest_rel, mapping.status = None, STATUS_ERROR
+                resolved = True
+                break
+            if candidate in claimed:
+                continue
+            if target_available and _destination_symlink_component(target_root, candidate):
+                saw_symlink = True
+                continue
+            if target_available:
+                state = _target_state(target_root, candidate, hashes.get(mapping.source_rel))
+                if state in (TARGET_DIFFERENT, TARGET_DIRECTORY, TARGET_SYMLINK, TARGET_UNREADABLE):
+                    continue
+                if state == TARGET_IDENTICAL:
+                    mapping.dest_rel, mapping.status = candidate, STATUS_IDENTICAL
+                    claimed[candidate] = mapping
+                    resolved = True
+                    break
+            mapping.dest_rel, mapping.status = candidate, STATUS_SUFFIXED
+            claimed[candidate] = mapping
+            issues.append(
+                Issue(
+                    severity=SEV_WARNING,
+                    code="in-plan-name-collision",
+                    message=(
+                        "two selected files resolve to one destination; "
+                        "a deterministic suffix was allocated"
+                    ),
+                    path=mapping.source_rel,
+                )
+            )
+            resolved = True
+            break
+        if resolved:
+            continue
         issues.append(
             Issue(
-                severity=SEV_WARNING,
-                code="in-plan-name-collision",
+                severity=SEV_ERROR,
+                code="destination-symlink" if saw_symlink else "allocation-exhausted",
                 message=(
-                    "two selected files resolve to one destination; "
-                    "suffix allocated deterministically"
+                    "destination path contains an existing symlink"
+                    if saw_symlink
+                    else "no conflict-free destination could be allocated for this file"
                 ),
                 path=mapping.source_rel,
             )
         )
-        claimed[mapping.dest_rel] = mapping
+        mapping.dest_rel, mapping.status = None, STATUS_ERROR
     return mappings

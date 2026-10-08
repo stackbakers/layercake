@@ -266,11 +266,21 @@ def allocate_group_body(
     )
 
 
+def group_suffixes(ghash: str):
+    """Yield the unsuffixed form, then growing group-hash suffixes.
+
+    Shared by media-body allocation and undated group allocation so both
+    resolve conflicts with the identical scheme.
+    """
+    yield b""
+    for n in range(12, len(ghash) + 1):
+        yield b"_" + ghash[:n].encode("ascii")
+
+
 def candidate_bodies(base_body: bytes, ghash: str):
     """Yield the unsuffixed body, then bodies with growing hash suffixes."""
-    yield base_body
-    for n in range(12, len(ghash) + 1):
-        yield base_body + b"_" + ghash[:n].encode("ascii")
+    for suffix in group_suffixes(ghash):
+        yield base_body + suffix
 
 
 def allocate_suffix(

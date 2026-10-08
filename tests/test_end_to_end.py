@@ -402,6 +402,123 @@ class EndToEndCase(BaseCase):
         )
         self.assertEqual(code, 3)
 
+    def test_undated_symlinked_fallback_component_is_an_error(self) -> None:
+        """Regression (P1): `_undated/<key>` as a symlink escaping the target
+        tree must never yield a planned mapping."""
+        src = self.make_source({"DCIM/NODATE.ARW": b"undated content"})
+        target = self.path("target")
+        os.makedirs(target)
+        outside = self.path("outside")
+        os.makedirs(outside)
+        os.symlink(outside, os.path.join(target, "_undated"))
+        cfg = self.write_config(self.local_profile(target))
+        code, plan, _ = self.run_json(src, cfg)
+        mapping = plan["mappings"][0]
+        self.assertEqual(mapping["status"], "error")
+        self.assertIsNone(mapping["destination"])
+        self.assertTrue(any(i["code"] == "destination-symlink" for i in plan["issues"]))
+        self.assertEqual(code, 3)
+        self.assertEqual(os.listdir(outside), [])
+
+    def test_fallback_sidecar_symlinked_component_is_an_error(self) -> None:
+        """Regression (P1): `_sidecars/<key>` as a symlink must be rejected
+        for fallback sidecars as well."""
+        src = self.make_source({"MISC/THM/DSC0001.SRT": b"lonely sidecar"})
+        target = self.path("target")
+        os.makedirs(target)
+        outside = self.path("outside")
+        os.makedirs(outside)
+        os.symlink(outside, os.path.join(target, "_sidecars"))
+        cfg = self.write_config(self.local_profile(target))
+        code, plan, _ = self.run_json(src, cfg)
+        mapping = plan["mappings"][0]
+        self.assertEqual(mapping["role"], "fallback")
+        self.assertEqual(mapping["status"], "error")
+        self.assertIsNone(mapping["destination"])
+        self.assertTrue(any(i["code"] == "destination-symlink" for i in plan["issues"]))
+        self.assertEqual(code, 3)
+
+    def test_in_plan_collision_respects_target_occupancy(self) -> None:
+        """Regression (P1): the final in-plan collision pass must not emit a
+        suffix path that is already occupied by different content."""
+        import hashlib
+
+        src = self.make_source({"a/IMG.ARW": b"upper", "a/IMG.arw": b"lower"})
+        target = self.path("target")
+        # Both members render the same lowercased destination; the second
+        # mapping (a/IMG.arw) receives a source-derived suffix, whose first
+        # 12-character candidate is blocked below.
+        digest = hashlib.sha256(b"a/IMG.arw").hexdigest()[:12]
+        blocked = os.path.join(
+            target, "2026", "10", "07", f"2026-10-07T14-23-51_IMG_{digest}.arw"
+        )
+        os.makedirs(os.path.dirname(blocked))
+        with open(blocked, "wb") as fh:
+            fh.write(b"already occupied")
+        cfg = self.config(target)
+        code, plan, _ = self.run_json(src, cfg)
+        dup = [m for m in plan["mappings"] if m["source"]["display"] == "a/IMG.arw"][0]
+        dest = dup["destination"]["display"]
+        self.assertNotEqual(dest, f"2026/10/07/2026-10-07T14-23-51_IMG_{digest}.arw")
+        self.assertRegex(dest, r"^2026/10/07/2026-10-07T14-23-51_IMG_[0-9a-f]{13,}\.arw$")
+        self.assertEqual(dup["status"], "collision-suffixed")
+
+    def test_in_plan_collision_validates_path_limits(self) -> None:
+        """Regression (P1): suffix paths created by the final collision pass
+        must respect the path length limits (no 262-byte components)."""
+        stem = "s" * 245
+        src = self.make_source({f"a/{stem}.ARW": b"upper", f"a/{stem}.arw": b"lower"})
+        target = self.path("target")
+        os.makedirs(target)
+        cfg = self.config(target)
+        code, out, err = self.run_cli(
+            "scan", src, "--profile", "test", "--config", cfg, "--json",
+            "--template", "{original_stem}.{ext}",
+        )
+        self.assertEqual(err, "")
+        plan = json.loads(out)
+        statuses = {m["source"]["display"]: m["status"] for m in plan["mappings"]}
+        self.assertIn("error", statuses.values())
+        self.assertTrue(
+            any(i["code"] == "destination-path-invalid" for i in plan["issues"])
+        )
+        for mapping in plan["mappings"]:
+            for component in (mapping["destination"] or {}).get("display", "").split("/"):
+                self.assertLessEqual(len(component.encode()), 255)
+        self.assertEqual(code, 3)
+
+    def test_undated_group_keeps_shared_suffix_for_sidecars(self) -> None:
+        """Regression (P2): when an undated group's destination is occupied,
+        members and sidecars must receive the same suffix."""
+        src = self.make_source(
+            {
+                "IMG.ARW": b"raw undated",
+                "IMG.ARW.xmp": b"compound sidecar",
+                "IMG.xmp": b"plain sidecar",
+            }
+        )
+        target = self.path("target")
+        os.makedirs(target)
+        cfg = self.write_config(self.local_profile(target))
+        code, plan, _ = self.run_json(src, cfg)
+        by_src = {m["source"]["display"]: m for m in plan["mappings"]}
+        base_dest = by_src["IMG.ARW"]["destination"]["display"]
+        self.assertTrue(base_dest.startswith("_undated/"))
+        # Occupy the RAW destination with different content.
+        conflict = os.path.join(target, *base_dest.split("/"))
+        os.makedirs(os.path.dirname(conflict))
+        with open(conflict, "wb") as fh:
+            fh.write(b"other content")
+        code2, plan2, _ = self.run_json(src, cfg)
+        by_src2 = {m["source"]["display"]: m for m in plan2["mappings"]}
+        raw = by_src2["IMG.ARW"]["destination"]["display"]
+        compound = by_src2["IMG.ARW.xmp"]["destination"]["display"]
+        plain = by_src2["IMG.xmp"]["destination"]["display"]
+        self.assertRegex(raw, r"IMG_[0-9a-f]{12}\.ARW$")
+        self.assertEqual(compound, raw + ".xmp")
+        self.assertEqual(plain, raw[: -len(".ARW")] + ".xmp")
+        self.assertEqual(code2, 4)
+
     def test_plan_round_trips_through_json(self) -> None:
         src = self.make_source({"a/DSC0001.ARW": b"x", "a/DSC0001.xmp": b"s"})
         cfg = self.config(self.path("target"))

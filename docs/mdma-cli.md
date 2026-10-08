@@ -56,9 +56,13 @@ already occupied by different content, a directory, a symlink or an
 unverifiable entry, a deterministic suffix derived from the source path is
 inserted before the final extension (12 hexadecimal characters, extended
 through the full SHA-256 digest if necessary). Directories and unreadable
-entries are never treated as free destinations. Every final destination —
-including suffix and sidecar forms — is validated against path limits;
-oversized components are explicit errors.
+entries are never treated as free destinations. Media and their sidecars
+always share one resolved name: dated groups suffix the group body, undated
+groups suffix all members and sidecars with the same group suffix, so the
+`IMG.ARW` / `IMG.ARW.xmp` relationship survives a conflict. Every final
+destination — including suffix and sidecar forms — is validated against
+path limits and symlink components; oversized components and escaping
+symlinks are explicit errors.
 
 ## Sidecar rules
 
