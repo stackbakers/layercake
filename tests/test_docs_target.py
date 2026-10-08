@@ -1,0 +1,72 @@
+"""Documented local-target preflight messages remain grounded in the code."""
+
+from __future__ import annotations
+
+import os
+from unittest.mock import patch
+
+from tests.helpers import BaseCase
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+class DocsTargetCase(BaseCase):
+    def test_cli_preflight_errors_match_documentation(self) -> None:
+        docs = open(os.path.join(REPO, "docs", "mdma-cli.md"), encoding="utf-8").read()
+        normalized_docs = " ".join(docs.split())
+        for message in (
+            "target root must be an absolute path",
+            "target path contains a symlink component",
+            "target root is not a directory",
+            "network-mounted target filesystem",
+            "target lacks required durability capabilities:",
+            "source is already claimed by another mdma process:",
+        ):
+            self.assertIn(message, normalized_docs)
+
+        with patch("mdma.targets.filesystem_type", return_value="nfs4"):
+            code, _out, err = self.run_cli("doctor", self.root)
+        self.assertEqual(code, 2)
+        self.assertIn("network-mounted target filesystem 'nfs4' is not supported", err)
+
+    def test_target_command_requirements_are_documented(self) -> None:
+        docs = open(os.path.join(REPO, "docs", "mdma-cli.md"), encoding="utf-8").read()
+        normalized_docs = " ".join(docs.split())
+        for phrase in (
+            "mdma init-target TARGET",
+            "mdma doctor TARGET",
+            "stable target UUID",
+            "does not create probes",
+            "trusted archive root",
+        ):
+            self.assertIn(phrase, normalized_docs)
+
+    def test_documented_copy_phases_match_backend_integration_cases(self) -> None:
+        docs = open(os.path.join(REPO, "docs", "mdma-cli.md"), encoding="utf-8").read()
+        normalized_docs = " ".join(docs.split())
+        for phrase in (
+            ".mdma/staging/<job-uuid>/<attempt-uuid>/data",
+            "bounded 8 MiB default buffer",
+            "no-replace hardlink",
+            "not confirmed",
+            "fresh full source hash",
+            "archive/2026/media.bin",
+            "same-size corruption",
+        ):
+            self.assertIn(phrase, normalized_docs)
+
+    def test_recovery_documentation_matches_journal_fixtures(self) -> None:
+        docs = open(os.path.join(REPO, "docs", "mdma-cli.md"), encoding="utf-8").read()
+        normalized_docs = " ".join(docs.split())
+        for phrase in (
+            "mdma status JOB_ID --json",
+            "mdma resume JOB_ID --json",
+            "status` is deliberately historical",
+            "after publication",
+            "after receipt creation",
+            "local journal commit",
+            "during a partial transfer",
+            "source inventory changed while the import was running",
+            "mdma.progress-event",
+        ):
+            self.assertIn(phrase, normalized_docs)

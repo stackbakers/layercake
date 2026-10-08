@@ -1,0 +1,721 @@
+"""Persistent local import jobs and restart reconciliation."""
+
+from __future__ import annotations
+
+import errno
+import hashlib
+import json
+import os
+import stat
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+
+from mdma.grouping import classify_files
+from mdma.inventory import scan_tree
+from mdma.local_target import diagnose_local_target
+from mdma.models import ImportPlan, Mapping
+from mdma.planner import build_source_descriptor
+from mdma.receipts import confirm_group
+from mdma.sourceio import hash_source
+from mdma.state import StateError, StateStore
+from mdma.targets import LocalTargetBackend
+from mdma.transfer import (
+    VerificationError,
+    copy_verified_file,
+    verify_existing_candidate,
+)
+
+
+class JobError(StateError):
+    """A local import job cannot be created or resumed safely."""
+
+
+_RETRY_DELAYS = (2, 5, 15)
+_RETRYABLE_ERRNOS = {
+    errno.EINTR,
+    errno.EAGAIN,
+    errno.EBUSY,
+    errno.ETIMEDOUT,
+}
+if hasattr(errno, "ESTALE"):
+    _RETRYABLE_ERRNOS.add(errno.ESTALE)
+
+
+def _is_retryable(exc: Exception) -> bool:
+    return isinstance(exc, OSError) and exc.errno in _RETRYABLE_ERRNOS
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _group_id(mapping: Mapping) -> str:
+    if mapping.group_key is not None:
+        return mapping.group_key
+    digest = hashlib.sha256(mapping.source_rel).hexdigest()[:24]
+    return "standalone-" + digest
+
+
+@dataclass
+class JobResult:
+    job_id: str
+    status: str
+    selected_media_confirmed: int
+    selected_media_total: int
+    confirmed_groups: int
+    total_groups: int
+    whole_card_covered: bool
+    last_verified_at: str | None
+    issues: list[str] = field(default_factory=list)
+    progress_events: list[dict] = field(default_factory=list)
+
+    def to_json(self) -> dict:
+        return {
+            "schema": "mdma.import-result",
+            "version": 1,
+            "job_id": self.job_id,
+            "status": self.status,
+            "selected_media": {
+                "confirmed": self.selected_media_confirmed,
+                "total": self.selected_media_total,
+            },
+            "groups": {"confirmed": self.confirmed_groups, "total": self.total_groups},
+            "whole_card_covered": self.whole_card_covered,
+            "last_verified_at": self.last_verified_at,
+            "issues": list(self.issues),
+            "progress_events": list(self.progress_events),
+        }
+
+
+def create_job(
+    store: StateStore,
+    backend: LocalTargetBackend,
+    plan: ImportPlan,
+    job_id: str | None = None,
+) -> str:
+    """Save an immutable import plan and its selected members before transfer."""
+    configuration = plan.effective_configuration
+    target = configuration.get("target", {})
+    if target.get("kind") != "local" or not target.get("root"):
+        raise JobError("real local import requires a configured local target root")
+    target_root = os.path.realpath(os.fsencode(target["root"]))
+    if target_root != os.path.realpath(backend.root):
+        raise JobError("backend root does not match the target root in the saved plan")
+    diagnosis = diagnose_local_target(backend.root)
+    if not diagnosis.initialized or not diagnosis.target_uuid:
+        raise JobError("target is not initialized; run init-target before importing")
+    if not all((diagnosis.hardlinks, diagnosis.file_fsync, diagnosis.directory_fsync)):
+        raise JobError("target identity does not record all required durability capabilities")
+    if job_id is None:
+        job_id = str(uuid.uuid4())
+    try:
+        if str(uuid.UUID(job_id)) != job_id:
+            raise ValueError
+    except (ValueError, AttributeError) as exc:
+        raise JobError("job identifier must be a canonical UUID") from exc
+
+    grouped: dict[str, list[Mapping]] = {}
+    mapping_by_source = {mapping.source_rel: mapping for mapping in plan.mappings}
+    for mapping in plan.mappings:
+        grouped.setdefault(_group_id(mapping), []).append(mapping)
+    for group in plan.groups:
+        grouped.setdefault(group.key, [])
+
+    created_at = _now()
+    saved_plan = plan.to_json_bytes().decode("utf-8")
+    source_descriptor = json.dumps(plan.source.to_json(), ensure_ascii=False, separators=(",", ":"))
+    effective_config = json.dumps(configuration, ensure_ascii=False, separators=(",", ":"))
+    entries_by_path = {entry.rel_path: entry for entry in plan.entries}
+    issue_by_path: dict[bytes, list[str]] = {}
+    for issue in plan.issues:
+        if issue.path is not None:
+            issue_by_path.setdefault(issue.path, []).append(issue.code)
+
+    with store.transaction() as connection:
+        target_row = connection.execute(
+            "SELECT root, filesystem_type FROM targets WHERE target_uuid=?",
+            (diagnosis.target_uuid,),
+        ).fetchone()
+        if target_row is None:
+            connection.execute(
+                "INSERT INTO targets VALUES (?, ?, ?, ?)",
+                (
+                    diagnosis.target_uuid,
+                    backend.root,
+                    diagnosis.filesystem_type,
+                    created_at,
+                ),
+            )
+        elif os.path.realpath(bytes(target_row[0])) != target_root:
+            raise JobError("target UUID is already registered for a different root")
+        connection.execute(
+            """
+            INSERT INTO jobs(job_id, target_uuid, source_descriptor, saved_plan,
+                             effective_config, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 'planned', ?, ?)
+            """,
+            (
+                job_id,
+                diagnosis.target_uuid,
+                source_descriptor,
+                saved_plan,
+                effective_config,
+                created_at,
+                created_at,
+            ),
+        )
+        for group_key in sorted(grouped):
+            connection.execute(
+                "INSERT INTO groups(job_id, group_id, state) VALUES (?, ?, 'pending')",
+                (job_id, group_key),
+            )
+        for entry in plan.entries:
+            mapping = mapping_by_source.get(entry.rel_path)
+            group_key = _group_id(mapping) if mapping is not None else None
+            if mapping is None:
+                state = entry.classification
+            elif mapping.dest_rel is None or mapping.status == "error":
+                state = "failed"
+            else:
+                state = "pending"
+            connection.execute(
+                """
+                INSERT INTO inventory_entries(job_id, source_path, destination_path,
+                                              group_id, state, source_sha256, size, issue)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    entry.rel_path,
+                    mapping.dest_rel if mapping else None,
+                    group_key,
+                    state,
+                    entry.sha256,
+                    entry.size,
+                    ",".join(issue_by_path.get(entry.rel_path, [])) or None,
+                ),
+            )
+        for mapping in plan.mappings:
+            if mapping.source_rel not in entries_by_path:
+                raise JobError("plan mapping has no matching inventory entry")
+    return job_id
+
+
+def _load_job(
+    store: StateStore, backend: LocalTargetBackend, job_id: str
+) -> tuple[ImportPlan, str, bytes]:
+    connection = store.connect()
+    try:
+        row = connection.execute(
+            """
+            SELECT j.target_uuid, j.saved_plan, t.root
+            FROM jobs AS j JOIN targets AS t ON t.target_uuid=j.target_uuid
+            WHERE j.job_id=?
+            """,
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            raise JobError(f"job {job_id!r} was not found")
+        target_uuid, saved_plan, registered_root = row
+        plan = ImportPlan.from_json(json.loads(saved_plan))
+    finally:
+        connection.close()
+
+    if os.path.realpath(bytes(registered_root)) != os.path.realpath(backend.root):
+        raise JobError("resume target root does not match the journal target")
+    diagnosis = diagnose_local_target(backend.root)
+    if not diagnosis.initialized or diagnosis.target_uuid != target_uuid:
+        raise JobError("resume target identity does not match the journal")
+    source_root = os.path.realpath(plan.source.root)
+    if source_root != plan.source.root or not os.path.isdir(source_root):
+        raise JobError("saved source root is unavailable or no longer canonical")
+    current_descriptor = build_source_descriptor(source_root)
+    if current_descriptor.source_key != plan.source.source_key:
+        raise JobError("source identity differs from the saved import plan")
+    return plan, target_uuid, bytes(registered_root)
+
+
+def job_source_root(store: StateStore, job_id: str) -> bytes:
+    """Read the saved source root without opening source media."""
+    connection = store.connect()
+    try:
+        row = connection.execute(
+            "SELECT saved_plan FROM jobs WHERE job_id=?",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            raise JobError(f"job {job_id!r} was not found")
+        return ImportPlan.from_json(json.loads(row[0])).source.root
+    finally:
+        connection.close()
+
+
+def job_target_root(store: StateStore, job_id: str) -> bytes:
+    """Read the registered target root for a saved job."""
+    connection = store.connect()
+    try:
+        row = connection.execute(
+            """
+            SELECT t.root FROM jobs AS j
+            JOIN targets AS t ON t.target_uuid=j.target_uuid
+            WHERE j.job_id=?
+            """,
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            raise JobError(f"job {job_id!r} was not found")
+        return bytes(row[0])
+    finally:
+        connection.close()
+
+
+def _record_file_state(
+    store: StateStore,
+    job_id: str,
+    mapping: Mapping,
+    group_key: str,
+    state: str,
+    *,
+    attempt_id: str | None = None,
+    digest: str | None = None,
+    size: int | None = None,
+    verified_at: str | None = None,
+    issue: str | None = None,
+) -> None:
+    with store.transaction() as connection:
+        connection.execute(
+            """
+            UPDATE inventory_entries
+            SET state=?, source_sha256=COALESCE(?, source_sha256),
+                size=COALESCE(?, size), verified_at=?, issue=?
+            WHERE job_id=? AND source_path=?
+            """,
+            (state, digest, size, verified_at, issue, job_id, mapping.source_rel),
+        )
+        if attempt_id is not None:
+            connection.execute(
+                """
+                UPDATE transfers SET state=?, sha256=?, size=?, updated_at=?
+                WHERE job_id=? AND source_path=? AND attempt_id=?
+                """,
+                (state, digest, size, _now(), job_id, mapping.source_rel, attempt_id),
+            )
+        if state == "failed":
+            connection.execute(
+                "UPDATE groups SET state='incomplete' WHERE job_id=? AND group_id=?",
+                (job_id, group_key),
+            )
+
+
+def _current_inventory(
+    source_root: bytes, exclude_globs: list[str]
+) -> tuple[set[bytes], set[bytes], bool, bool]:
+    inventory = scan_tree(source_root, exclude_globs)
+    all_paths = {entry.rel_path for entry in inventory.entries if entry.classification == "file"}
+    files = {
+        entry.rel_path: None for entry in inventory.entries if entry.classification == "file"
+    }
+    classifications = classify_files(files)
+    selected = {
+        path
+        for path, classification in classifications.items()
+        if classification.classification in ("media", "sidecar")
+    }
+    unresolved = not inventory.complete or any(
+        entry.classification
+        in ("unknown", "unsupported", "excluded", "unreadable", "symlink", "mount")
+        for entry in inventory.entries
+    )
+    return selected, all_paths, inventory.complete, unresolved
+
+
+def resume_job(
+    store: StateStore,
+    backend: LocalTargetBackend,
+    job_id: str,
+) -> JobResult:
+    """Resume from the saved plan after freshly reconciling source and target bytes."""
+    plan, _target_uuid, _target_root = _load_job(store, backend, job_id)
+    source_root = plan.source.root
+    saved_selected = {mapping.source_rel for mapping in plan.mappings}
+    exclude_globs = plan.effective_configuration.get("rules", {}).get("exclude_globs", [])
+    current_selected, current_paths, inventory_complete, unresolved_inventory = _current_inventory(
+        source_root, exclude_globs
+    )
+    new_selected = current_selected - saved_selected
+    missing_selected = saved_selected - current_paths
+    inventory_changed = bool(
+        new_selected or missing_selected or not inventory_complete or not plan.complete
+    )
+    issues: list[str] = []
+    if new_selected:
+        issues.append(
+            "selected source inventory changed; new selected files require a new plan"
+        )
+    if missing_selected:
+        issues.append("one or more planned source files are missing from the current inventory")
+    if not inventory_complete:
+        issues.append("current source inventory is incomplete")
+    if not plan.complete:
+        issues.append("saved plan was created from an incomplete source inventory")
+
+    now = _now()
+    with store.transaction() as connection:
+        connection.execute(
+            "UPDATE jobs SET status='running', updated_at=? WHERE job_id=?",
+            (now, job_id),
+        )
+        connection.execute(
+            """
+            UPDATE groups SET state='pending', receipt_path=NULL, confirmed_at=NULL
+            WHERE job_id=?
+            """,
+            (job_id,),
+        )
+        connection.execute(
+            """
+            UPDATE inventory_entries SET state='pending', verified_at=NULL
+            WHERE job_id=? AND state='confirmed'
+            """,
+            (job_id,),
+        )
+
+    mappings_by_group: dict[str, list[Mapping]] = {}
+    for mapping in plan.mappings:
+        mappings_by_group.setdefault(_group_id(mapping), []).append(mapping)
+    last_verified_at: str | None = None
+    cleanup_failed = False
+    progress_events: list[dict] = []
+    sequence = 0
+    transferred_bytes = 0
+    verified_bytes = 0
+    files_completed = 0
+    total_size_values = [
+        entries.size for entries in plan.entries if entries.rel_path in saved_selected
+    ]
+    total_bytes = (
+        sum(value for value in total_size_values if value is not None)
+        if all(value is not None for value in total_size_values)
+        else None
+    )
+
+    def emit_progress(
+        phase: str,
+        outcome: str | None = None,
+        event_issues: list[str] | None = None,
+    ) -> None:
+        nonlocal sequence
+        progress_events.append(
+            {
+                "schema": "mdma.progress-event",
+                "version": 1,
+                "job_id": job_id,
+                "sequence": sequence,
+                "phase": phase,
+                "files_completed": files_completed,
+                "files_total": len(plan.mappings),
+                "transferred_bytes": transferred_bytes,
+                "verified_bytes": verified_bytes,
+                "total_bytes": total_bytes,
+                "issues": list(event_issues or []),
+                "outcome": outcome,
+            }
+        )
+        sequence += 1
+
+    emit_progress("reconciling")
+
+    for group_key, mappings in sorted(mappings_by_group.items()):
+        for mapping in sorted(mappings, key=lambda value: value.source_rel):
+            if mapping.dest_rel is None or mapping.status == "error":
+                message = "saved plan has no valid destination"
+                issues.append(f"{mapping.source_rel!r}: {message}")
+                _record_file_state(
+                    store, job_id, mapping, group_key, "failed", issue=message
+                )
+                continue
+            emit_progress("file-started")
+            source_path = os.path.join(source_root, mapping.source_rel)
+            attempt_id: str | None = None
+            verified = None
+            copied = False
+            last_error: Exception | None = None
+            for retry_number in range(len(_RETRY_DELAYS) + 1):
+                attempt_id = str(uuid.uuid4())
+                transfer_id = str(uuid.uuid4())
+                with store.transaction() as connection:
+                    connection.execute(
+                        """
+                        INSERT INTO transfers(transfer_id, job_id, source_path,
+                                              destination_path, attempt_id, state, updated_at)
+                        VALUES (?, ?, ?, ?, ?, 'transferring', ?)
+                        """,
+                        (
+                            transfer_id,
+                            job_id,
+                            mapping.source_rel,
+                            mapping.dest_rel,
+                            attempt_id,
+                            _now(),
+                        ),
+                    )
+                    connection.execute(
+                        """
+                        UPDATE inventory_entries SET state='transferring', issue=NULL
+                        WHERE job_id=? AND source_path=?
+                        """,
+                        (job_id, mapping.source_rel),
+                    )
+                try:
+                    target_entry = backend.stat_entry(mapping.dest_rel)
+                    if target_entry is not None:
+                        if stat.S_ISLNK(target_entry.st_mode) or not stat.S_ISREG(
+                            target_entry.st_mode
+                        ):
+                            raise VerificationError(
+                                "existing destination is not a regular file"
+                            )
+                        copied = False
+                        verified = verify_existing_candidate(
+                            backend, source_path, mapping.dest_rel
+                        )
+                    else:
+                        copied = True
+                        try:
+                            verified = copy_verified_file(
+                                backend,
+                                source_path,
+                                mapping.dest_rel,
+                                job_id,
+                                attempt_id,
+                            )
+                        except FileExistsError:
+                            copied = False
+                            verified = verify_existing_candidate(
+                                backend, source_path, mapping.dest_rel
+                            )
+                    last_error = None
+                    break
+                except Exception as exc:
+                    last_error = exc
+                    if not _is_retryable(exc) or retry_number == len(_RETRY_DELAYS):
+                        break
+                    with store.transaction() as connection:
+                        connection.execute(
+                            """
+                            UPDATE transfers SET state='retrying', updated_at=?
+                            WHERE job_id=? AND source_path=? AND attempt_id=?
+                            """,
+                            (_now(), job_id, mapping.source_rel, attempt_id),
+                        )
+                    delay = _RETRY_DELAYS[retry_number]
+                    emit_progress(
+                        "retrying",
+                        "retrying",
+                        [f"attempt failed transiently; retry in {delay}s: {exc}"],
+                    )
+                    time.sleep(delay)
+
+            if verified is not None and attempt_id is not None:
+                last_verified_at = verified.verified_at
+                files_completed += 1
+                verified_bytes += verified.size
+                if copied:
+                    transferred_bytes += verified.size
+                _record_file_state(
+                    store,
+                    job_id,
+                    mapping,
+                    group_key,
+                    "verified",
+                    attempt_id=attempt_id,
+                    digest=verified.sha256,
+                    size=verified.size,
+                    verified_at=verified.verified_at,
+                )
+                emit_progress("file-verified")
+            else:
+                message = str(last_error or "transfer did not produce verified content")
+                issues.append(f"{mapping.source_rel!r}: {message}")
+                _record_file_state(
+                    store,
+                    job_id,
+                    mapping,
+                    group_key,
+                    "failed",
+                    attempt_id=attempt_id,
+                    issue=message,
+                )
+                emit_progress("file-failed", "incomplete", [message])
+
+        connection = store.connect()
+        try:
+            failed = connection.execute(
+                """
+                SELECT count(*) FROM inventory_entries
+                WHERE job_id=? AND group_id=? AND state!='verified'
+                """,
+                (job_id, group_key),
+            ).fetchone()[0]
+        finally:
+            connection.close()
+        if not failed:
+            try:
+                confirm_group(store, backend, job_id, group_key, str(uuid.uuid4()))
+                emit_progress("group-confirmed")
+            except Exception as exc:
+                issues.append(f"group {group_key}: {exc}")
+                emit_progress("group-incomplete", "incomplete", [str(exc)])
+                with store.transaction() as connection:
+                    connection.execute(
+                        "UPDATE groups SET state='incomplete' WHERE job_id=? AND group_id=?",
+                        (job_id, group_key),
+                    )
+        for cleanup_issue in backend.cleanup_job_staging(job_id):
+            cleanup_failed = True
+            issues.append(
+                f"group {group_key}: staging cleanup left data untouched: {cleanup_issue}"
+            )
+
+    final_selected, _final_paths, final_inventory_complete, final_unresolved = _current_inventory(
+        source_root, exclude_globs
+    )
+    if final_selected != current_selected or not final_inventory_complete:
+        inventory_changed = True
+        issues.append("source inventory changed while the import was running")
+
+    connection = store.connect()
+    try:
+        confirmed_rows = connection.execute(
+            """
+            SELECT source_path, destination_path, group_id, source_sha256, size
+            FROM inventory_entries
+            WHERE job_id=? AND state='confirmed'
+            ORDER BY group_id, source_path
+            """,
+            (job_id,),
+        ).fetchall()
+    finally:
+        connection.close()
+
+    invalid_groups: set[str] = set()
+    for source_rel, destination_rel, group_key, expected_digest, expected_size in confirmed_rows:
+        try:
+            source_snapshot = hash_source(os.path.join(source_root, bytes(source_rel)))
+            target_hash, target_size, _before, _after = backend.hash(bytes(destination_rel))
+            if (
+                source_snapshot.sha256 != expected_digest
+                or source_snapshot.size != expected_size
+                or target_hash != expected_digest
+                or target_size != expected_size
+            ):
+                raise VerificationError("source or destination changed before job completion")
+        except Exception as exc:
+            invalid_groups.add(group_key)
+            issues.append(f"{bytes(source_rel)!r}: final verification failed: {exc}")
+
+    if invalid_groups:
+        with store.transaction() as connection:
+            for group_key in invalid_groups:
+                connection.execute(
+                    "UPDATE groups SET state='incomplete' WHERE job_id=? AND group_id=?",
+                    (job_id, group_key),
+                )
+                connection.execute(
+                    """
+                    UPDATE inventory_entries SET state='failed',
+                        issue='source or destination changed before job completion'
+                    WHERE job_id=? AND group_id=?
+                    """,
+                    (job_id, group_key),
+                )
+
+    connection = store.connect()
+    try:
+        selected_total = len(plan.mappings)
+        confirmed_files = connection.execute(
+            """
+            SELECT count(*) FROM inventory_entries
+            WHERE job_id=? AND group_id IS NOT NULL AND state='confirmed'
+            """,
+            (job_id,),
+        ).fetchone()[0]
+        confirmed_groups, total_groups = connection.execute(
+            """
+            SELECT
+                sum(CASE WHEN state='confirmed' THEN 1 ELSE 0 END),
+                count(*)
+            FROM groups WHERE job_id=?
+            """,
+            (job_id,),
+        ).fetchone()
+        confirmed_groups = confirmed_groups or 0
+        total_groups = total_groups or 0
+    finally:
+        connection.close()
+
+    fully_confirmed = confirmed_files == selected_total and confirmed_groups == total_groups
+    status = (
+        "completed"
+        if fully_confirmed and not inventory_changed and not cleanup_failed
+        else "incomplete"
+    )
+    emit_progress("completed" if status == "completed" else "incomplete", status, issues)
+    whole_card = status == "completed" and not unresolved_inventory and not final_unresolved
+    finished_at = _now()
+    with store.transaction() as connection:
+        connection.execute(
+            "UPDATE jobs SET status=?, updated_at=?, last_verified_at=? WHERE job_id=?",
+            (status, finished_at, last_verified_at, job_id),
+        )
+    return JobResult(
+        job_id=job_id,
+        status=status,
+        selected_media_confirmed=confirmed_files,
+        selected_media_total=selected_total,
+        confirmed_groups=confirmed_groups,
+        total_groups=total_groups,
+        whole_card_covered=whole_card,
+        last_verified_at=last_verified_at,
+        issues=issues,
+        progress_events=progress_events,
+    )
+
+
+def job_status(store: StateStore, job_id: str) -> dict:
+    """Return historical journal status without re-reading target media."""
+    connection = store.connect()
+    try:
+        row = connection.execute(
+            """
+            SELECT status, created_at, updated_at, last_verified_at
+            FROM jobs WHERE job_id=?
+            """,
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            raise JobError(f"job {job_id!r} was not found")
+        group_rows = connection.execute(
+            "SELECT state, count(*) FROM groups WHERE job_id=? GROUP BY state",
+            (job_id,),
+        ).fetchall()
+        entry_rows = connection.execute(
+            "SELECT state, count(*) FROM inventory_entries WHERE job_id=? GROUP BY state",
+            (job_id,),
+        ).fetchall()
+    finally:
+        connection.close()
+    return {
+        "schema": "mdma.job-status",
+        "version": 1,
+        "job_id": job_id,
+        "status": row[0],
+        "created_at": row[1],
+        "updated_at": row[2],
+        "last_verified_at": row[3],
+        "historical": True,
+        "groups": {state: count for state, count in group_rows},
+        "entries": {state: count for state, count in entry_rows},
+    }

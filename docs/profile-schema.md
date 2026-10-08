@@ -52,7 +52,7 @@ section below is valid inside `global` and inside each profile.
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `kind` | `local`, `ssh`, `nfs` | `local` | `ssh` and `nfs` are reserved variants: they validate, plan and report target-dependent checks as pending because no backend exists yet. |
-| `root` | string | `""` | required for `local` and `ssh` |
+| `root` | string | `""` | required for `local` and `ssh`; local roots must be existing absolute non-symlink directories on a supported local filesystem and must be initialized with `mdma init-target` before importing |
 | `host` | string | `""` | required for `ssh` |
 | `user` | string | `""` | `ssh` |
 | `port` | integer 1–65535 | `22` | `ssh` |

@@ -2,24 +2,40 @@
 
 Commands:
     mdma scan SOURCE --profile NAME [--config PATH] [--json]
-    mdma import SOURCE --profile NAME --dry-run [--config PATH] [--json]
+    mdma import SOURCE --profile NAME [--dry-run] [--config PATH] [--json]
+    mdma status JOB_ID [--json]
+    mdma resume JOB_ID [--json]
 
-Real imports are not available in this change and fail explicitly; there is
-no fallback to the historical shell implementation.
+Real imports use the verified local backend; there is no fallback to the
+historical shell implementation.
 
 Exit codes: 0 complete selected scope, 2 invalid configuration or missing
-prerequisite, 3 incomplete inventory or errors, 4 successful selected scope
-with unresolved or excluded coverage, 130 interrupted.
+prerequisite, 3 incomplete import or inventory errors, 4 completed selected
+scope with unresolved or excluded coverage, 130 interrupted.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import sys
 
 import mdma
 from mdma.config import ConfigError, EffectiveConfig, load_config
+from mdma.jobs import (
+    JobError,
+    create_job,
+    job_source_root,
+    job_status,
+    job_target_root,
+    resume_job,
+)
+from mdma.local_target import diagnose_local_target, initialize_local_target
 from mdma.planner import plan_import
+from mdma.source_claim import SourceBusyError, claim_source
+from mdma.state import StateError, StateStore
+from mdma.targets import LocalTargetBackend, TargetError
 
 EXIT_OK = 0
 EXIT_CONFIG = 2
@@ -40,8 +56,16 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     for name, help_text in (
+        ("init-target", "initialize a local target and run owned write probes"),
+        ("doctor", "inspect a local target without modifying it"),
+    ):
+        command = sub.add_parser(name, help=help_text, description=help_text)
+        command.add_argument("target", help="existing local target directory")
+        command.add_argument("--json", action="store_true", help="emit versioned JSON")
+
+    for name, help_text in (
         ("scan", "inventory SOURCE and plan destinations without any writes"),
-        ("import", "plan an import; requires --dry-run in this change"),
+        ("import", "verify and import selected files, or plan with --dry-run"),
     ):
         cmd = sub.add_parser(name, help=help_text, description=help_text)
         cmd.add_argument("source", help="source root to inventory")
@@ -66,8 +90,15 @@ def build_parser() -> argparse.ArgumentParser:
             cmd.add_argument(
                 "--dry-run",
                 action="store_true",
-                help="plan without copying (the only supported mode in this change)",
+                help="plan without copying or creating persistent import state",
             )
+    for name, help_text in (
+        ("status", "show historical journal status for an import job"),
+        ("resume", "resume an import from its saved plan"),
+    ):
+        cmd = sub.add_parser(name, help=help_text, description=help_text)
+        cmd.add_argument("job_id", help="import job UUID")
+        cmd.add_argument("--json", action="store_true", help="emit versioned JSON")
     return parser
 
 
@@ -154,23 +185,140 @@ def _classify_exit(plan) -> int:
     return EXIT_COVERAGE if unresolved else EXIT_OK
 
 
-def _run(args: argparse.Namespace) -> int:
-    if args.command == "import":
-        if not getattr(args, "dry_run", False):
+def _emit_json(value: dict) -> None:
+    sys.stdout.buffer.write(
+        (json.dumps(value, ensure_ascii=True, sort_keys=True, indent=2) + "\n").encode("utf-8")
+    )
+    sys.stdout.buffer.flush()
+
+
+def _import_exit(result) -> int:
+    if result.status != "completed":
+        return EXIT_ERROR
+    return EXIT_OK if result.whole_card_covered else EXIT_COVERAGE
+
+
+def _report_job_result(result, json_output: bool) -> int:
+    if json_output:
+        _emit_json(result.to_json())
+    else:
+        print(f"job: {result.job_id}")
+        print(f"status: {result.status}")
+        print(
+            f"selected media: {result.selected_media_confirmed}/"
+            f"{result.selected_media_total} confirmed"
+        )
+        print(f"groups: {result.confirmed_groups}/{result.total_groups} confirmed")
+        coverage = "complete" if result.whole_card_covered else "NOT claimable"
+        print(f"whole-card coverage: {coverage}")
+        if result.last_verified_at:
+            print(f"last verified: {result.last_verified_at}")
+        for event in result.progress_events:
             print(
-                "error: real imports are not available in this change; "
-                "use 'mdma import SOURCE --profile NAME --dry-run' to plan "
-                "without copying",
-                file=sys.stderr,
+                f"progress[{event['sequence']}]: {event['phase']} "
+                f"files={event['files_completed']}/{event['files_total']} "
+                f"verified_bytes={event['verified_bytes']}"
             )
+        if result.issues:
+            print("issues:")
+            for issue in result.issues:
+                print(f"  {issue}")
+    return _import_exit(result)
+
+
+def _run(args: argparse.Namespace) -> int:
+    if args.command in ("init-target", "doctor"):
+        try:
+            result = (
+                initialize_local_target(args.target)
+                if args.command == "init-target"
+                else diagnose_local_target(args.target)
+            )
+        except (OSError, TargetError) as exc:
+            print(f"target error: {exc}", file=sys.stderr)
             return EXIT_CONFIG
+        if args.json:
+            sys.stdout.buffer.write(
+                (json.dumps(result.to_json(), sort_keys=True, indent=2) + "\n").encode("utf-8")
+            )
+            sys.stdout.buffer.flush()
+        else:
+            state = "initialized" if result.initialized else "not initialized"
+            print(f"target: {os.fsdecode(result.root)} ({state})")
+            print(f"filesystem: {result.filesystem_type}")
+            if result.target_uuid:
+                print(f"target UUID: {result.target_uuid}")
+            print(
+                "capabilities: "
+                f"hardlinks={result.hardlinks}, file_fsync={result.file_fsync}, "
+                f"directory_fsync={result.directory_fsync}"
+            )
+        return EXIT_OK
+
+    if args.command == "status":
+        try:
+            result = job_status(StateStore(), args.job_id)
+        except (JobError, StateError, OSError) as exc:
+            print(f"job status error: {exc}", file=sys.stderr)
+            return EXIT_CONFIG
+        if args.json:
+            _emit_json(result)
+        else:
+            print(f"job: {result['job_id']}")
+            print(f"status: {result['status']} (historical; no media was re-read)")
+            print(f"created: {result['created_at']}")
+            print(f"updated: {result['updated_at']}")
+            if result["last_verified_at"]:
+                print(f"last verified: {result['last_verified_at']}")
+            print(f"groups: {result['groups']}")
+            print(f"entries: {result['entries']}")
+        return EXIT_OK
+
+    if args.command == "resume":
+        store = StateStore()
+        try:
+            source_root = job_source_root(store, args.job_id)
+            target_root = job_target_root(store, args.job_id)
+            with claim_source(source_root):
+                result = resume_job(
+                    store,
+                    LocalTargetBackend(target_root),
+                    args.job_id,
+                )
+        except SourceBusyError as exc:
+            print(f"source busy: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        except (JobError, StateError, TargetError, OSError, ValueError) as exc:
+            print(f"resume error: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        return _report_job_result(result, args.json)
+
     try:
         cfg: EffectiveConfig = load_config(args.profile, args.config, _cli_overrides(args))
     except ConfigError as exc:
         print(f"configuration error: {exc}", file=sys.stderr)
         return EXIT_CONFIG
+    source_root = args.source.encode("utf-8", "surrogateescape")
+    if args.command == "import" and not args.dry_run:
+        try:
+            with claim_source(source_root):
+                plan = plan_import(source_root, cfg)
+                if cfg.target.kind != "local" or not cfg.target.root:
+                    raise JobError("real imports require a configured local target root")
+                backend = LocalTargetBackend(cfg.target.root)
+                store = StateStore()
+                job_id = create_job(store, backend, plan)
+                result = resume_job(store, backend, job_id)
+        except SourceBusyError as exc:
+            print(f"source busy: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        except (ConfigError, JobError, StateError, TargetError, OSError, ValueError) as exc:
+            print(f"import error: {exc}", file=sys.stderr)
+            return EXIT_CONFIG
+        return _report_job_result(result, args.json)
+
     try:
-        plan = plan_import(args.source.encode("utf-8", "surrogateescape"), cfg)
+        plan = plan_import(source_root, cfg)
     except ValueError as exc:
         print(f"planning error: {exc}", file=sys.stderr)
         return EXIT_CONFIG

@@ -1,16 +1,149 @@
 # mdma command line
 
 ```
+mdma init-target TARGET [--json]
+mdma doctor TARGET [--json]
 mdma scan SOURCE --profile NAME [--config PATH] [--json] [--target ROOT] [--template T]
-mdma import SOURCE --profile NAME --dry-run [--config PATH] [--json] [--target ROOT] [--template T]
+mdma import SOURCE --profile NAME [--dry-run] [--config PATH] [--json] [--target ROOT] [--template T]
+mdma status JOB_ID [--json]
+mdma resume JOB_ID [--json]
 ```
 
+## Local target requirements
+
+`init-target` explicitly initializes an existing absolute local directory.
+The root and its path components must not be symlinks. Local targets on
+network-mounted filesystems are rejected with
+`network-mounted target filesystem '<type>' is not supported`; this includes
+NFS, CIFS/SMB and SSHFS. Typical preflight errors include
+`target root must be an absolute path`,
+`target path contains a symlink component` and `target root is not a directory`.
+Initialization exercises exclusive file creation,
+hardlink publication, file `fsync` and directory `fsync` using uniquely
+named probe files that it owns. If a required operation fails, initialization
+fails explicitly and does not record a successful capability result.
+The capability gate reports `target lacks required durability capabilities:`
+followed by any missing hardlink or synchronization operation; operating
+system errors from an actual probe are reported as `target error: <error>`.
+
+Successful initialization writes `.mdma/target.json` with a stable target
+UUID and creates private staging and receipt directories. Re-running
+`init-target` preserves that UUID. `doctor` only reads the target identity
+and filesystem information; it does not create probes, initialize a target
+or change target files. Write-capability values shown by `doctor` are the
+historical results recorded at initialization, not a fresh durability test.
+
+The local backend depends on a trusted archive root and storage stack. It
+prevents accidental path replacement and verifies bytes after publication,
+but does not protect against a hostile process replacing ancestor directories,
+storage hardware or a filesystem server that falsely acknowledges `fsync`,
+or volatile caches that return data not yet on physical media. A successful
+readback is evidence of matching bytes, not proof of physical-media survival.
+Concurrent imports of the same canonical source are excluded with a local
+advisory claim under `$XDG_RUNTIME_DIR/mdma/source-claims` (or the
+user-private `/tmp/mdma-<uid>/mdma/source-claims` fallback). If another
+process holds it, mdma reports `source is already claimed by another mdma
+process: <source>`.
+
+## Copy and verification phases
+
+The verified-copy protocol treats copying and verification as separate
+phases; transfer completion alone is not success:
+
+1. mdma hashes the complete source and captures its device, inode, mode, size,
+   modification time and change time.
+2. It copies with a bounded 8 MiB default buffer into an exclusive
+   `.mdma/staging/<job-uuid>/<attempt-uuid>/data` file while hashing the
+   source stream again. A content or observed-attribute change aborts the
+   attempt.
+3. It applies the destination mode and source modification time, flushes the
+   staged file and every relevant ancestor directory, then fully hashes the
+   staged bytes.
+4. It publishes using a no-replace hardlink and synchronizes the destination
+   directory chain. Existing names are preserved; a collision is resolved by
+   the caller or returned as an explicit error.
+5. It reopens and fully hashes the published path. A `VerifiedCopy` result is
+   returned only if source, staged content and final content agree and all
+   required synchronization succeeds.
+
+The final filename can become visible between publication and the successful
+directory synchronization/readback. If an error occurs at that boundary,
+the file may remain visible but is **not confirmed**. Do not delete or reuse
+it based on its name or stat values; recovery must freshly hash it and
+reconcile its evidence. The same rule applies to a failure after any file or
+directory `fsync`. An existing duplicate is skipped only after a fresh full
+source hash, target-file and ancestor synchronization, a complete target
+hash, and a final source-stability check; indexes and size/mtime tuples do
+not qualify it.
+
+For example, the backend integration test copies a selected source to
+`archive/2026/media.bin` through an attempt-owned staging path, then verifies
+the final bytes, size, preserved modification time and configured mode. The
+same flow leaves a pre-existing destination byte-for-byte unchanged and
+rejects same-size corruption even when its modification time is restored.
 `scan` and `import --dry-run` are read-only: they never modify source files,
 destination files or persistent import state. Planning into an uninitialized
 target reports the pending initialization and creates no directories,
-journal or receipts. A real import fails explicitly (exit 2) until the
-verified-imports capability is installed; the historical shell script under
-`legacy/` is never invoked as a fallback.
+journal or receipts. A real import requires an initialized local target; the
+historical shell script under `legacy/` is never invoked as a fallback.
+
+## Journal, job states and recovery
+
+The local SQLite journal defaults to
+`$XDG_STATE_HOME/mdma/state.sqlite3` or
+`~/.local/state/mdma/state.sqlite3`. The journal is local-only and is not
+stored inside the source or target. `import` prints or returns a job UUID;
+use it with `status` or `resume`:
+
+```text
+mdma import SOURCE --profile NAME --json
+mdma status JOB_ID --json
+mdma resume JOB_ID --json
+```
+
+A new job is journaled as `planned` with its plan and selected members before
+copying. Resume changes it to `running`. Each selected member moves through
+`pending`, `transferring`, and `verified`; a group becomes `confirmed` only
+after all members are freshly verified, a target receipt is synchronized and
+read back, and the local journal transaction commits. A transfer or receipt
+failure leaves that member or group unconfirmed. The final job is `completed`
+only when every selected member and group is confirmed, the inventory has not
+changed, and owned staging cleanup completed; otherwise it remains
+`incomplete`.
+
+`resume` uses the saved plan, freshly inventories the source, re-hashes source
+and destination bytes, reconciles any durable target receipt, and restarts
+partial transfers with new staging attempts. A newly selected source file or
+a missing planned file keeps that job incomplete; make a new plan/import to
+include newly added files. A source inventory change detected during the
+final reconciliation (`source inventory changed while the import was
+running`) likewise keeps the job incomplete. Only classified transient
+resource errors (`EINTR`, `EAGAIN`, `EBUSY`, `ETIMEDOUT`, and `ESTALE` where
+available) receive at most three automatic retries, with delays of 2, 5 and
+15 seconds. Integrity mismatches are never automatically retried and remain
+visible in the incomplete result. Retries never overwrite an occupied
+destination, trust only cached stat values, or remove unknown, active,
+symlinked or non-regular staging content. This is the same recovery behavior
+exercised by the fixtures that restart after publication, after receipt
+creation, before and after the local journal commit, and during a partial
+transfer.
+
+Transfers run synchronously in the CLI. On interruption, the active operation
+unwinds before the command exits, its staging ownership lock and source claim
+are released, and any partial attempt is left for safe reconciliation on
+resume; no background transfer worker is abandoned.
+
+`status` is deliberately historical: it reports journal state and the last
+successful verification timestamp without reading source or target media.
+It may therefore report `completed` even if files were changed or removed
+after that verification. Run `resume` to revalidate bytes and reconcile the
+job; the reported status is not a fresh integrity check.
+
+For JSON imports and resumes, the result contains ordered version-1
+`mdma.progress-event` records with monotonically increasing sequence numbers,
+phase, file counters, byte counters (unknown total sizes are `null`), issues
+and outcome. The final object is `mdma.import-result`; `status` returns
+`mdma.job-status`.
 
 Legacy argument forms such as `import --photos SOURCE TARGET` are rejected
 with the supported profile-based usage (exit 2); they are not translated.
@@ -20,9 +153,9 @@ with the supported profile-based usage (exit 2); they are not translated.
 | Code | Meaning |
 | --- | --- |
 | 0 | complete selected scope, nothing unresolved |
-| 2 | invalid configuration or missing prerequisite (bad profile, unsafe target overlap, real import without backend) |
-| 3 | incomplete inventory or errors (unreadable subtree, destination symlink) |
-| 4 | successful selected scope with unresolved or excluded coverage (unknown files, sidecar fallbacks, pending target checks) |
+| 2 | invalid configuration or missing prerequisite (bad profile, unsafe target overlap, uninitialized target) |
+| 3 | incomplete import or inventory errors (source changed, unreadable subtree, destination symlink, failed verification) |
+| 4 | completed selected scope with unresolved or excluded coverage (unknown files, sidecar fallbacks, pending target checks) |
 | 130 | interrupted |
 
 ## Coverage

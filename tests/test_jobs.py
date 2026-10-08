@@ -1,0 +1,369 @@
+"""Saved-plan import runs recover through persistence boundaries."""
+
+from __future__ import annotations
+
+import errno
+import os
+import subprocess
+import sys
+from unittest.mock import patch
+
+from mdma.config import load_config
+from mdma.jobs import copy_verified_file, create_job, job_status, resume_job
+from mdma.local_target import initialize_local_target
+from mdma.planner import plan_import
+from mdma.source_claim import claim_source
+from mdma.state import StateStore
+from mdma.targets import LocalTargetBackend
+from mdma.transfer import VerificationError
+from tests.helpers import BaseCase
+
+
+class SimulatedProcessDeath(BaseException):
+    """Bypasses ordinary per-file error handling like an abrupt process exit."""
+
+
+class JobRecoveryCase(BaseCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.filesystem_patch = patch("mdma.targets.filesystem_type", return_value="ext4")
+        self.filesystem_patch.start()
+        self.addCleanup(self.filesystem_patch.stop)
+        self.target = self.path("target")
+        os.mkdir(self.target)
+        initialize_local_target(self.target)
+        self.backend = LocalTargetBackend(self.target)
+        self.store = StateStore(self.path("state", "state.sqlite3"))
+        self.source_root = self.make_source(
+            {
+                "DCIM/DSC0001.ARW": b"raw image content",
+                "DCIM/DSC0001.ARW.xmp": b"sidecar metadata",
+            }
+        )
+        self.config_path = self.write_config(self.local_profile(self.target))
+        with patch("mdma.state.filesystem_type", return_value="ext4"):
+            config = load_config("test", self.config_path)
+            plan = plan_import(os.fsencode(self.source_root), config)
+        self.plan = plan
+        self.job_id = create_job(self.store, self.backend, self.plan)
+
+    def test_saved_plan_import_confirms_selected_group_and_status_is_historical(self) -> None:
+        result = resume_job(self.store, self.backend, self.job_id)
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.selected_media_confirmed, 2)
+        self.assertEqual(result.selected_media_total, 2)
+        self.assertTrue(result.whole_card_covered)
+        self.assertTrue(result.last_verified_at)
+        status = job_status(self.store, self.job_id)
+        self.assertTrue(status["historical"])
+        self.assertEqual(status["last_verified_at"], result.last_verified_at)
+
+    def test_resume_after_publication_before_local_file_confirmation(self) -> None:
+        crashed = False
+
+        def publish_then_crash(*args, **kwargs):
+            nonlocal crashed
+            result = copy_verified_file(*args, **kwargs)
+            if not crashed:
+                crashed = True
+                raise SimulatedProcessDeath("after publication")
+            return result
+
+        with patch("mdma.jobs.copy_verified_file", side_effect=publish_then_crash):
+            with self.assertRaises(SimulatedProcessDeath):
+                resume_job(self.store, self.backend, self.job_id)
+
+        recovered = resume_job(self.store, self.backend, self.job_id)
+        self.assertEqual(recovered.status, "completed")
+        connection = self.store.connect()
+        try:
+            states = [
+                row[0]
+                for row in connection.execute(
+                    "SELECT state FROM transfers WHERE job_id=?", (self.job_id,)
+                )
+            ]
+        finally:
+            connection.close()
+        self.assertIn("transferring", states)
+        self.assertIn("verified", states)
+        self.assertFalse(
+            os.path.exists(os.path.join(self.target, ".mdma", "staging", self.job_id))
+        )
+
+    def test_interrupted_partial_transfer_restarts_in_a_fresh_attempt(self) -> None:
+        def leave_partial_staging(_backend, _source, _destination, job_id, attempt_id, **_kwargs):
+            staging = self.backend.create_staging(job_id, attempt_id)
+            self.backend.write(staging, b"partial bytes")
+            self.backend.release_staging(staging)
+            raise SimulatedProcessDeath("during copy")
+
+        with patch("mdma.jobs.copy_verified_file", side_effect=leave_partial_staging):
+            with self.assertRaises(SimulatedProcessDeath):
+                resume_job(self.store, self.backend, self.job_id)
+
+        staging_root = os.path.join(self.target, ".mdma", "staging", self.job_id)
+        self.assertTrue(os.path.isdir(staging_root))
+        recovered = resume_job(self.store, self.backend, self.job_id)
+        self.assertEqual(recovered.status, "completed")
+        self.assertFalse(os.path.exists(staging_root))
+
+    def test_resume_after_target_receipt_before_sqlite_commit_reconciles_receipt(self) -> None:
+        from mdma.receipts import confirm_group as real_confirm_group
+
+        crashed = False
+
+        def crash_before_local_commit(store, backend, job_id, group_id, attempt_id):
+            nonlocal crashed
+            if not crashed:
+                crashed = True
+                with patch.object(
+                    store,
+                    "transaction",
+                    side_effect=SimulatedProcessDeath("before local commit"),
+                ):
+                    return real_confirm_group(store, backend, job_id, group_id, attempt_id)
+            return real_confirm_group(store, backend, job_id, group_id, attempt_id)
+
+        with patch("mdma.jobs.confirm_group", side_effect=crash_before_local_commit):
+            with self.assertRaises(SimulatedProcessDeath):
+                resume_job(self.store, self.backend, self.job_id)
+        self.assertEqual(len(self.backend.read_receipts(self.job_id)), 1)
+
+        recovered = resume_job(self.store, self.backend, self.job_id)
+        self.assertEqual(recovered.status, "completed")
+        self.assertEqual(len(self.backend.read_receipts(self.job_id)), 1)
+
+    def test_resume_after_sqlite_commit_reverifies_without_duplicate_receipt(self) -> None:
+        from mdma.receipts import confirm_group as real_confirm_group
+
+        crashed = False
+
+        def commit_then_crash(*args, **kwargs):
+            nonlocal crashed
+            result = real_confirm_group(*args, **kwargs)
+            if not crashed:
+                crashed = True
+                raise SimulatedProcessDeath("after local commit")
+            return result
+
+        with patch("mdma.jobs.confirm_group", side_effect=commit_then_crash):
+            with self.assertRaises(SimulatedProcessDeath):
+                resume_job(self.store, self.backend, self.job_id)
+        receipt_count = len(self.backend.read_receipts(self.job_id))
+
+        recovered = resume_job(self.store, self.backend, self.job_id)
+        self.assertEqual(recovered.status, "completed")
+        self.assertEqual(len(self.backend.read_receipts(self.job_id)), receipt_count)
+
+    def test_new_selected_file_during_import_keeps_job_incomplete(self) -> None:
+        added = False
+
+        def copy_then_add(*args, **kwargs):
+            nonlocal added
+            result = copy_verified_file(*args, **kwargs)
+            if not added:
+                added = True
+                path = os.path.join(self.source_root, "DCIM", "NEW.JPG")
+                with open(path, "wb") as stream:
+                    stream.write(b"new selected image")
+            return result
+
+        with patch("mdma.jobs.copy_verified_file", side_effect=copy_then_add):
+            result = resume_job(self.store, self.backend, self.job_id)
+        self.assertEqual(result.status, "incomplete")
+        self.assertFalse(result.whole_card_covered)
+        self.assertTrue(any("inventory changed" in issue for issue in result.issues))
+
+    def test_classified_transient_error_retries_with_new_attempt(self) -> None:
+        real_copy = copy_verified_file
+        attempts: list[str] = []
+
+        def fail_once(_backend, _source, _destination, _job_id, attempt_id, **_kwargs):
+            attempts.append(attempt_id)
+            if len(attempts) == 1:
+                raise OSError(errno.EAGAIN, "temporary resource contention")
+            return real_copy(
+                self.backend,
+                _source,
+                _destination,
+                self.job_id,
+                attempt_id,
+                **_kwargs,
+            )
+
+        with (
+            patch("mdma.jobs.copy_verified_file", side_effect=fail_once),
+            patch("mdma.jobs.time.sleep"),
+        ):
+            result = resume_job(self.store, self.backend, self.job_id)
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(len(attempts), 3)
+        self.assertNotEqual(attempts[0], attempts[1])
+        self.assertIn("retrying", [event["phase"] for event in result.progress_events])
+        connection = self.store.connect()
+        try:
+            states = [
+                row[0]
+                for row in connection.execute(
+                    "SELECT state FROM transfers WHERE job_id=?", (self.job_id,)
+                )
+            ]
+        finally:
+            connection.close()
+        self.assertIn("retrying", states)
+        self.assertIn("verified", states)
+
+    def test_integrity_failures_are_visible_and_not_retried(self) -> None:
+        with patch(
+            "mdma.jobs.copy_verified_file",
+            side_effect=VerificationError("published destination differs from source"),
+        ) as copy_mock:
+            result = resume_job(self.store, self.backend, self.job_id)
+
+        self.assertEqual(result.status, "incomplete")
+        self.assertEqual(copy_mock.call_count, 2)
+        self.assertTrue(any("published destination differs" in issue for issue in result.issues))
+
+    def test_independent_group_continues_after_another_group_fails(self) -> None:
+        source_root = self.path("independent-source")
+        os.mkdir(source_root)
+        for filename, content in (("A.JPG", b"first"), ("B.JPG", b"second")):
+            with open(os.path.join(source_root, filename), "wb") as stream:
+                stream.write(content)
+        with patch("mdma.state.filesystem_type", return_value="ext4"):
+            config = load_config("test", self.config_path)
+            plan = plan_import(os.fsencode(source_root), config)
+        independent_job = create_job(self.store, self.backend, plan)
+        real_copy = copy_verified_file
+
+        def fail_first_group(backend, source, destination, job_id, attempt_id, **kwargs):
+            if source.endswith(b"A.JPG"):
+                raise VerificationError("injected independent-group failure")
+            return real_copy(backend, source, destination, job_id, attempt_id, **kwargs)
+
+        with patch("mdma.jobs.copy_verified_file", side_effect=fail_first_group):
+            result = resume_job(self.store, self.backend, independent_job)
+
+        self.assertEqual(result.status, "incomplete")
+        self.assertEqual(result.confirmed_groups, 1)
+        self.assertEqual(result.total_groups, 2)
+        self.assertTrue(
+            any("injected independent-group failure" in issue for issue in result.issues)
+        )
+
+    def _kill_child_at(self, boundary: str, exit_code: int) -> str:
+        runtime = self.path(f"runtime-{boundary}")
+        os.mkdir(runtime, 0o700)
+        script = f"""
+import os
+from unittest.mock import patch
+from mdma.jobs import copy_verified_file, resume_job
+from mdma.source_claim import claim_source
+from mdma.state import StateStore
+from mdma.targets import LocalTargetBackend
+from mdma.receipts import confirm_group
+
+store = StateStore({os.fspath(self.store.path)!r})
+backend = LocalTargetBackend({self.target!r})
+job_id = {self.job_id!r}
+source_root = {self.source_root!r}
+exit_code = {exit_code}
+
+if {boundary!r} == "partial":
+    def crash_partial(_backend, _source, _destination, job, attempt, **_kwargs):
+        staging = backend.create_staging(job, attempt)
+        backend.write(staging, b"partial bytes")
+        os._exit(exit_code)
+    with patch("mdma.jobs.copy_verified_file", side_effect=crash_partial):
+        with claim_source(source_root):
+            resume_job(store, backend, job_id)
+elif {boundary!r} == "publication":
+    real_copy = copy_verified_file
+    def crash_after_publication(*args, **kwargs):
+        real_copy(*args, **kwargs)
+        os._exit(exit_code)
+    with patch("mdma.jobs.copy_verified_file", side_effect=crash_after_publication):
+        with claim_source(source_root):
+            resume_job(store, backend, job_id)
+elif {boundary!r} == "receipt":
+    real_write = backend.write_receipt
+    def crash_after_receipt(*args, **kwargs):
+        real_write(*args, **kwargs)
+        os._exit(exit_code)
+    with patch.object(backend, "write_receipt", side_effect=crash_after_receipt):
+        with claim_source(source_root):
+            resume_job(store, backend, job_id)
+elif {boundary!r} == "commit":
+    real_confirm = confirm_group
+    def crash_after_commit(*args, **kwargs):
+        real_confirm(*args, **kwargs)
+        os._exit(exit_code)
+    with patch("mdma.jobs.confirm_group", side_effect=crash_after_commit):
+        with claim_source(source_root):
+            resume_job(store, backend, job_id)
+"""
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        environment = os.environ.copy()
+        existing_path = environment.get("PYTHONPATH")
+        environment["PYTHONPATH"] = os.path.join(project_root, "src") + (
+            os.pathsep + existing_path if existing_path else ""
+        )
+        environment["XDG_RUNTIME_DIR"] = runtime
+        process = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            check=False,
+            env=environment,
+            timeout=30,
+        )
+        self.assertEqual(
+            process.returncode,
+            exit_code,
+            process.stderr.decode("utf-8", "replace"),
+        )
+        return runtime
+
+    def _recover_after_child_exit(self, runtime: str):
+        with patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime}):
+            with claim_source(self.source_root):
+                return resume_job(self.store, self.backend, self.job_id)
+
+    def test_subprocess_death_during_partial_staging_recovers(self) -> None:
+        runtime = self._kill_child_at("partial", 74)
+        staging_root = os.path.join(self.target, ".mdma", "staging", self.job_id)
+        self.assertTrue(os.path.isdir(staging_root))
+        result = self._recover_after_child_exit(runtime)
+        self.assertEqual(result.status, "completed")
+        self.assertFalse(os.path.exists(staging_root))
+
+    def test_subprocess_death_after_publication_reconciles_without_overwrite(self) -> None:
+        runtime = self._kill_child_at("publication", 75)
+        result = self._recover_after_child_exit(runtime)
+        self.assertEqual(result.status, "completed")
+        connection = self.store.connect()
+        try:
+            confirmed = connection.execute(
+                "SELECT count(*) FROM inventory_entries WHERE job_id=? AND state='confirmed'",
+                (self.job_id,),
+            ).fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(confirmed, 2)
+
+    def test_subprocess_death_after_receipt_reconciles_one_receipt(self) -> None:
+        runtime = self._kill_child_at("receipt", 76)
+        self.assertEqual(len(self.backend.read_receipts(self.job_id)), 1)
+        result = self._recover_after_child_exit(runtime)
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(len(self.backend.read_receipts(self.job_id)), 1)
+
+    def test_subprocess_death_after_sqlite_commit_reuses_receipt(self) -> None:
+        runtime = self._kill_child_at("commit", 77)
+        receipt_count = len(self.backend.read_receipts(self.job_id))
+        self.assertEqual(receipt_count, 1)
+        result = self._recover_after_child_exit(runtime)
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(len(self.backend.read_receipts(self.job_id)), receipt_count)

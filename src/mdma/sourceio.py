@@ -1,0 +1,146 @@
+"""Bounded source hashing and mutation-detecting copy streams."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import stat
+from dataclasses import dataclass
+
+DEFAULT_BUFFER_SIZE = 8 * 1024 * 1024
+
+
+class SourceChangedError(OSError):
+    """Source content or observable attributes changed during transfer."""
+
+
+@dataclass(frozen=True)
+class SourceSnapshot:
+    device: int
+    inode: int
+    mode: int
+    size: int
+    mtime_ns: int
+    ctime_ns: int
+    sha256: str
+
+    @classmethod
+    def from_stat(cls, st: os.stat_result, sha256: str) -> SourceSnapshot:
+        return cls(
+            device=st.st_dev,
+            inode=st.st_ino,
+            mode=stat.S_IMODE(st.st_mode),
+            size=st.st_size,
+            mtime_ns=st.st_mtime_ns,
+            ctime_ns=st.st_ctime_ns,
+            sha256=sha256,
+        )
+
+    def matches_stat(self, st: os.stat_result) -> bool:
+        return (
+            stat.S_ISREG(st.st_mode)
+            and st.st_dev == self.device
+            and st.st_ino == self.inode
+            and stat.S_IMODE(st.st_mode) == self.mode
+            and st.st_size == self.size
+            and st.st_mtime_ns == self.mtime_ns
+            and st.st_ctime_ns == self.ctime_ns
+        )
+
+
+def _open_source(path: str | bytes) -> int:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError("source is not a regular file")
+    return fd
+
+
+def _check_source_snapshot(path: str | bytes, fd: int, snapshot: SourceSnapshot) -> None:
+    if not snapshot.matches_stat(os.fstat(fd)):
+        raise SourceChangedError("source attributes changed during hashing or copying")
+    try:
+        path_stat = os.stat(path, follow_symlinks=False)
+    except OSError as exc:
+        raise SourceChangedError(f"source path changed or became unreadable: {exc}") from exc
+    if not snapshot.matches_stat(path_stat):
+        raise SourceChangedError("source path no longer names the initially hashed file")
+
+
+def hash_source(
+    path: str | bytes, buffer_size: int = DEFAULT_BUFFER_SIZE
+) -> SourceSnapshot:
+    """Read the complete source in bounded chunks and verify stable attributes."""
+    if buffer_size < 1:
+        raise ValueError("buffer_size must be positive")
+    fd = _open_source(path)
+    try:
+        before = os.fstat(fd)
+        digest = hashlib.sha256()
+        while True:
+            block = os.read(fd, buffer_size)
+            if not block:
+                break
+            digest.update(block)
+        after = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or (
+            before.st_dev,
+            before.st_ino,
+            stat.S_IMODE(before.st_mode),
+            before.st_size,
+            before.st_mtime_ns,
+            before.st_ctime_ns,
+        ) != (
+            after.st_dev,
+            after.st_ino,
+            stat.S_IMODE(after.st_mode),
+            after.st_size,
+            after.st_mtime_ns,
+            after.st_ctime_ns,
+        ):
+            raise SourceChangedError("source changed while its initial hash was read")
+        snapshot = SourceSnapshot.from_stat(before, digest.hexdigest())
+        _check_source_snapshot(path, fd, snapshot)
+        return snapshot
+    finally:
+        os.close(fd)
+
+
+def _write_all(fd: int, block: bytes) -> None:
+    view = memoryview(block)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("short write while copying source")
+        view = view[written:]
+
+
+def copy_source_and_hash(
+    path: str | bytes,
+    destination_fd: int,
+    expected: SourceSnapshot,
+    buffer_size: int = DEFAULT_BUFFER_SIZE,
+) -> tuple[str, int]:
+    """Copy a stable source to an open staging file while hashing its stream."""
+    if buffer_size < 1:
+        raise ValueError("buffer_size must be positive")
+    source_fd = _open_source(path)
+    try:
+        _check_source_snapshot(path, source_fd, expected)
+        digest = hashlib.sha256()
+        byte_count = 0
+        while True:
+            block = os.read(source_fd, buffer_size)
+            if not block:
+                break
+            digest.update(block)
+            byte_count += len(block)
+            _write_all(destination_fd, block)
+        _check_source_snapshot(path, source_fd, expected)
+        actual_digest = digest.hexdigest()
+        if byte_count != expected.size or actual_digest != expected.sha256:
+            raise SourceChangedError("source bytes differ from the initial full-file hash")
+        return actual_digest, byte_count
+    finally:
+        os.close(source_fd)

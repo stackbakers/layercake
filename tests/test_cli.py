@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+from unittest.mock import patch
 
+from mdma.local_target import initialize_local_target
+from mdma.source_claim import claim_source
 from tests.helpers import BaseCase
 
 
@@ -69,13 +72,83 @@ class CliCase(BaseCase):
         self.assertEqual(code_scan, code_import)
         self.assertEqual(out_scan, out_import)
 
-    def test_real_import_is_explicitly_unavailable(self) -> None:
+    def test_import_status_and_resume_cli_lifecycle(self) -> None:
         src = self.source()
-        cfg = self.config_with_time(self.path("target"))
-        code, out, err = self.run_cli("import", src, "--profile", "test", "--config", cfg)
-        self.assertEqual(code, 2)
-        self.assertIn("not available", err)
-        self.assertEqual(out, "")
+
+        def source_manifest() -> dict[str, bytes]:
+            manifest = {}
+            for directory, _subdirs, names in os.walk(src):
+                for name in names:
+                    path = os.path.join(directory, name)
+                    with open(path, "rb") as stream:
+                        manifest[os.path.relpath(path, src)] = stream.read()
+            return manifest
+
+        source_before = source_manifest()
+        target = self.path("target")
+        os.mkdir(target)
+        initialize_local_target(target)
+        cfg = self.config_with_time(target)
+        runtime = self.path("runtime")
+        os.mkdir(runtime, 0o700)
+        environment = {
+            "XDG_STATE_HOME": self.path("state-home"),
+            "XDG_RUNTIME_DIR": runtime,
+        }
+        with patch.dict(os.environ, environment):
+            code, out, err = self.run_cli(
+                "import", src, "--profile", "test", "--config", cfg, "--json"
+            )
+            self.assertEqual(err, "")
+            result = json.loads(out)
+            self.assertEqual(result["schema"], "mdma.import-result")
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(result["selected_media"]["confirmed"], 2)
+            events = result["progress_events"]
+            self.assertTrue(events)
+            self.assertEqual([event["sequence"] for event in events], list(range(len(events))))
+            self.assertTrue(all(event["schema"] == "mdma.progress-event" for event in events))
+            self.assertIn(code, (0, 4))
+
+            job_id = result["job_id"]
+            code, status_out, status_err = self.run_cli("status", job_id, "--json")
+            self.assertEqual(code, 0)
+            self.assertEqual(status_err, "")
+            status = json.loads(status_out)
+            self.assertTrue(status["historical"])
+            self.assertEqual(status["status"], "completed")
+
+            code, resume_out, resume_err = self.run_cli("resume", job_id, "--json")
+            self.assertEqual(resume_err, "")
+            resumed = json.loads(resume_out)
+            self.assertEqual(resumed["status"], "completed")
+            self.assertIn(code, (0, 4))
+        source_after = source_manifest()
+        self.assertEqual(source_after, source_before)
+
+    def test_import_interrupt_releases_source_claim_and_returns_130(self) -> None:
+        src = self.source()
+        target = self.path("target")
+        os.mkdir(target)
+        initialize_local_target(target)
+        cfg = self.config_with_time(target)
+        runtime = self.path("runtime")
+        os.mkdir(runtime, 0o700)
+        with patch.dict(
+            os.environ,
+            {
+                "XDG_STATE_HOME": self.path("state-home"),
+                "XDG_RUNTIME_DIR": runtime,
+            },
+        ):
+            with patch("mdma.cli.resume_job", side_effect=KeyboardInterrupt):
+                code, _out, err = self.run_cli(
+                    "import", src, "--profile", "test", "--config", cfg
+                )
+            self.assertEqual(code, 130)
+            self.assertIn("interrupted", err)
+            with claim_source(os.fsencode(src)):
+                pass
 
     def test_legacy_forms_rejected_with_usage(self) -> None:
         src = self.source()
