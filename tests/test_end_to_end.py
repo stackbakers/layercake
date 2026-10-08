@@ -258,6 +258,150 @@ class EndToEndCase(BaseCase):
         self.assertEqual(code, 2)
         self.assertIn("symlink", err)
 
+    def test_sidecar_target_conflict_resolved_by_group_suffix(self) -> None:
+        """Regression (P1): an existing, differing sidecar destination must
+        re-allocate the whole group, not leave the colliding address."""
+        src = self.make_source({"d/IMG.ARW": b"raw", "d/IMG.xmp": b"xmp"})
+        target = self.path("target")
+        conflict = os.path.join(target, "2026", "10", "07", "2026-10-07T14-23-51_IMG.xmp")
+        os.makedirs(os.path.dirname(conflict))
+        with open(conflict, "wb") as fh:
+            fh.write(b"pre-existing other sidecar content")
+        cfg = self.config(target)
+        code, plan, _ = self.run_json(src, cfg)
+        by_src = {m["source"]["display"]: m for m in plan["mappings"]}
+        arw = by_src["d/IMG.ARW"]["destination"]["display"]
+        xmp = by_src["d/IMG.xmp"]["destination"]["display"]
+        self.assertNotEqual(xmp, "2026/10/07/2026-10-07T14-23-51_IMG.xmp")
+        self.assertRegex(arw, r"_IMG_[0-9a-f]{12}\.arw$")
+        self.assertRegex(xmp, r"_IMG_[0-9a-f]{12}\.xmp$")
+        # Group members and sidecar share the resolved base.
+        self.assertEqual(arw.rsplit("_IMG", 1)[0], xmp.rsplit("_IMG", 1)[0])
+        # Every mapping moved to a conflict-free, distinct address.
+        dests = {m["destination"]["display"] for m in plan["mappings"]}
+        self.assertNotIn("2026/10/07/2026-10-07T14-23-51_IMG.xmp", dests)
+        self.assertEqual(len(dests), len(plan["mappings"]))
+        self.assertTrue(any(i["code"] == "name-conflict-distinct-content" for i in plan["issues"]))
+
+    def test_undated_conflict_gets_conflict_free_suffix(self) -> None:
+        """Regression (P1): undated media must receive a conflict-free
+        destination when the fallback path is occupied by other content."""
+        src = self.make_source({"a/NODATE.ARW": b"undated content"})
+        target = self.path("target")
+        # No time override: without ExifTool the file stays undated.
+        cfg = self.write_config(self.local_profile(target))
+        code, plan, _ = self.run_json(src, cfg)
+        mapping = plan["mappings"][0]
+        base_dest = mapping["destination"]["display"]
+        self.assertTrue(base_dest.startswith("_undated/"))
+        conflict = os.path.join(target, *base_dest.split("/"))
+        os.makedirs(os.path.dirname(conflict))
+        with open(conflict, "wb") as fh:
+            fh.write(b"completely different bytes")
+        code2, plan2, _ = self.run_json(src, cfg)
+        resolved = plan2["mappings"][0]["destination"]["display"]
+        self.assertNotEqual(resolved, base_dest)
+        self.assertRegex(resolved, r"NODATE_[0-9a-f]{12}\.ARW$")
+        self.assertEqual(plan2["mappings"][0]["status"], "collision-suffixed")
+        self.assertTrue(
+            any(i["code"] == "name-conflict-distinct-content" for i in plan2["issues"])
+        )
+
+    def test_directory_at_target_is_not_a_free_destination(self) -> None:
+        """Regression (P1): a directory on a planned path must not be
+        reported as a free file destination."""
+        src = self.make_source({"a/DSC0001.ARW": b"raw"})
+        target = self.path("target")
+        blocked = os.path.join(
+            target, "2026", "10", "07", "2026-10-07T14-23-51_DSC0001.arw"
+        )
+        os.makedirs(blocked)  # a *directory* exactly at the planned path
+        cfg = self.config(target)
+        code, plan, _ = self.run_json(src, cfg)
+        mapping = plan["mappings"][0]
+        self.assertNotEqual(
+            mapping["destination"]["display"],
+            "2026/10/07/2026-10-07T14-23-51_DSC0001.arw",
+        )
+        self.assertRegex(mapping["destination"]["display"], r"_DSC0001_[0-9a-f]{12}\.arw$")
+        self.assertTrue(
+            any(i["code"] == "name-conflict-distinct-content" for i in plan["issues"])
+        )
+
+    def test_unreadable_target_entry_is_not_free(self) -> None:
+        """Regression (P1): an existing but unreadable target entry must not
+        be treated as a missing file."""
+        if os.geteuid() == 0:
+            self.skipTest("running as root: chmod 000 does not block root")
+        src = self.make_source({"a/DSC0001.ARW": b"raw"})
+        target = self.path("target")
+        blocked = os.path.join(
+            target, "2026", "10", "07", "2026-10-07T14-23-51_DSC0001.arw"
+        )
+        os.makedirs(os.path.dirname(blocked))
+        with open(blocked, "wb") as fh:
+            fh.write(b"secret unreadable content")
+        os.chmod(blocked, 0o000)
+        try:
+            cfg = self.config(target)
+            code, plan, _ = self.run_json(src, cfg)
+        finally:
+            os.chmod(blocked, 0o644)
+        mapping = plan["mappings"][0]
+        self.assertNotEqual(
+            mapping["destination"]["display"],
+            "2026/10/07/2026-10-07T14-23-51_DSC0001.arw",
+        )
+
+    def test_multi_dot_sidecars_keep_full_names(self) -> None:
+        """Regression (P2): sidecars of multi-dot media derive from the full
+        resolved media name, not only the last extension."""
+        src = self.make_source(
+            {
+                "d/shoot.v2.ARW": b"raw",
+                "d/shoot.v2.ARW.xmp": b"compound",
+                "d/shoot.v2.xmp": b"plain",
+            }
+        )
+        cfg = self.config(self.path("target"))
+        code, plan, _ = self.run_json(src, cfg)
+        by_src = {m["source"]["display"]: m for m in plan["mappings"]}
+        arw = by_src["d/shoot.v2.ARW"]["destination"]["display"]
+        compound = by_src["d/shoot.v2.ARW.xmp"]["destination"]["display"]
+        plain = by_src["d/shoot.v2.xmp"]["destination"]["display"]
+        self.assertTrue(arw.endswith("_shoot.v2.arw"))
+        self.assertEqual(compound, arw + ".xmp")
+        self.assertEqual(plain, arw[: -len(".arw")] + ".xmp")
+
+    def test_suffix_paths_are_length_validated(self) -> None:
+        """Regression (P2): collision suffixes must not bypass the path
+        length check; oversized final components are explicit errors."""
+        stem = "s" * 245  # base component 249 bytes (".arw" appended)
+        src = self.make_source(
+            {f"a/{stem}.ARW": b"one", f"b/{stem}.ARW": b"two"}
+        )
+        target = self.path("target")
+        os.makedirs(target)
+        # Time override makes the template apply, so both groups resolve to
+        # the same base body and the second one needs a collision suffix.
+        cfg = self.config(target)
+        code, out, err = self.run_cli(
+            "scan", src, "--profile", "test", "--config", cfg, "--json",
+            "--template", "{original_stem}.{ext}",
+        )
+        self.assertEqual(err, "")
+        plan = json.loads(out)
+        by_src = {m["source"]["display"]: m for m in plan["mappings"]}
+        first = by_src[f"a/{stem}.ARW"]
+        second = by_src[f"b/{stem}.ARW"]
+        self.assertEqual(first["status"], "planned")
+        self.assertEqual(second["status"], "error")
+        self.assertIsNone(second["destination"])
+        self.assertTrue(
+            any(i["code"] == "destination-path-invalid" for i in plan["issues"])
+        )
+        self.assertEqual(code, 3)
+
     def test_plan_round_trips_through_json(self) -> None:
         src = self.make_source({"a/DSC0001.ARW": b"x", "a/DSC0001.xmp": b"s"})
         cfg = self.config(self.path("target"))

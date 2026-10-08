@@ -50,6 +50,16 @@ Files that cannot follow the template still get deterministic destinations:
 `<source-key>` is a stable hash of the source identity: the filesystem UUID
 when available, otherwise the normalized source root path.
 
+Destination conflicts are resolved for every selected file, not only for
+template-planned media: when a fallback path or a sidecar destination is
+already occupied by different content, a directory, a symlink or an
+unverifiable entry, a deterministic suffix derived from the source path is
+inserted before the final extension (12 hexadecimal characters, extended
+through the full SHA-256 digest if necessary). Directories and unreadable
+entries are never treated as free destinations. Every final destination —
+including suffix and sidecar forms — is validated against path limits;
+oversized components are explicit errors.
+
 ## Sidecar rules
 
 - Media files in one directory sharing the *exact* original stem form one

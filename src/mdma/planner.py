@@ -7,8 +7,10 @@ never writes to the source, the target or any persistent import state.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
+import stat
 import subprocess
 
 from mdma.config import EffectiveConfig
@@ -34,13 +36,16 @@ from mdma.models import (
 )
 from mdma.naming import (
     allocate_group_body,
+    check_path_limits,
     compile_template,
     ext_of,
     group_hash,
     render_template,
     safe_relative_path,
+    source_suffix_candidates,
     split_body_ext,
     stem_of,
+    strip_final_ext,
 )
 from mdma.timepolicy import choose_capture_time, render_taken
 
@@ -85,15 +90,60 @@ def build_source_descriptor(root: bytes) -> SourceDescriptor:
     )
 
 
-def _hash_target_file(target_root: bytes, rel: bytes) -> str | None:
-    """Hash an existing local target file; None when absent or unreadable."""
+TARGET_MISSING = "missing"
+TARGET_IDENTICAL = "identical"
+TARGET_DIFFERENT = "different"
+TARGET_DIRECTORY = "directory"
+TARGET_SYMLINK = "symlink"
+TARGET_UNREADABLE = "unreadable"
+TARGET_INVALID = "invalid"  # cannot exist on this filesystem (e.g. ENAMETOOLONG)
+
+
+def _target_state(target_root: bytes, rel: bytes, source_hash: str | None) -> str:
+    """Classify the observed target entry at ``rel``.
+
+    ``missing``, ``identical`` (same content as the source), ``different``
+    (existing file with other content), ``directory`` (a directory can never
+    be a writable file target), ``symlink``, ``unreadable`` (existence
+    known, content not verifiable) and ``invalid`` (the path cannot exist on
+    this filesystem, e.g. an over-long component) are kept strictly apart.
+    """
     full = target_root + b"/" + rel
     try:
-        if os.path.islink(full) or not os.path.isfile(full):
-            return None
-        return hash_file(full)
+        st = os.lstat(full)
+    except FileNotFoundError:
+        return TARGET_MISSING
+    except OSError as exc:
+        if exc.errno in (errno.ENAMETOOLONG, errno.EINVAL):
+            return TARGET_INVALID
+        return TARGET_UNREADABLE
+    if stat.S_ISDIR(st.st_mode):
+        return TARGET_DIRECTORY
+    if stat.S_ISLNK(st.st_mode):
+        return TARGET_SYMLINK
+    if not stat.S_ISREG(st.st_mode):
+        return TARGET_UNREADABLE
+    try:
+        digest = hash_file(full)
     except OSError:
-        return None
+        return TARGET_UNREADABLE
+    if source_hash and digest == source_hash:
+        return TARGET_IDENTICAL
+    return TARGET_DIFFERENT
+
+
+def _target_blocks_allocation(state: str) -> bool:
+    """States that make a candidate destination unusable for allocation.
+
+    ``invalid`` is not blocking: such a path can never exist, and the
+    final path validation rejects it explicitly at mapping time.
+    """
+    return state in (
+        TARGET_DIFFERENT,
+        TARGET_DIRECTORY,
+        TARGET_SYMLINK,
+        TARGET_UNREADABLE,
+    )
 
 
 def _destination_symlink_component(target_root: bytes, dest_rel: bytes) -> bool:
@@ -298,15 +348,140 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
             f"_sidecars/{descriptor.source_key}/{rel.decode('utf-8', 'surrogateescape')}"
         )
 
-    def check_target_state(dest: bytes, source_hash: str | None) -> str:
+    def check_target_state(dest: bytes, source: bytes, source_hash: str | None) -> str:
+        """Map the observed target state of a destination to a status.
+
+        ``missing`` -> planned, ``identical`` -> identical-exists,
+        ``different`` -> collision-suffixed, ``directory`` -> explicit
+        error, ``symlink`` -> explicit error, ``unreadable`` -> the check
+        stays pending instead of silently claiming a free destination.
+        """
         if not target_available:
             return STATUS_PENDING
-        existing_hash = _hash_target_file(target_root, dest)
-        if existing_hash is None:
+        state = _target_state(target_root, dest, source_hash)
+        if state in (TARGET_MISSING, TARGET_INVALID):
+            # ``invalid`` paths cannot exist; the final path validation
+            # rejects them explicitly.
             return STATUS_PLANNED
-        if source_hash is not None and existing_hash == source_hash:
+        if state == TARGET_IDENTICAL:
             return STATUS_IDENTICAL
+        if state == TARGET_DIRECTORY:
+            issues.append(
+                Issue(
+                    severity=SEV_ERROR,
+                    code="destination-is-directory",
+                    message="destination path exists as a directory; it can never be written",
+                    path=source,
+                )
+            )
+            return STATUS_ERROR
+        if state == TARGET_SYMLINK:
+            issues.append(
+                Issue(
+                    severity=SEV_ERROR,
+                    code="destination-symlink",
+                    message="destination path contains an existing symlink",
+                    path=source,
+                )
+            )
+            return STATUS_ERROR
+        if state == TARGET_UNREADABLE:
+            issues.append(
+                Issue(
+                    severity=SEV_PENDING,
+                    code="target-state-unreadable",
+                    message="destination exists but its content cannot be verified",
+                    path=source,
+                )
+            )
+            return STATUS_PENDING
         return STATUS_SUFFIXED
+
+    def resolve_standalone_conflict(
+        dest: bytes, source: bytes, source_hash: str | None
+    ) -> tuple[bytes, str]:
+        """Give a stand-alone selected file (undated media, fallback or
+        attached sidecar) a conflict-free destination.
+
+        When the destination is occupied by different content, a
+        deterministic per-source digest suffix (12 characters, extendable)
+        is inserted before the final extension chain. Identical content
+        keeps the destination.
+        """
+        if not target_available:
+            return dest, STATUS_PENDING
+        state = _target_state(target_root, dest, source_hash)
+        if state in (TARGET_MISSING, TARGET_INVALID):
+            return dest, STATUS_PLANNED
+        if state == TARGET_IDENTICAL:
+            return dest, STATUS_IDENTICAL
+        if state in (TARGET_SYMLINK, TARGET_UNREADABLE):
+            # Reuse the shared mapping-state logic (emits the explicit
+            # issue for each case).
+            return dest, check_target_state(dest, source, source_hash)
+        # TARGET_DIFFERENT and TARGET_DIRECTORY both need a new name: the
+        # existing entry can never equal the planned content.
+        body, ext_chain = split_body_ext(dest)
+        for suffix in source_suffix_candidates(source):
+            candidate = body + suffix + ext_chain
+            try:
+                check_path_limits(candidate)
+            except ValueError as exc:
+                issues.append(
+                    Issue(
+                        severity=SEV_ERROR,
+                        code="destination-path-invalid",
+                        message=str(exc),
+                        path=source,
+                    )
+                )
+                return dest, STATUS_ERROR
+            state = _target_state(target_root, candidate, source_hash)
+            if state == TARGET_MISSING:
+                issues.append(
+                    Issue(
+                        severity=SEV_WARNING,
+                        code="name-conflict-distinct-content",
+                        message=(
+                            "destination is already occupied by different content "
+                            "or a directory; a deterministic source suffix was allocated"
+                        ),
+                        path=source,
+                    )
+                )
+                return candidate, STATUS_SUFFIXED
+            if state == TARGET_IDENTICAL:
+                return candidate, STATUS_IDENTICAL
+        issues.append(
+            Issue(
+                severity=SEV_ERROR,
+                code="allocation-exhausted",
+                message=(
+                    "no conflict-free destination could be allocated for this file"
+                ),
+                path=source,
+            )
+        )
+        return dest, STATUS_ERROR
+
+    def finalize(dest: bytes | None, source: bytes, status: str) -> tuple[bytes | None, str]:
+        """Validate the final destination path (P2: suffix/sidecar forms may
+        exceed path limits even when the base render was valid)."""
+        if dest is None:
+            return None, status
+        try:
+            check_path_limits(dest)
+        except ValueError as exc:
+            issues.append(
+                Issue(
+                    severity=SEV_ERROR,
+                    code="destination-path-invalid",
+                    message=str(exc),
+                    path=source,
+                )
+            )
+            return None, STATUS_ERROR
+        return dest, status
 
     def check_symlink(dest: bytes, source: bytes, status: str) -> str:
         if _destination_symlink_component(target_root, dest):
@@ -321,6 +496,10 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
             return STATUS_ERROR
         return status
 
+    def sidecar_ext_bytes(sidecar_rel: bytes) -> bytes:
+        name = sidecar_rel.rsplit(b"/", 1)[-1].decode("utf-8", "surrogateescape")
+        return name.rsplit(".", 1)[-1].lower().encode()
+
     for group in sorted(groups, key=lambda g: min(g.members)):
         primary = sorted(group.members)[0]
         ghash = group_hash(group.members, member_hashes)
@@ -330,18 +509,10 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
         if group.undated:
             group.dest_status = STATUS_PLANNED
             for member in sorted(group.members):
-                dest = undated_dest(member)
-                status = check_target_state(dest, member_hashes.get(member))
-                if status == STATUS_SUFFIXED:
-                    issues.append(
-                        Issue(
-                            severity=SEV_WARNING,
-                            code="name-conflict-distinct-content",
-                            message="undated destination exists with different content",
-                            path=member,
-                        )
-                    )
-                status = check_symlink(dest, member, status)
+                dest, status = resolve_standalone_conflict(
+                    undated_dest(member), member, member_hashes.get(member)
+                )
+                dest, status = finalize(dest, member, status)
                 mappings.append(
                     Mapping(
                         member,
@@ -371,7 +542,6 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
                 member_base = safe_relative_path(member_rendered)
                 _mbody, m_ext_chain = split_body_ext(member_base)
                 member_ext_chains[member] = m_ext_chain
-            primary = sorted(group.members)[0]
             primary_name = primary.rsplit(b"/", 1)[-1].decode("utf-8", "surrogateescape")
             rendered = render_template(
                 tokens,
@@ -384,36 +554,61 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
             base_rel = safe_relative_path(rendered)
             body, ext_chain = split_body_ext(base_rel)
 
+            def sidecar_chain(
+                sidecar_rel: bytes,
+                kind: str,
+                associated: bytes | None,
+                *,
+                chains=member_ext_chains,
+                primary_member=primary,
+            ) -> bytes:
+                """Destination chain appended to the group body.
+
+                Compound sidecars keep the full extension chain of their
+                associated media file (``shoot.v2.ARW.xmp`` stays
+                ``<body>.v2.arw.xmp``); plain sidecars replace the final
+                extension of the resolved media name (``<body>.v2.xmp``).
+                """
+                ext = sidecar_ext_bytes(sidecar_rel)
+                if kind == "compound" and associated is not None:
+                    return chains[associated] + b"." + ext
+                return strip_final_ext(chains[primary_member]) + b"." + ext
+
+            group_sidecars = tuple(sorted(group.sidecars.items()))
+
             def body_occupied_at_target(
                 candidate_body: bytes,
-                chains: list[bytes],
                 *,
-                group_members=group.members,
-                member_chains=member_ext_chains,
-                _hash_target_file=_hash_target_file,
-                target_root=target_root,
+                members=group.members,
+                chains=member_ext_chains,
+                sidecars=group_sidecars,
+                sidecar_chain_fn=sidecar_chain,
+                hashes=member_hashes,
+                root=target_root,
             ) -> bool:
-                """True when any member path at this body collides with
-                different content already present at the target."""
+                """True when any media *or sidecar* destination form at this
+                body is blocked at the target by different content, a
+                directory, a symlink or an unverifiable entry."""
                 if not target_available:
                     return False
-                for member in group_members:
-                    dest = candidate_body + member_chains[member]
-                    existing = _hash_target_file(target_root, dest)
-                    if existing is None:
-                        continue
-                    if existing != member_hashes.get(member):
+                forms: list[tuple[bytes, bytes]] = [
+                    (candidate_body + chains[member], member) for member in members
+                ]
+                forms += [
+                    (candidate_body + sidecar_chain_fn(rel, kind, assoc), rel)
+                    for rel, (kind, assoc) in sidecars
+                ]
+                for dest, source in forms:
+                    state = _target_state(root, dest, hashes.get(source))
+                    if _target_blocks_allocation(state):
                         return True
                 return False
 
-            occupied: set[bytes] = set()
-            if body_occupied_at_target(body, [ext_chain]):
-                occupied.add(body)
             try:
                 final_body, suffixed = allocate_group_body(
                     body,
                     list(member_ext_chains.values()),
-                    occupied,
+                    set(),
                     taken_bodies,
                     ghash,
                     body_occupied_at_target,
@@ -434,8 +629,10 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
                         severity=SEV_WARNING,
                         code="name-conflict-distinct-content",
                         message=(
-                            "destination name already exists with different content; "
-                            "a deterministic group suffix was allocated"
+                            "a destination form of this group is already occupied at "
+                            "the target (different content, directory, symlink or "
+                            "unverifiable entry); a deterministic group suffix was "
+                            "allocated"
                         ),
                         path=primary,
                     )
@@ -447,10 +644,12 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
 
             for member in sorted(group.members):
                 member_dest = final_body + member_ext_chains[member]
-                status = check_target_state(member_dest, member_hashes.get(member))
+                status = check_target_state(member_dest, member, member_hashes.get(member))
                 if suffixed and status == STATUS_PLANNED:
                     status = STATUS_SUFFIXED
-                status = check_symlink(member_dest, member, status)
+                member_dest, status = finalize(member_dest, member, status)
+                if status != STATUS_ERROR:
+                    status = check_symlink(member_dest, member, status)
                 mappings.append(
                     Mapping(
                         member,
@@ -464,35 +663,23 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
 
         for sidecar_rel in sorted(group.sidecars):
             kind, associated = group.sidecars[sidecar_rel]
-            sidecar_name = sidecar_rel.rsplit(b"/", 1)[-1].decode("utf-8", "surrogateescape")
-            sidecar_ext = sidecar_name.rsplit(".", 1)[-1].lower()
-            if group.undated:
-                dest = undated_dest(sidecar_rel)
-            elif kind == "compound" and associated is not None:
-                # Preserve the compound form of the *associated* media file:
-                # IMG.JPG.xmp stays <body>.jpg.xmp even when the group's
-                # primary member is a different format.
-                associated_name = associated.rsplit(b"/", 1)[-1].decode(
-                    "utf-8", "surrogateescape"
-                )
-                associated_ext = ext_of(associated_name)
-                dest = (
-                    group.dest_body
-                    + b"."
-                    + associated_ext.encode()
-                    + b"."
-                    + sidecar_ext.encode()
-                )
+            if group.undated or group.dest_body is None:
+                base = undated_dest(sidecar_rel)
             else:
-                dest = group.dest_body + b"." + sidecar_ext.encode()
-            status = check_target_state(dest, member_hashes.get(sidecar_rel))
-            status = check_symlink(dest, sidecar_rel, status)
+                base = group.dest_body + sidecar_chain(sidecar_rel, kind, associated)
+            dest, status = resolve_standalone_conflict(
+                base, sidecar_rel, member_hashes.get(sidecar_rel)
+            )
+            dest, status = finalize(dest, sidecar_rel, status)
+            if status != STATUS_ERROR:
+                status = check_symlink(dest, sidecar_rel, status)
             mappings.append(Mapping(sidecar_rel, dest, group.key, ROLE_SIDECAR, status))
 
     for rel in sorted(fallback_sidecars):
-        dest = fallback_dest(rel)
-        status = check_target_state(dest, member_hashes.get(rel))
-        status = check_symlink(dest, rel, status)
+        dest, status = resolve_standalone_conflict(
+            fallback_dest(rel), rel, member_hashes.get(rel)
+        )
+        dest, status = finalize(dest, rel, status)
         issues.append(
             Issue(
                 severity=SEV_WARNING,

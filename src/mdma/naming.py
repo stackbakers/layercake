@@ -174,6 +174,48 @@ def split_body_ext(dest_rel: bytes) -> tuple[bytes, bytes]:
     return head + tail[:dot], tail[dot:]
 
 
+def strip_final_ext(ext_chain: bytes) -> bytes:
+    """Remove the final extension segment from an extension chain.
+
+    ``.v2.arw`` -> ``.v2`` (plain sidecars of multi-dot media keep the
+    inner segments); ``.arw`` -> ````.
+    """
+    head, _sep, _tail = ext_chain.rpartition(b".")
+    return head
+
+
+def check_path_limits(dest_rel: bytes) -> None:
+    """Validate a *final* destination path (after suffix/sidecar extension).
+
+    Raises ``ValueError`` for absolute paths, parent/self components, NUL
+    bytes, components over 255 bytes or total paths over 4096 bytes. The
+    base render is validated earlier; this catches suffix and sidecar
+    extensions pushing a component over the limit.
+    """
+    if dest_rel.startswith(b"/"):
+        raise ValueError(f"destination is an absolute path: {dest_rel!r}")
+    for part in dest_rel.split(b"/"):
+        if part in (b"", b".", b".."):
+            raise ValueError(f"destination has an empty/self/parent component: {dest_rel!r}")
+        if b"\x00" in part:
+            raise ValueError("destination contains a NUL byte")
+        if len(part) > 255:
+            raise ValueError(f"destination component exceeds 255 bytes: {part!r}")
+    if len(dest_rel) > 4096:
+        raise ValueError("destination path exceeds 4096 bytes")
+
+
+def source_suffix_candidates(source_rel: bytes):
+    """Deterministic per-source suffixes for standalone collision handling.
+
+    Yields nothing for the unsuffixed form; then 12-character digests of the
+    source path, extendable through the full digest.
+    """
+    digest = hashlib.sha256(source_rel).hexdigest()
+    for n in range(12, len(digest) + 1):
+        yield b"_" + digest[:n].encode("ascii")
+
+
 def group_hash(members: list[bytes], member_hashes: dict[bytes, str | None]) -> str:
     """SHA-256 over a canonical length-prefixed ordered member sequence.
 
@@ -207,16 +249,16 @@ def allocate_group_body(
     A candidate body is free only when it is unused in this plan
     (``taken_bodies``), not allocated to distinct target content
     (``occupied``), and — via the optional ``body_occupied`` callback — free
-    at the observed target for *every* member path
-    (``body + ext_chain`` for each member). The first free body is
-    unsuffixed; otherwise a 12-character group-hash suffix is used and
-    extended through the full digest if necessary. A full-digest collision
-    with different contents is an explicit error.
+    at the observed target for *every* destination form derived from it
+    (``body + ext_chain`` for media members and sidecars alike). The first
+    free body is unsuffixed; otherwise a 12-character group-hash suffix is
+    used and extended through the full digest if necessary. A full-digest
+    collision with different contents is an explicit error.
     """
     for body in candidate_bodies(base_body, ghash):
         if body in occupied or body in taken_bodies:
             continue
-        if body_occupied is not None and body_occupied(body, ext_chains):
+        if body_occupied is not None and body_occupied(body):
             continue
         return body, body != base_body
     raise ValueError(

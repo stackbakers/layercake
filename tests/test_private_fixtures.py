@@ -9,7 +9,6 @@ explicitly NOT camera acceptance.
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 import unittest
@@ -78,26 +77,51 @@ class PrivateFixturePlanningCase(BaseCase):
         )
         self.assertEqual(err, "")
         plan = json.loads(out)
-        selected = [m for m in plan["mappings"] if m["role"] == "media"]
-        self.assertTrue(selected, "private fixtures must yield selected media")
-        for mapping in selected:
-            source = base64.b64decode(mapping["source"]["b64"]).decode()
-            self.assertTrue(
-                any(p.name == os.path.basename(source) for p in paths),
-                f"unexpected source {source}",
-            )
-            # Every planned media either has a recorded provenance time or an
-            # explicit undated/fallback destination.
-            group = next(
-                (g for g in plan["groups"] if g["key"] == mapping["group"]), None
-            )
-            if mapping["destination"]["display"].startswith("_undated/"):
+        mappings_by_source = {
+            m["source"]["display"]: m for m in plan["mappings"]
+        }
+        fixture_names = {p.name for p in paths}
+        time_unresolved = any(
+            i["code"] == "time-unresolved" for i in plan["issues"]
+        )
+
+        # Check every inventoried media file, dated or undated: undated
+        # media have role "fallback", so selecting by role alone misses
+        # them (P2 regression).
+        media_entries = [
+            e for e in plan["inventory"] if e["classification"] == "media"
+        ]
+        self.assertTrue(media_entries, "private fixtures must yield media")
+        for entry in media_entries:
+            source = entry["relative_path"]["display"]
+            name = os.path.basename(source)
+            self.assertIn(name, fixture_names)
+            mapping = mappings_by_source.get(source)
+            self.assertIsNotNone(mapping, f"media not planned: {source}")
+            dest = mapping["destination"]["display"]
+            if dest.startswith("_undated/"):
+                self.assertEqual(mapping["role"], "fallback")
                 self.assertTrue(
-                    any(i["code"] == "time-unresolved" for i in plan["issues"])
+                    time_unresolved,
+                    f"undated media {source} without a recorded reason",
                 )
             else:
-                self.assertIsNotNone(group["base_time"])
+                group = next(
+                    (g for g in plan["groups"] if g["key"] == mapping["group"]),
+                    None,
+                )
+                self.assertIsNotNone(group)
+                self.assertIsNotNone(group["base_time"], f"no provenance for {source}")
                 self.assertTrue(group["base_time"]["tag"])
+
+        # Sidecars (attached or fallback) must all be planned, too.
+        for entry in plan["inventory"]:
+            if entry["classification"] != "sidecar":
+                continue
+            source = entry["relative_path"]["display"]
+            mapping = mappings_by_source.get(source)
+            self.assertIsNotNone(mapping, f"sidecar not planned: {source}")
+            self.assertTrue(mapping["destination"]["display"])
 
 
 def shutil_which(name: str) -> str | None:
