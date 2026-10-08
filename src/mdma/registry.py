@@ -47,7 +47,7 @@ MEDIA_EXTENSIONS: dict[str, str] = {
 SIDECAR_EXTENSIONS: frozenset[str] = frozenset({"xmp", "srt", "thm", "scr"})
 
 # QuickTime tags whose timezone semantics are device dependent.
-QUICKTIME_TAGS: frozenset[str] = frozenset({"MediaCreateDate", "CreationDate"})
+QUICKTIME_TAGS: frozenset[str] = frozenset({"MediaCreateDate", "CreationDate", "CreateDate"})
 
 
 def split_extension(filename: str) -> tuple[str, str]:

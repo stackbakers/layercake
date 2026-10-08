@@ -15,10 +15,13 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
 from dataclasses import dataclass
 
 CHUNK_SIZE = 1024 * 1024
+
+# Cumulative path-bytes bound per exiftool invocation; comfortably below the
+# typical 2 MiB exec argument limit even with environment overhead.
+MAX_BATCH_BYTES = 256 * 1024
 
 REQUESTED_TAGS = (
     "-DateTimeOriginal",
@@ -64,12 +67,30 @@ def probe_files(
 ) -> dict[bytes, FileMetadata]:
     """Run read-only ExifTool batches; return per-file tag maps or errors.
 
-    Absolute and relative path bytes are passed through an ``-@`` argument
-    file so no shell is involved and arbitrary filenames stay intact.
+    Every path is passed as an individual, immutable argument in the argument
+    vector (never through a shell and never through an ``-@`` argument file,
+    where newlines in filenames could inject additional options). Batches are
+    bounded both by file count and by cumulative path length so the exec
+    argument limit is respected. Paths must be absolute so ExifTool can never
+    mistake them for option arguments.
     """
     results: dict[bytes, FileMetadata] = {}
-    for start in range(0, len(files), max(1, batch_files)):
-        batch = files[start : start + max(1, batch_files)]
+    batch: list[bytes] = []
+    batch_bytes = 0
+    for path in files:
+        if not path.startswith(b"/"):
+            raise ValueError(
+                "refusing to pass a non-absolute path to exiftool: "
+                f"{path!r}"
+            )
+        count_full = len(batch) >= max(1, batch_files)
+        bytes_full = batch_bytes + len(path) > MAX_BATCH_BYTES
+        if batch and (count_full or bytes_full):
+            results.update(_probe_batch(exiftool, batch, timeout_seconds))
+            batch, batch_bytes = [], 0
+        batch.append(path)
+        batch_bytes += len(path)
+    if batch:
         results.update(_probe_batch(exiftool, batch, timeout_seconds))
     return results
 
@@ -77,31 +98,24 @@ def probe_files(
 def _probe_batch(
     exiftool: str, batch: list[bytes], timeout_seconds: float
 ) -> dict[bytes, FileMetadata]:
-    with tempfile.NamedTemporaryFile(mode="wb", suffix="-mdma-args", delete=False) as argfile:
-        argfile.write(b"\n".join(batch))
-        argfile_path = argfile.name
+    cmd = [
+        exiftool.encode(),
+        b"-json",
+        b"-api",
+        b"largefilesupport=1",
+        *[tag.encode() for tag in REQUESTED_TAGS],
+        *batch,
+    ]
     try:
-        cmd = [
-            exiftool,
-            "-json",
-            "-api",
-            "largefilesupport=1",
-            *REQUESTED_TAGS,
-            "-@",
-            argfile_path,
-        ]
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                timeout=timeout_seconds,
-            )
-        except subprocess.TimeoutExpired:
-            raise BatchError(
-                f"exiftool timed out after {timeout_seconds:g}s for a batch of {len(batch)} file(s)"
-            ) from None
-    finally:
-        os.unlink(argfile_path)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            timeout=timeout_seconds,
+        )
+    except subprocess.TimeoutExpired:
+        raise BatchError(
+            f"exiftool timed out after {timeout_seconds:g}s for a batch of {len(batch)} file(s)"
+        ) from None
 
     if proc.returncode != 0 and not proc.stdout.strip():
         raise BatchError(

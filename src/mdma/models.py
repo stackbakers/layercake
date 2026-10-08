@@ -157,9 +157,11 @@ class TimeChoice:
 class Group:
     """An ordered set of media members plus their associated sidecars."""
 
-    key: str
+    key: str  # JSON-safe deterministic identifier, never raw path text
     members: list[bytes] = field(default_factory=list)  # media rel paths
-    sidecars: dict[bytes, str] = field(default_factory=dict)  # rel -> xmp|srt|thm|scr
+    label: bytes = b""  # "<dir>/<exact stem>" for human reference
+    sidecars: dict[bytes, tuple[str, bytes | None]] = field(default_factory=dict)
+    # ...existing fields...
     base_time: TimeChoice | None = None
     time_warning: str | None = None
     undated: bool = False
@@ -172,10 +174,15 @@ class Group:
     def to_json(self) -> dict:
         return {
             "key": self.key,
+            "label": encode_path(self.label) if self.label else None,
             "members": [encode_path(m) for m in self.members],
             "sidecars": [
-                {"path": encode_path(p), "kind": kind}
-                for p, kind in sorted(self.sidecars.items())
+                {
+                    "path": encode_path(p),
+                    "kind": kind,
+                    "associated": encode_path(assoc) if assoc is not None else None,
+                }
+                for p, (kind, assoc) in sorted(self.sidecars.items())
             ],
             "base_time": self.base_time.to_json() if self.base_time else None,
             "time_warning": self.time_warning,
@@ -195,8 +202,13 @@ class Group:
         return cls(
             key=obj["key"],
             members=[decode_path(m) for m in obj["members"]],
+            label=decode_path(obj["label"]) if obj["label"] else b"",
             sidecars={
-                decode_path(s["path"]): s["kind"] for s in obj["sidecars"]
+                decode_path(s["path"]): (
+                    s["kind"],
+                    decode_path(s["associated"]) if s["associated"] is not None else None,
+                )
+                for s in obj["sidecars"]
             },
             base_time=TimeChoice.from_json(obj["base_time"]) if obj["base_time"] else None,
             time_warning=obj["time_warning"],
@@ -297,9 +309,11 @@ class ImportPlan:
     def to_json_bytes(self) -> bytes:
         import json
 
-        return (
-            json.dumps(self.to_json(), indent=2, ensure_ascii=False) + "\n"
-        ).encode("utf-8", "surrogateescape")
+        # Strict UTF-8: if path data ever leaked as lone surrogates, this
+        # raises instead of silently emitting invalid JSON.
+        return (json.dumps(self.to_json(), indent=2, ensure_ascii=False) + "\n").encode(
+            "utf-8"
+        )
 
     @classmethod
     def from_json(cls, obj: dict) -> ImportPlan:

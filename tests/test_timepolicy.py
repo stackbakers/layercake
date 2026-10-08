@@ -35,6 +35,40 @@ class ParsingCase(BaseCase):
         _, offset = parse_exif_datetime("2026-10-07 14:23:51+02:00")
         self.assertEqual(offset, "+02:00")
 
+    def test_z_suffix_means_utc(self) -> None:
+        """Regression: Z is an explicit UTC designator, not decoration."""
+        dt, offset = parse_exif_datetime("2026-10-07 14:23:51Z")
+        self.assertEqual(offset, "+00:00")
+        self.assertEqual(dt.utcoffset().total_seconds(), 0)
+
+    def test_companion_offset_tag_combines(self) -> None:
+        """Regression: OffsetTimeOriginal must enrich a naive value."""
+        choice, _ = choose(
+            {"DateTimeOriginal": "2026-10-07 14:23:51", "OffsetTimeOriginal": "+02:00"}
+        )
+        self.assertEqual(choice.offset, "+02:00")
+        self.assertEqual(choice.certainty, "exact")
+
+    def test_companion_subsecond_combines(self) -> None:
+        """Regression: SubSecTimeOriginal must enrich a whole-second value."""
+        choice, _ = choose(
+            {"DateTimeOriginal": "2026-10-07 14:23:51", "SubSecTimeOriginal": "52"}
+        )
+        self.assertEqual(choice.value_iso, "2026-10-07 14:23:51.520000")
+
+    def test_video_create_date_has_quicktime_uncertainty(self) -> None:
+        """Regression: CreateDate in video containers is a QuickTime tag."""
+        choice, _ = choose({"CreateDate": "2026-03-03 10:00:00"}, kind="video",
+                           priorities=["CreateDate"])
+        self.assertEqual(choice.uncertainty, "quicktime-offset-unknown")
+        self.assertEqual(choice.certainty, "uncertain")
+
+    def test_still_create_date_keeps_wall_time_without_quicktime_flag(self) -> None:
+        choice, _ = choose({"CreateDate": "2026-03-03 10:00:00"}, kind="still",
+                           priorities=["CreateDate"])
+        self.assertIsNone(choice.uncertainty)
+        self.assertEqual(choice.certainty, "wall")
+
     def test_impossible_times_rejected(self) -> None:
         for raw in ("2026-13-07 14:23:51", "2026-10-32 14:23:51", "2026-10-07 25:23:51",
                     "yesterday"):

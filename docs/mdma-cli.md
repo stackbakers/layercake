@@ -52,16 +52,19 @@ when available, otherwise the normalized source root path.
 
 ## Sidecar rules
 
-- Media files in one directory sharing the same original stem (matched
-  case-insensitively) form one group.
+- Media files in one directory sharing the *exact* original stem form one
+  group; stems that differ only by case stay in separate groups.
 - Compound sidecars (`DSC0001.arw.xmp`) attach to the exact media filename
-  and keep the compound suffix form after renaming.
+  in the same directory and keep the compound suffix form of their
+  associated media file after renaming (`IMG.JPG.xmp` stays
+  `<body>.jpg.xmp` even when the group also contains an ARW).
 - Plain sidecars (`DSC0001.xmp`, `DSC0001.srt`, `DSC0001.thm`, `DSC0001.scr`)
-  attach to the unique stem group in the same directory and keep the plain
-  suffix form.
-- Case-insensitive matching that yields multiple candidate groups is
-  ambiguous and is never guessed: the sidecar goes to `_sidecars/...` and the
-  ambiguity is reported.
+  attach to the unique stem group in the *same* directory (matched
+  case-insensitively) and keep the plain suffix form.
+- Case-insensitive matching that yields multiple candidate groups — or a
+  compound match onto multiple case-variant media files — is ambiguous and
+  is never guessed: the sidecar goes to `_sidecars/...` and the ambiguity is
+  reported.
 - Cross-directory sidecar patterns (for example Sony `MISC/THM` or SCR files)
   are recognized as known sidecar types; without an in-directory match they
   are kept under `_sidecars/...` with an unresolved association. Camera

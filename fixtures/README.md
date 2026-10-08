@@ -45,7 +45,13 @@ against private camera material, set:
 MDMA_PRIVATE_FIXTURES=/path/to/private/fixtures
 ```
 
-Tests that use real ExifTool output skip themselves when either ExifTool or
-the private fixture path is unavailable, and they record that skip instead
-of fabricating results. Camera coverage added this way must document the
-camera model and the concrete fixture files it was verified with.
+The loader is implemented in `tests/private_fixtures.py` and discovers media
+files under that directory (extension registry, no symlinks).
+`tests/test_private_fixtures.py` exercises the loader deterministically and
+runs a real-ExifTool planning pass over the discovered material, asserting
+recorded time provenance or an explicit undated reason per planned file.
+When the variable is unset, the directory is missing or contains no media,
+the run skips itself with a reason that names exactly what is unavailable.
+These runs verify planning over camera files; they do **not** constitute
+camera acceptance. Camera coverage added this way must document the camera
+model and the concrete fixture files it was verified with.

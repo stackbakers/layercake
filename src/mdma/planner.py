@@ -33,7 +33,7 @@ from mdma.models import (
     SourceDescriptor,
 )
 from mdma.naming import (
-    allocate_suffix,
+    allocate_group_body,
     compile_template,
     ext_of,
     group_hash,
@@ -264,9 +264,10 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
     full_of = {e.rel_path: source_resolved + b"/" + e.rel_path for e in inv.entries}
 
     member_hashes: dict[bytes, str | None] = {}
+    entries_by_rel = {e.rel_path: e for e in inv.entries}
     for rel in sorted(selected_rels):
         try:
-            member_hashes[rel] = hash_file(full_of[rel])
+            digest = hash_file(full_of[rel])
         except OSError as exc:
             issues.append(
                 Issue(
@@ -277,6 +278,12 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
                 )
             )
             member_hashes[rel] = None
+            continue
+        member_hashes[rel] = digest
+        # Persist the computed source hash in the plan (design: entry
+        # records the source hash when computed).
+        if rel in entries_by_rel:
+            entries_by_rel[rel].sha256 = digest
 
     mappings: list[Mapping] = []
     taken_bodies: set[bytes] = set()
@@ -346,8 +353,26 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
                     )
                 )
         else:
-            primary_name = primary.rsplit(b"/", 1)[-1].decode("utf-8", "surrogateescape")
             taken = render_taken(group.base_time)
+            # Render every member's template form first: allocation must
+            # keep every member path free at the observed target, not just
+            # the primary's.
+            member_ext_chains: dict[bytes, bytes] = {}
+            for member in sorted(group.members):
+                name = member.rsplit(b"/", 1)[-1].decode("utf-8", "surrogateescape")
+                member_rendered = render_template(
+                    tokens,
+                    taken,
+                    stem_of(name),
+                    ext_of(name),
+                    descriptor.source_key,
+                    member_hashes.get(member),
+                )
+                member_base = safe_relative_path(member_rendered)
+                _mbody, m_ext_chain = split_body_ext(member_base)
+                member_ext_chains[member] = m_ext_chain
+            primary = sorted(group.members)[0]
+            primary_name = primary.rsplit(b"/", 1)[-1].decode("utf-8", "surrogateescape")
             rendered = render_template(
                 tokens,
                 taken,
@@ -358,16 +383,40 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
             )
             base_rel = safe_relative_path(rendered)
             body, ext_chain = split_body_ext(base_rel)
+
+            def body_occupied_at_target(
+                candidate_body: bytes,
+                chains: list[bytes],
+                *,
+                group_members=group.members,
+                member_chains=member_ext_chains,
+                _hash_target_file=_hash_target_file,
+                target_root=target_root,
+            ) -> bool:
+                """True when any member path at this body collides with
+                different content already present at the target."""
+                if not target_available:
+                    return False
+                for member in group_members:
+                    dest = candidate_body + member_chains[member]
+                    existing = _hash_target_file(target_root, dest)
+                    if existing is None:
+                        continue
+                    if existing != member_hashes.get(member):
+                        return True
+                return False
+
             occupied: set[bytes] = set()
-            if target_available and not any(
-                _hash_target_file(target_root, base_rel) == member_hashes.get(m)
-                for m in group.members
-                if member_hashes.get(m)
-            ) and _hash_target_file(target_root, base_rel) is not None:
+            if body_occupied_at_target(body, [ext_chain]):
                 occupied.add(body)
             try:
-                final_body, suffixed = allocate_suffix(
-                    body, ext_chain, occupied, taken_bodies, ghash
+                final_body, suffixed = allocate_group_body(
+                    body,
+                    list(member_ext_chains.values()),
+                    occupied,
+                    taken_bodies,
+                    ghash,
+                    body_occupied_at_target,
                 )
             except ValueError as exc:
                 issues.append(
@@ -379,7 +428,7 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
                         Mapping(member, None, group.key, ROLE_MEDIA, STATUS_ERROR, [str(exc)])
                     )
                 continue
-            if suffixed and occupied:
+            if suffixed:
                 issues.append(
                     Issue(
                         severity=SEV_WARNING,
@@ -397,18 +446,7 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
             taken_bodies.add(final_body)
 
             for member in sorted(group.members):
-                name = member.rsplit(b"/", 1)[-1].decode("utf-8", "surrogateescape")
-                member_rendered = render_template(
-                    tokens,
-                    taken,
-                    stem_of(name),
-                    ext_of(name),
-                    descriptor.source_key,
-                    member_hashes.get(member),
-                )
-                member_base = safe_relative_path(member_rendered)
-                _mbody, m_ext_chain = split_body_ext(member_base)
-                member_dest = final_body + m_ext_chain
+                member_dest = final_body + member_ext_chains[member]
                 status = check_target_state(member_dest, member_hashes.get(member))
                 if suffixed and status == STATUS_PLANNED:
                     status = STATUS_SUFFIXED
@@ -425,16 +463,23 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
                 )
 
         for sidecar_rel in sorted(group.sidecars):
-            kind = group.sidecars[sidecar_rel]
+            kind, associated = group.sidecars[sidecar_rel]
             sidecar_name = sidecar_rel.rsplit(b"/", 1)[-1].decode("utf-8", "surrogateescape")
             sidecar_ext = sidecar_name.rsplit(".", 1)[-1].lower()
             if group.undated:
                 dest = undated_dest(sidecar_rel)
-            elif kind == "compound" and group.dest_ext:
+            elif kind == "compound" and associated is not None:
+                # Preserve the compound form of the *associated* media file:
+                # IMG.JPG.xmp stays <body>.jpg.xmp even when the group's
+                # primary member is a different format.
+                associated_name = associated.rsplit(b"/", 1)[-1].decode(
+                    "utf-8", "surrogateescape"
+                )
+                associated_ext = ext_of(associated_name)
                 dest = (
                     group.dest_body
                     + b"."
-                    + group.dest_ext.encode()
+                    + associated_ext.encode()
                     + b"."
                     + sidecar_ext.encode()
                 )

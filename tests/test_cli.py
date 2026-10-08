@@ -158,6 +158,26 @@ class CliCase(BaseCase):
         self.assertEqual(code, 2)
         self.assertIn("symlink", err)
 
+    def test_only_excluded_files_block_whole_card_claim(self) -> None:
+        """Regression: excluded entries must block the whole-card claim."""
+        src = self.make_source({"skip.bin": b"x"})
+        cfg = self.write_config(
+            self.local_profile(
+                self.path("target"), extra='[profiles.test.rules]\nexclude_globs = ["*.bin"]\n'
+            )
+        )
+        code, out, _ = self.run_cli("scan", src, "--profile", "test", "--config", cfg)
+        self.assertIn("whole-card coverage: NOT claimable", out)
+        self.assertEqual(code, 4)
+
+    def test_symlink_entry_blocks_whole_card_claim(self) -> None:
+        src = self.source()
+        os.symlink(self.path("nowhere"), os.path.join(src, "dangling"))
+        cfg = self.config_with_time(self.path("target"))
+        code, out, _ = self.run_cli("scan", src, "--profile", "test", "--config", cfg)
+        self.assertIn("whole-card coverage: NOT claimable", out)
+        self.assertEqual(code, 4)
+
     def test_journals_and_target_unchanged_by_planning(self) -> None:
         src = self.source()
         target = self.path("target")

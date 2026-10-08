@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 
-from tests.helpers import BaseCase
+from tests.helpers import BaseCase, write
 
 
 def plan_of(out: str) -> dict:
@@ -19,7 +19,7 @@ class EndToEndCase(BaseCase):
                 target,
                 extra=(
                     "[[profiles.test.time.overrides]]\n"
-                    r"match = 'DSC\d+\.ARW'" + "\n"
+                    r"match = '[^/]+\.(ARW|JPG)'" + "\n"
                     f'taken = "{taken}"\n'
                     'offset = "+02:00"\n'
                 ),
@@ -141,6 +141,122 @@ class EndToEndCase(BaseCase):
         _, plan2, _ = self.run_json(src, cfg)
         self.assertEqual(plan1["source"]["source_key"], plan2["source"]["source_key"])
         self.assertEqual(plan1["source"]["identity_method"], "root-path")
+
+    def test_member_level_target_conflict_suffixes_whole_group(self) -> None:
+        """Regression: allocation must check every member path, not only the
+        primary's. A colliding JPEG destination suffixes the whole group."""
+        src = self.make_source({"a/DSC0001.ARW": b"raw", "a/DSC0001.JPG": b"jpg"})
+        target = self.path("target")
+        conflict = os.path.join(
+            target, "2026", "10", "07", "2026-10-07T14-23-51_DSC0001.jpg"
+        )
+        os.makedirs(os.path.dirname(conflict))
+        with open(conflict, "wb") as fh:
+            fh.write(b"totally different jpeg content")
+        cfg = self.config(target)
+        code, plan, _ = self.run_json(src, cfg)
+        by_src = {m["source"]["display"]: m for m in plan["mappings"]}
+        arw = by_src["a/DSC0001.ARW"]["destination"]["display"]
+        jpg = by_src["a/DSC0001.JPG"]["destination"]["display"]
+        # Both members share the resolved (suffixed) group base.
+        self.assertRegex(arw, r"2026/10/07/2026-10-07T14-23-51_DSC0001_[0-9a-f]{12}\.arw$")
+        self.assertTrue(jpg.endswith(".jpg"))
+        self.assertEqual(arw.rsplit("_DSC0001", 1)[0], jpg.rsplit("_DSC0001", 1)[0])
+        self.assertEqual(by_src["a/DSC0001.ARW"]["status"], "collision-suffixed")
+        self.assertTrue(any(i["code"] == "name-conflict-distinct-content" for i in plan["issues"]))
+
+    def test_suffix_candidates_validated_against_target(self) -> None:
+        """Every suffix candidate must stay free at the observed target."""
+        src = self.make_source({"a/DSC0001.ARW": b"raw", "a/DSC0001.JPG": b"jpg"})
+        target = self.path("target")
+        from mdma.naming import group_hash as gh
+
+        member_hashes = {
+            b"a/DSC0001.ARW": __import__("hashlib").sha256(b"raw").hexdigest(),
+            b"a/DSC0001.JPG": __import__("hashlib").sha256(b"jpg").hexdigest(),
+        }
+        ghash = gh([b"a/DSC0001.ARW", b"a/DSC0001.JPG"], member_hashes)
+        base_dir = os.path.join(target, "2026", "10", "07")
+        os.makedirs(base_dir)
+        # Block the base JPG member and the first 12-char suffix candidate.
+        for name in (
+            "2026-10-07T14-23-51_DSC0001.jpg",
+            f"2026-10-07T14-23-51_DSC0001_{ghash[:12]}.jpg",
+        ):
+            with open(os.path.join(base_dir, name), "wb") as fh:
+                fh.write(b"blocking content")
+        cfg = self.config(target)
+        code, plan, _ = self.run_json(src, cfg)
+        by_src = {m["source"]["display"]: m for m in plan["mappings"]}
+        jpg = by_src["a/DSC0001.JPG"]["destination"]["display"]
+        self.assertNotEqual(jpg, "2026/10/07/2026-10-07T14-23-51_DSC0001.jpg")
+        self.assertNotEqual(jpg, f"2026/10/07/2026-10-07T14-23-51_DSC0001_{ghash[:12]}.jpg")
+        self.assertRegex(jpg, r"_DSC0001_[0-9a-f]{13,}\.jpg$")
+
+    def test_compound_sidecar_keeps_associated_media_ext(self) -> None:
+        """Regression: IMG.JPG.xmp must stay <body>.jpg.xmp even when the
+        group's primary member is the ARW."""
+        src = self.make_source(
+            {"d/IMG.ARW": b"raw", "d/IMG.JPG": b"jpg", "d/IMG.JPG.xmp": b"x"}
+        )
+        cfg = self.config(self.path("target"))
+        code, plan, _ = self.run_json(src, cfg)
+        by_src = {m["source"]["display"]: m for m in plan["mappings"]}
+        arw = by_src["d/IMG.ARW"]["destination"]["display"]
+        xmp = by_src["d/IMG.JPG.xmp"]["destination"]["display"]
+        self.assertTrue(arw.endswith("_IMG.arw"))
+        self.assertEqual(
+            xmp, arw[: -len(".arw")] + ".jpg.xmp"
+        )
+
+    def test_hashes_persisted_in_inventory_entries(self) -> None:
+        """Regression: computed source hashes must appear in the plan."""
+        src = self.make_source({"a/DSC0001.ARW": b"hash me"})
+        cfg = self.config(self.path("target"))
+        _, plan, _ = self.run_json(src, cfg)
+        entry = next(
+            e for e in plan["inventory"] if e["relative_path"]["display"] == "a/DSC0001.ARW"
+        )
+        import hashlib
+
+        self.assertEqual(
+            entry["sha256"], hashlib.sha256(b"hash me").hexdigest()
+        )
+
+    def test_plan_json_is_valid_utf8_with_undecodable_names(self) -> None:
+        src = self.make_source({})
+        try:
+            write(os.path.join(src.encode(), b"ba\xffd.ARW"), b"x")
+        except OSError as exc:
+            self.skipTest(
+                "filesystem rejects non-UTF-8 filenames "
+                f"({exc}); covered at model level instead"
+            )
+        cfg = self.config(self.path("target"))
+        _, plan, _ = self.run_json(src, cfg)
+        import json as _json
+
+        text = _json.dumps(plan, ensure_ascii=False)
+        text.encode("utf-8")  # must not raise on lone surrogates
+        revived = _json.loads(text)
+        group = revived["groups"][0]
+        self.assertTrue(group["key"].isascii())
+
+    def test_missing_target_below_symlink_ancestor_rejected(self) -> None:
+        """Regression: symlink ancestors are unsafe even when the target
+        root itself does not exist yet."""
+        real = self.path("real-target")
+        os.makedirs(real)
+        link = self.path("link-target")
+        os.symlink(real, link)
+        missing = os.path.join(link, "does-not-exist")
+        cfg = self.config(missing)
+        code, _, err = self.run_cli(
+            "scan", self.make_source({"a/DSC0001.ARW": b"x"}), "--profile", "test",
+            "--config", cfg,
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("symlink", err)
 
     def test_plan_round_trips_through_json(self) -> None:
         src = self.make_source({"a/DSC0001.ARW": b"x", "a/DSC0001.xmp": b"s"})

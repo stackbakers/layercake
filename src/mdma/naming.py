@@ -194,6 +194,43 @@ def group_hash(members: list[bytes], member_hashes: dict[bytes, str | None]) -> 
     return h.hexdigest()
 
 
+def allocate_group_body(
+    base_body: bytes,
+    ext_chains: list[bytes],
+    occupied: set[bytes],
+    taken_bodies: set[bytes],
+    ghash: str,
+    body_occupied=None,
+) -> tuple[bytes, bool]:
+    """Return the final body for a group, extending the hash as needed.
+
+    A candidate body is free only when it is unused in this plan
+    (``taken_bodies``), not allocated to distinct target content
+    (``occupied``), and — via the optional ``body_occupied`` callback — free
+    at the observed target for *every* member path
+    (``body + ext_chain`` for each member). The first free body is
+    unsuffixed; otherwise a 12-character group-hash suffix is used and
+    extended through the full digest if necessary. A full-digest collision
+    with different contents is an explicit error.
+    """
+    for body in candidate_bodies(base_body, ghash):
+        if body in occupied or body in taken_bodies:
+            continue
+        if body_occupied is not None and body_occupied(body, ext_chains):
+            continue
+        return body, body != base_body
+    raise ValueError(
+        "full-digest collision between distinct contents; refusing to allocate a name"
+    )
+
+
+def candidate_bodies(base_body: bytes, ghash: str):
+    """Yield the unsuffixed body, then bodies with growing hash suffixes."""
+    yield base_body
+    for n in range(12, len(ghash) + 1):
+        yield base_body + b"_" + ghash[:n].encode("ascii")
+
+
 def allocate_suffix(
     base_body: bytes,
     base_ext: bytes,
@@ -201,19 +238,7 @@ def allocate_suffix(
     taken_bodies: set[bytes],
     ghash: str,
 ) -> tuple[bytes, bool]:
-    """Return the final body for a group, extending the hash as needed.
-
-    ``occupied`` are destination bodies already used by distinct content on
-    the target; ``taken_bodies`` are bodies allocated earlier in this plan.
-    The first free body is unsuffixed; otherwise a 12-character group-hash
-    suffix is used and extended through the full digest if necessary.
-    """
-    if base_body not in occupied and base_body not in taken_bodies:
-        return base_body, False
-    for n in range(12, len(ghash) + 1):
-        candidate = base_body + b"_" + ghash[:n].encode("ascii")
-        if candidate not in occupied and candidate not in taken_bodies:
-            return candidate, True
-    raise ValueError(
-        "full-digest collision between distinct contents; refusing to allocate a name"
-    )
+    """Single-file form of :func:`allocate_group_body` (kept for callers
+    that plan exactly one destination form)."""
+    del base_ext
+    return allocate_group_body(base_body, [b""], occupied, taken_bodies, ghash)

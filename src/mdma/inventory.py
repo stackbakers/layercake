@@ -47,16 +47,19 @@ def check_overlap(source: bytes, target: bytes) -> None:
 
 
 def check_target_ancestors(target_root: bytes) -> list[Issue]:
-    """Report symlinked target ancestors; an unsafe root must not be planned."""
-    issues: list[Issue] = []
-    import mdma.timepolicy as tp
+    """Report symlinked target ancestors; an unsafe root must not be planned.
 
+    A missing target root can be planned without creation, but every
+    *existing* ancestor is still checked: a symlink anywhere on the path
+    (for example ``.../symlink/missing``) makes the root unsafe.
+    """
+    issues: list[Issue] = []
     root = target_root.rstrip(b"/") or b"/"
-    if not os.path.exists(root):
-        return issues  # missing target roots can be planned without creation
     probe = root
     parts: list[bytes] = []
     while True:
+        # Missing components are simply skipped; every existing component
+        # on the path is checked (parents above a missing path still exist).
         if os.path.islink(probe):
             issues.append(
                 Issue(
@@ -72,7 +75,9 @@ def check_target_ancestors(target_root: bytes) -> list[Issue]:
         parts.append(os.path.basename(probe))
         probe = parent
     parts.reverse()
-    if parts:
+    if os.path.exists(root):
+        import mdma.timepolicy as tp
+
         rebuilt = b"/" + b"/".join(parts)
         if rebuilt != root:
             issues.append(

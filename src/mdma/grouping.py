@@ -16,7 +16,6 @@ from dataclasses import dataclass, field
 
 from mdma.models import SEV_WARNING, Group, Issue
 from mdma.registry import (
-    MediaInfo,
     is_sidecar_extension,
     lookup_media,
     split_extension,
@@ -71,41 +70,55 @@ def classify_files(files: dict[bytes, str | None]) -> dict[bytes, Classification
     return out
 
 
+def _split_dir_name(rel: bytes) -> tuple[bytes, bytes]:
+    if b"/" in rel:
+        return rel.rsplit(b"/", 1)
+    return b"", rel
+
+
+def _group_key(directory: bytes, stem: str) -> str:
+    """JSON-safe, deterministic group key (never embeds raw path text)."""
+    import hashlib
+
+    digest = hashlib.sha256(directory + b"\x00" + stem.encode("utf-8", "surrogateescape"))
+    return "g" + digest.hexdigest()[:16]
+
+
 def group_media(
     classifications: dict[bytes, Classification],
     all_rel_paths: list[bytes],
 ) -> tuple[list[Group], list[bytes], list[Issue]]:
     """Build media groups and associate sidecars deterministically.
 
-    Returns ``(groups, fallback_sidecar_paths, issues)``. Groups are ordered
-    by their smallest member path so downstream allocation is stable.
+    Groups unite same-directory media sharing the *exact* original stem.
+    Compound sidecars attach to the exact media filename in the same
+    directory; plain sidecars attach to the unique same-directory stem group
+    matched case-insensitively. Case-insensitive matching that yields
+    multiple candidates is ambiguous and never guessed; such sidecars stay
+    separately preserved under ``_sidecars``. Returns ``(groups,
+    fallback_sidecar_paths, issues)`` ordered by smallest member path.
     """
     media_files = sorted(
         (rel for rel, c in classifications.items() if c.classification == "media")
     )
     grouped: dict[tuple[bytes, str], list[bytes]] = {}
-    kinds: dict[tuple[bytes, str], str] = {}
     for rel in media_files:
-        if b"/" in rel:
-            directory, filename = rel.rsplit(b"/", 1)
-        else:
-            directory, filename = b"", rel
+        directory, filename = _split_dir_name(rel)
         name = filename.decode("utf-8", "surrogateescape")
-        info: MediaInfo | None = lookup_media(name)
-        stem_lower = split_extension(name)[0].lower()
-        key = (directory, stem_lower)
-        grouped.setdefault(key, []).append(rel)
-        if info is not None:
-            kinds.setdefault(key, info.kind)
-        elif classifications[rel].media_kind:
-            kinds.setdefault(key, classifications[rel].media_kind or "still")
+        stem = split_extension(name)[0]  # exact stem, case preserved
+        grouped.setdefault((directory, stem), []).append(rel)
 
     group_for_member: dict[bytes, Group] = {}
     groups: list[Group] = []
-    for key in sorted(grouped, key=lambda k: (k[0], k[1].encode("utf-8", "surrogateescape"))):
-        members = sorted(grouped[key])
-        g = Group(key=f"{key[0].decode('utf-8', 'surrogateescape')}/{key[1]}", members=members)
-        g.sidecars = {}
+    for (directory, stem) in sorted(
+        grouped, key=lambda k: (k[0], k[1].encode("utf-8", "surrogateescape"))
+    ):
+        members = sorted(grouped[(directory, stem)])
+        g = Group(
+            key=_group_key(directory, stem),
+            members=members,
+            label=directory + b"/" + stem.encode("utf-8", "surrogateescape"),
+        )
         groups.append(g)
         for m in members:
             group_for_member[m] = g
@@ -116,31 +129,24 @@ def group_media(
         (rel for rel, c in classifications.items() if c.classification == "sidecar")
     )
     for rel in sidecar_files:
-        if b"/" in rel:
-            directory, filename = rel.rsplit(b"/", 1)
-        else:
-            directory, filename = b"", rel
+        directory, filename = _split_dir_name(rel)
         name = filename.decode("utf-8", "surrogateescape")
         stem, sidecar_ext = split_extension(name)
-        dir_str = directory.decode("utf-8", "surrogateescape")
 
-        # Compound form: <media-filename>.<sidecar-ext> (case-insensitive),
-        # e.g. DSC0001.arw.xmp attaches to the exact file DSC0001.ARW.
-        compound_matches: list[Group] = []
-        for member in media_files:
-            if b"/" in member:
-                mdir, mfilename = member.rsplit(b"/", 1)
-            else:
-                mdir, mfilename = b"", member
-            mname = mfilename.decode("utf-8", "surrogateescape")
-            if mdir == directory and mname.lower() == stem.lower():
-                g = group_for_member[member]
-                if g not in compound_matches:
-                    compound_matches.append(g)
-        if len(compound_matches) == 1:
-            compound_matches[0].sidecars[rel] = "compound"
+        # Compound form: <media-filename>.<sidecar-ext>, matched
+        # case-insensitively against the exact media filename in the same
+        # directory, e.g. DSC0001.arw.xmp attaches to DSC0001.ARW.
+        compound_members = [
+            member
+            for member in media_files
+            if _split_dir_name(member)[0] == directory
+            and _split_dir_name(member)[1].decode("utf-8", "surrogateescape").lower()
+            == stem.lower()
+        ]
+        if len(compound_members) == 1:
+            group_for_member[compound_members[0]].sidecars[rel] = ("compound", compound_members[0])
             continue
-        if len(compound_matches) > 1:
+        if len(compound_members) > 1:
             issues.append(
                 Issue(
                     severity=SEV_WARNING,
@@ -154,15 +160,18 @@ def group_media(
             fallback.append(rel)
             continue
 
-        # Plain form: stem matches the unique stem group in this directory.
+        # Plain form: unique stem group in the SAME directory (exact parent
+        # directory equality), matched case-insensitively.
         stem_lower = stem.lower()
         candidates = [
             g
             for g in groups
-            if g.key.startswith(dir_str + "/") and g.key.rsplit("/", 1)[1].lower() == stem_lower
+            if _split_dir_name(g.label)[0] == directory
+            and _split_dir_name(g.label)[1].decode("utf-8", "surrogateescape").lower()
+            == stem_lower
         ]
         if len(candidates) == 1:
-            candidates[0].sidecars[rel] = "plain"
+            candidates[0].sidecars[rel] = ("plain", None)
             continue
         if len(candidates) > 1:
             issues.append(

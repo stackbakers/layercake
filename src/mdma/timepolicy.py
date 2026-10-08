@@ -18,7 +18,7 @@ from mdma.registry import QUICKTIME_TAGS
 _DT_RE = re.compile(
     r"^(\d{4})[:-](\d{2})[:-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})"
     r"(?:[.,](\d{1,9}))?"
-    r"(?:\s*([+-]\d{2}):?(\d{2})|Z)?$"
+    r"(?:\s*([+-]\d{2}):?(\d{2})|(Z))?$"
 )
 
 
@@ -51,7 +51,11 @@ def parse_exif_datetime(raw: str) -> tuple[datetime, str | None]:
     except ValueError as exc:
         raise ValueError(f"impossible datetime: {raw!r} ({exc})") from exc
     offset = None
-    if m.group(8) is not None:
+    if m.group(10) == "Z":
+        # A trailing Z is an explicit UTC designator, not decoration.
+        offset = "+00:00"
+        dt = dt.replace(tzinfo=UTC)
+    elif m.group(8) is not None:
         offset = parse_offset(f"{m.group(8)}:{m.group(9)}")
         if offset is None:
             raise ValueError(f"invalid UTC offset in {raw!r}")
@@ -111,6 +115,22 @@ def _companion_offset(tags: dict[str, str], tag: str) -> str | None:
     return parse_offset(str(candidate))
 
 
+def _companion_subsecond(tags: dict[str, str], tag: str) -> int | None:
+    """Subsecond tag accompanying a datetime tag, as microseconds."""
+    if tag == "DateTimeOriginal":
+        candidate = tags.get("SubSecTimeOriginal")
+    elif tag in ("CreateDate", "CreationDate"):
+        candidate = tags.get("SubSecCreateDate")
+    else:
+        return None
+    if not candidate:
+        return None
+    digits = re.match(r"\s*(\d{1,6})", str(candidate))
+    if not digits:
+        return None
+    return int(digits.group(1).ljust(6, "0")[:6])
+
+
 def choose_capture_time(
     tags: dict[str, str] | None,
     media_kind: str,
@@ -149,9 +169,16 @@ def choose_capture_time(
                     )
                     dt = dt.replace(tzinfo=timezone(td))
                     offset = companion
+            if dt.microsecond == 0:
+                subsecond = _companion_subsecond(tags, tag)
+                if subsecond:
+                    dt = dt.replace(microsecond=subsecond)
             uncertainty = None
             certainty = "exact" if offset else "wall"
-            if tag in QUICKTIME_TAGS and not offset:
+            # QuickTime tags only carry device-dependent timezone semantics
+            # in video containers; an EXIF CreateDate of a still keeps its
+            # wall-time meaning without QuickTime uncertainty.
+            if media_kind == "video" and tag in QUICKTIME_TAGS and not offset:
                 if quicktime_utc:
                     dt = dt.replace(tzinfo=UTC)
                     offset = "+00:00"

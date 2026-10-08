@@ -92,6 +92,31 @@ class RealExifToolCase(BaseCase):
         self.assertNotIn("time-unresolved", codes)
         self.assertEqual(plan["inventory"][0]["classification"], "media")
 
+    def test_planning_never_modifies_sources(self) -> None:
+        """Regression (critical): option injection through filenames.
+
+        A filename containing a newline used to split into multiple ExifTool
+        argfile lines, letting trailing lines act as write options. With
+        real ExifTool, planning a JPEG with such a name must leave the file
+        byte-identical.
+        """
+        src = self.path("source")
+        os.makedirs(os.path.join(src, "DCIM"))
+        jpg = os.path.join(src, "DCIM", "IMG\n-overwrite_original\n-delete_original!")
+        with open(jpg, "wb") as fh:
+            fh.write(MINIMAL_JPEG)
+        before = open(jpg, "rb").read()
+        import hashlib
+
+        digest_before = hashlib.sha256(before).hexdigest()
+
+        code, plan = self.plan(src, self.path("target"))
+        self.assertNotEqual(code, 0)
+        after = open(jpg, "rb").read()
+        self.assertEqual(hashlib.sha256(after).hexdigest(), digest_before)
+        # The file is still inventoried and classified as media.
+        self.assertEqual(plan["inventory"][0]["classification"], "media")
+
     def test_broken_media_with_known_extension_stays_selected(self) -> None:
         src = self.path("source")
         os.makedirs(os.path.join(src, "DCIM"))

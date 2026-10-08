@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from mdma.models import ImportPlan, InventoryEntry, Mapping, decode_path, encode_path
+from mdma.models import (
+    Group,
+    ImportPlan,
+    InventoryEntry,
+    Mapping,
+    decode_path,
+    encode_path,
+)
 from tests.helpers import BaseCase
 
 CASES = {
@@ -63,6 +70,21 @@ class PathEncodingCase(BaseCase):
     def test_unknown_schema_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
             ImportPlan.from_json({"schema": "other", "version": 1})
+
+    def test_group_json_stays_valid_utf8_for_undecodable_labels(self) -> None:
+        """Regression: group identifiers must never leak raw path bytes as
+        lone surrogates into the JSON text."""
+        group = Group(key="g0123456789abcdef", label=b"d/ba\xffd")
+        group.members = [b"d/ba\xffd.ARW"]
+        group.sidecars = {b"d/ba\xffd.ARW.xmp": ("compound", b"d/ba\xffd.ARW")}
+        payload = group.to_json()
+        import json
+
+        text = json.dumps(payload, ensure_ascii=False)
+        text.encode("utf-8")  # must not raise
+        revived = Group.from_json(json.loads(text))
+        self.assertEqual(revived.label, b"d/ba\xffd")
+        self.assertEqual(revived.sidecars[b"d/ba\xffd.ARW.xmp"], ("compound", b"d/ba\xffd.ARW"))
 
 
 def _source():

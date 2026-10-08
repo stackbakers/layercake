@@ -92,9 +92,19 @@ def _human_report(plan) -> None:
     print(f"inventory: {summary}")
     selected = sum(1 for m in plan.mappings if m.role in ("media", "sidecar", "fallback"))
     print(f"selected-media coverage: {selected} file(s) planned")
-    if plan.complete and not any(
-        e.classification in ("unknown", "unsupported", "unreadable") for e in plan.entries
-    ):
+    # Whole-card coverage requires a complete inventory AND no entry that is
+    # not accounted for as selected media/sidecar: unknown, unsupported,
+    # excluded, unreadable, symlink and mount-boundary entries each block
+    # the claim.
+    unaccounted = {
+        "unknown",
+        "unsupported",
+        "excluded",
+        "unreadable",
+        "symlink",
+        "mount",
+    }
+    if plan.complete and not any(e.classification in unaccounted for e in plan.entries):
         print("whole-card coverage: complete")
     else:
         print("whole-card coverage: NOT claimable (see issues)")
