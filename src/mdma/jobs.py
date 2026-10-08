@@ -12,16 +12,18 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from mdma.config import EffectiveConfig, Target
 from mdma.grouping import classify_files
 from mdma.inventory import scan_tree
 from mdma.local_target import diagnose_local_target
 from mdma.models import ImportPlan, Mapping
-from mdma.planner import build_source_descriptor
+from mdma.planner import build_source_descriptor, plan_import
 from mdma.receipts import confirm_group
 from mdma.sourceio import hash_source
 from mdma.state import StateError, StateStore
-from mdma.targets import LocalTargetBackend
+from mdma.targets import LocalTargetBackend, TargetError
 from mdma.transfer import (
+    DestinationConflictError,
     VerificationError,
     copy_verified_file,
     verify_existing_candidate,
@@ -327,8 +329,104 @@ def _current_inventory(
         entry.classification
         in ("unknown", "unsupported", "excluded", "unreadable", "symlink", "mount")
         for entry in inventory.entries
+    ) or any(
+        classification.classification not in ("media", "sidecar")
+        for classification in classifications.values()
     )
     return selected, all_paths, inventory.complete, unresolved
+
+
+def _saved_effective_config(plan: ImportPlan) -> EffectiveConfig:
+    saved = plan.effective_configuration
+    target = Target(**saved["target"])
+    time_config = saved["time"]
+    return EffectiveConfig(
+        target=target,
+        template=saved["naming"]["template"],
+        photo_priority=list(time_config["photo_priority"]),
+        video_priority=list(time_config["video_priority"]),
+        quicktime_utc=time_config["quicktime_utc"],
+        timezone_policy=time_config["timezone_policy"],
+        source_timezone=time_config["source_timezone"],
+        time_overrides=list(time_config["overrides"]),
+        exclude_globs=list(saved["rules"]["exclude_globs"]),
+        batch_files=saved["transfer"]["batch_files"],
+        timeout_seconds=saved["transfer"]["timeout_seconds"],
+        device_automation=saved["device"]["automation"],
+        profile=saved["profile"],
+    )
+
+
+def _reallocate_conflicted_group(
+    store: StateStore,
+    plan: ImportPlan,
+    job_id: str,
+    group_key: str,
+) -> None:
+    """Re-plan a late target collision and persist the group's new destinations."""
+    replanned = plan_import(plan.source.root, _saved_effective_config(plan))
+    saved_entries = {entry.rel_path: entry for entry in plan.entries}
+    fresh_entries = {entry.rel_path: entry for entry in replanned.entries}
+    mapped_sources = {mapping.source_rel for mapping in plan.mappings}
+    fresh_sources = {mapping.source_rel for mapping in replanned.mappings}
+    if mapped_sources != fresh_sources:
+        raise VerificationError(
+            "source selection changed while resolving a destination collision"
+        )
+    for source_rel in mapped_sources:
+        saved_entry = saved_entries.get(source_rel)
+        fresh_entry = fresh_entries.get(source_rel)
+        if (
+            saved_entry is None
+            or fresh_entry is None
+            or saved_entry.sha256 != fresh_entry.sha256
+            or saved_entry.size != fresh_entry.size
+        ):
+            raise VerificationError(
+                "source content changed while resolving a destination collision"
+            )
+
+    current_by_source = {mapping.source_rel: mapping for mapping in plan.mappings}
+    fresh_by_source = {mapping.source_rel: mapping for mapping in replanned.mappings}
+    group_sources = [
+        mapping.source_rel
+        for mapping in plan.mappings
+        if _group_id(mapping) == group_key
+    ]
+    changes: list[tuple[Mapping, Mapping]] = []
+    for source_rel in group_sources:
+        current = current_by_source[source_rel]
+        replacement = fresh_by_source[source_rel]
+        if replacement.dest_rel is None or replacement.status == "error":
+            raise VerificationError(
+                f"planner could not allocate a safe collision destination for "
+                f"{source_rel!r}"
+            )
+        if replacement.dest_rel == current.dest_rel:
+            raise VerificationError(
+                f"planner did not resolve the occupied destination for {source_rel!r}"
+            )
+        changes.append((current, replacement))
+
+    for current, replacement in changes:
+        current.dest_rel = replacement.dest_rel
+        current.status = replacement.status
+        current.warnings = list(replacement.warnings)
+
+    saved_plan = plan.to_json_bytes().decode("utf-8")
+    with store.transaction() as connection:
+        for current, _replacement in changes:
+            connection.execute(
+                """
+                UPDATE inventory_entries SET destination_path=?
+                WHERE job_id=? AND source_path=?
+                """,
+                (current.dest_rel, job_id, current.source_rel),
+            )
+        connection.execute(
+            "UPDATE jobs SET saved_plan=?, updated_at=? WHERE job_id=?",
+            (saved_plan, _now(), job_id),
+        )
 
 
 def resume_job(
@@ -360,6 +458,11 @@ def resume_job(
         issues.append("current source inventory is incomplete")
     if not plan.complete:
         issues.append("saved plan was created from an incomplete source inventory")
+    if unresolved_inventory:
+        issues.append(
+            "source inventory contains unknown, unsupported, excluded, unreadable, "
+            "symlink, or mount entries; whole-card coverage is not claimable"
+        )
 
     now = _now()
     with store.transaction() as connection:
@@ -428,6 +531,58 @@ def resume_job(
     emit_progress("reconciling")
 
     for group_key, mappings in sorted(mappings_by_group.items()):
+        verified_candidates = {}
+        collision_error: str | None = None
+        while True:
+            collision_source: bytes | None = None
+            for mapping in sorted(mappings, key=lambda value: value.source_rel):
+                if mapping.dest_rel is None or mapping.status == "error":
+                    continue
+                try:
+                    target_entry = backend.stat_entry(mapping.dest_rel)
+                    if target_entry is None or not stat.S_ISREG(target_entry.st_mode):
+                        continue
+                    verified_candidates[mapping.source_rel] = verify_existing_candidate(
+                        backend,
+                        os.path.join(source_root, mapping.source_rel),
+                        mapping.dest_rel,
+                    )
+                except DestinationConflictError:
+                    collision_source = mapping.source_rel
+                    break
+                except (OSError, TargetError):
+                    # The per-file pass records ordinary I/O and integrity
+                    # failures while allowing independent group members to run.
+                    continue
+            if collision_source is None:
+                break
+            try:
+                _reallocate_conflicted_group(store, plan, job_id, group_key)
+            except (OSError, TargetError, ValueError) as exc:
+                collision_error = str(exc)
+                break
+            verified_candidates.clear()
+            emit_progress(
+                "destination-resolved",
+                event_issues=[f"occupied destination for {collision_source!r} was suffixed"],
+            )
+
+        if collision_error is not None:
+            message = f"destination collision could not be safely resolved: {collision_error}"
+            for mapping in mappings:
+                issues.append(f"{mapping.source_rel!r}: {message}")
+                _record_file_state(
+                    store, job_id, mapping, group_key, "failed", issue=message
+                )
+            emit_progress("group-incomplete", "incomplete", [message])
+            for cleanup_issue in backend.cleanup_job_staging(job_id):
+                cleanup_failed = True
+                issues.append(
+                    f"group {group_key}: staging cleanup left data untouched: "
+                    f"{cleanup_issue}"
+                )
+            continue
+
         for mapping in sorted(mappings, key=lambda value: value.source_rel):
             if mapping.dest_rel is None or mapping.status == "error":
                 message = "saved plan has no valid destination"
@@ -478,9 +633,11 @@ def resume_job(
                                 "existing destination is not a regular file"
                             )
                         copied = False
-                        verified = verify_existing_candidate(
-                            backend, source_path, mapping.dest_rel
-                        )
+                        verified = verified_candidates.pop(mapping.source_rel, None)
+                        if verified is None:
+                            verified = verify_existing_candidate(
+                                backend, source_path, mapping.dest_rel
+                            )
                     else:
                         copied = True
                         try:
@@ -585,6 +742,11 @@ def resume_job(
     if final_selected != current_selected or not final_inventory_complete:
         inventory_changed = True
         issues.append("source inventory changed while the import was running")
+    if final_unresolved and not unresolved_inventory:
+        issues.append(
+            "final source inventory contains unknown, unsupported, excluded, unreadable, "
+            "symlink, or mount entries; whole-card coverage is not claimable"
+        )
 
     connection = store.connect()
     try:

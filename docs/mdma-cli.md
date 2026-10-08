@@ -128,6 +128,12 @@ exercised by the fixtures that restart after publication, after receipt
 creation, before and after the local journal commit, and during a partial
 transfer.
 
+If a different regular file appears at a planned destination after planning,
+resume allocates a deterministic suffix for the full media group, saves the
+updated source-to-destination mapping in the job plan before copying, and
+leaves the pre-existing target bytes untouched. If no safe suffix can be
+allocated, that group remains incomplete while independent groups continue.
+
 Transfers run synchronously in the CLI. On interruption, the active operation
 unwinds before the command exits, its staging ownership lock and source claim
 are released, and any partial attempt is left for safe reconciliation on

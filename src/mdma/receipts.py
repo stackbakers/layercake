@@ -98,6 +98,7 @@ def confirm_group(
     snapshot, _members = _group_snapshot(store, job_id, group_id)
     if snapshot.get("already_confirmed"):
         receipt_path = snapshot["receipt_path"]
+        backend.sync_existing(receipt_path)
         data = backend.read_receipt(receipt_path)
         if json.loads(data).get("target_uuid") != snapshot["target_uuid"]:
             raise ReceiptError("recorded receipt target identity does not match the job")
@@ -110,6 +111,7 @@ def confirm_group(
     receipt_path: bytes | None = None
     parsed: dict | None = None
     for candidate_path in backend.receipt_paths(job_id):
+        backend.sync_existing(candidate_path)
         candidate_data = backend.read_receipt(candidate_path)
         try:
             candidate = json.loads(candidate_data)

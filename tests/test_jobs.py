@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from unittest.mock import patch
 from mdma.config import load_config
 from mdma.jobs import copy_verified_file, create_job, job_status, resume_job
 from mdma.local_target import initialize_local_target
+from mdma.models import ImportPlan
 from mdma.planner import plan_import
 from mdma.source_claim import claim_source
 from mdma.state import StateStore
@@ -175,6 +177,114 @@ class JobRecoveryCase(BaseCase):
         self.assertEqual(result.status, "incomplete")
         self.assertFalse(result.whole_card_covered)
         self.assertTrue(any("inventory changed" in issue for issue in result.issues))
+
+    def test_unknown_regular_file_prevents_whole_card_coverage(self) -> None:
+        with open(os.path.join(self.source_root, "README.TXT"), "wb") as stream:
+            stream.write(b"not media")
+
+        result = resume_job(self.store, self.backend, self.job_id)
+
+        self.assertEqual(result.status, "completed")
+        self.assertFalse(result.whole_card_covered)
+        self.assertTrue(any("unknown" in issue for issue in result.issues))
+
+    def test_receipt_reconciliation_resynchronizes_existing_receipt(self) -> None:
+        from mdma.receipts import confirm_group as real_confirm_group
+
+        def crash_after_receipt(store, backend, job_id, group_id, attempt_id):
+            with patch.object(
+                store,
+                "transaction",
+                side_effect=SimulatedProcessDeath("before local confirmation"),
+            ):
+                return real_confirm_group(store, backend, job_id, group_id, attempt_id)
+
+        with patch("mdma.jobs.confirm_group", side_effect=crash_after_receipt):
+            with self.assertRaises(SimulatedProcessDeath):
+                resume_job(self.store, self.backend, self.job_id)
+        self.assertEqual(len(self.backend.read_receipts(self.job_id)), 1)
+
+        real_sync = self.backend.sync_existing
+        synced_receipts: list[bytes] = []
+
+        def track_sync(relative_path: bytes) -> None:
+            if relative_path.startswith(b".mdma/receipts/"):
+                synced_receipts.append(relative_path)
+            real_sync(relative_path)
+
+        with patch.object(self.backend, "sync_existing", side_effect=track_sync):
+            result = resume_job(self.store, self.backend, self.job_id)
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(len(synced_receipts), 1)
+
+        with patch("mdma.jobs.confirm_group", side_effect=crash_after_receipt):
+            with self.assertRaises(SimulatedProcessDeath):
+                resume_job(self.store, self.backend, self.job_id)
+
+        def fail_receipt_sync(relative_path: bytes) -> None:
+            if relative_path.startswith(b".mdma/receipts/"):
+                raise OSError("receipt directory fsync failed")
+            real_sync(relative_path)
+
+        with patch.object(
+            self.backend, "sync_existing", side_effect=fail_receipt_sync
+        ):
+            failed = resume_job(self.store, self.backend, self.job_id)
+        self.assertEqual(failed.status, "incomplete")
+        self.assertTrue(
+            any("receipt directory fsync failed" in issue for issue in failed.issues)
+        )
+
+    def test_resume_allocates_and_persists_suffix_for_late_collision(self) -> None:
+        connection = self.store.connect()
+        try:
+            original_destinations = {
+                bytes(row[0])
+                for row in connection.execute(
+                    "SELECT destination_path FROM inventory_entries WHERE job_id=?",
+                    (self.job_id,),
+                )
+            }
+        finally:
+            connection.close()
+        collided = min(original_destinations)
+        full_path = os.path.join(self.target.encode(), collided)
+        os.makedirs(os.path.dirname(full_path), exist_ok=True)
+        with open(full_path, "wb") as stream:
+            stream.write(b"foreign target data")
+
+        result = resume_job(self.store, self.backend, self.job_id)
+
+        self.assertEqual(result.status, "completed")
+        connection = self.store.connect()
+        try:
+            new_destinations = [
+                bytes(row[0])
+                for row in connection.execute(
+                    "SELECT destination_path FROM inventory_entries WHERE job_id=?",
+                    (self.job_id,),
+                )
+            ]
+            saved = connection.execute(
+                "SELECT saved_plan FROM jobs WHERE job_id=?", (self.job_id,)
+            ).fetchone()[0]
+        finally:
+            connection.close()
+        self.assertNotIn(collided, new_destinations)
+        self.assertTrue(
+            all(b"_" in destination.rsplit(b"/", 1)[-1] for destination in new_destinations)
+        )
+        saved_plan = ImportPlan.from_json(json.loads(saved))
+        self.assertEqual(
+            {mapping.dest_rel for mapping in saved_plan.mappings},
+            set(new_destinations),
+        )
+        self.assertTrue(
+            all(mapping.status == "collision-suffixed" for mapping in saved_plan.mappings)
+        )
+        with open(full_path, "rb") as stream:
+            self.assertEqual(stream.read(), b"foreign target data")
 
     def test_classified_transient_error_retries_with_new_attempt(self) -> None:
         real_copy = copy_verified_file

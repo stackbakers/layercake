@@ -6,7 +6,11 @@ import json
 import os
 from unittest.mock import patch
 
-from mdma.local_target import diagnose_local_target, initialize_local_target
+from mdma.local_target import (
+    _fsync_directory,
+    diagnose_local_target,
+    initialize_local_target,
+)
 from tests.helpers import BaseCase
 
 
@@ -71,6 +75,22 @@ class LocalTargetLifecycleCase(BaseCase):
                 initialize_local_target(self.root)
 
         self.assertFalse(os.path.exists(os.path.join(self.root, ".mdma", "target.json")))
+
+    def test_initialization_syncs_target_root_and_fails_if_it_cannot(self) -> None:
+        sync_directory = _fsync_directory
+        synced: list[bytes] = []
+
+        def fail_target_root(path: bytes) -> None:
+            synced.append(path)
+            if path == os.fsencode(self.root):
+                raise OSError("target root fsync failed")
+            sync_directory(path)
+
+        with patch("mdma.local_target._fsync_directory", side_effect=fail_target_root):
+            with self.assertRaisesRegex(OSError, "target root fsync failed"):
+                initialize_local_target(self.root)
+
+        self.assertIn(os.fsencode(self.root), synced)
 
     def test_cli_init_target_and_doctor_json(self) -> None:
         code, out, err = self.run_cli("init-target", self.root, "--json")

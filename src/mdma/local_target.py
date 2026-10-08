@@ -185,6 +185,8 @@ def initialize_local_target(root: str | bytes) -> TargetDiagnosis:
     _ensure_owned_directory(metadata)
     _ensure_owned_directory(staging)
     _ensure_owned_directory(receipts)
+    _fsync_directory(metadata)
+    _fsync_directory(root_path)
 
     capabilities = probe_write_capabilities(root_path)
     require_durable_capabilities(capabilities)

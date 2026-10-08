@@ -14,6 +14,10 @@ class VerificationError(TargetError):
     """A source, staged file or published destination failed verification."""
 
 
+class DestinationConflictError(VerificationError):
+    """An occupied destination contains different bytes from the source."""
+
+
 @dataclass(frozen=True)
 class VerifiedCopy:
     source_path: bytes
@@ -90,7 +94,9 @@ def verify_existing_candidate(
     backend.sync_existing(destination_path)
     target_hash, target_size, _before, _after = backend.hash(destination_path)
     if target_hash != snapshot.sha256 or target_size != snapshot.size:
-        raise VerificationError("existing destination does not match the current source")
+        raise DestinationConflictError(
+            "existing destination does not match the current source"
+        )
 
     # A second source stat check closes the window in which the target was
     # being synchronized and hashed.
