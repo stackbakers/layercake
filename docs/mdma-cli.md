@@ -59,7 +59,12 @@ through the full SHA-256 digest if necessary). Directories and unreadable
 entries are never treated as free destinations. Media and their sidecars
 always share one resolved name: dated groups suffix the group body, undated
 groups suffix all members and sidecars with the same group suffix, so the
-`IMG.ARW` / `IMG.ARW.xmp` relationship survives a conflict. Every final
+`IMG.ARW` / `IMG.ARW.xmp` relationship survives a conflict. The same holds
+when two selected files collide only *within* the plan: the group is
+re-allocated as a whole, and a compound sidecar always inherits the suffix
+of its own media file. Never does a suffix land inside an extension
+(`X.arw.xmp` becomes `X_<suffix>.arw.xmp`), and hidden names keep their
+meaning (`.IMG.ARW` / `.IMG.xmp` stay `.IMG.ARW` / `.IMG.xmp`). Every final
 destination — including suffix and sidecar forms — is validated against
 path limits and symlink components; oversized components and escaping
 symlinks are explicit errors.

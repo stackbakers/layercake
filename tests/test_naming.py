@@ -104,6 +104,9 @@ class TestCollision(TemplateCase):
         with self.assertRaises(ValueError):
             allocate_suffix(b"x", b".arw", set(), taken, ghash)
 
-    def test_split_body_ext_first_dot(self) -> None:
-        self.assertEqual(split_body_ext(b"2026/10/a.b.arw"), (b"2026/10/a", b".b.arw"))
+    def test_split_body_ext_uses_final_extension(self) -> None:
+        self.assertEqual(split_body_ext(b"2026/10/a.b.arw"), (b"2026/10/a.b", b".arw"))
         self.assertEqual(split_body_ext(b"noext"), (b"noext", b""))
+        # Hidden files keep their stem; a leading dot alone is no extension.
+        self.assertEqual(split_body_ext(b"d/.IMG.ARW"), (b"d/.IMG", b".ARW"))
+        self.assertEqual(split_body_ext(b".hidden"), (b".hidden", b""))

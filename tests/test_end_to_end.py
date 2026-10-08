@@ -519,6 +519,58 @@ class EndToEndCase(BaseCase):
         self.assertEqual(plain, raw[: -len(".ARW")] + ".xmp")
         self.assertEqual(code2, 4)
 
+    def test_hidden_undated_file_keeps_plain_sidecar_name(self) -> None:
+        """Regression (P2): `.IMG.ARW` + `.IMG.xmp` must plan `.IMG.ARW` and
+        `.IMG.xmp`, not `.IMG.ARW.xmp` (the leading dot is not an extension)."""
+        src = self.make_source({".IMG.ARW": b"raw", ".IMG.xmp": b"sidecar"})
+        target = self.path("target")
+        os.makedirs(target)
+        cfg = self.write_config(self.local_profile(target))
+        code, plan, _ = self.run_json(src, cfg)
+        by_src = {m["source"]["display"]: m for m in plan["mappings"]}
+        raw = by_src[".IMG.ARW"]["destination"]["display"]
+        sidecar = by_src[".IMG.xmp"]["destination"]["display"]
+        self.assertTrue(raw.endswith("/.IMG.ARW"))
+        self.assertTrue(sidecar.endswith("/.IMG.xmp"))
+        self.assertNotIn(".IMG.ARW.xmp", sidecar)
+
+    def test_in_plan_collision_keeps_media_and_sidecar_together(self) -> None:
+        """Regression (P2): the in-plan pass must move a media file and its
+        compound sidecar with the *same* suffix instead of splitting them."""
+        from mdma.models import ROLE_MEDIA, ROLE_SIDECAR, STATUS_PLANNED, Mapping
+
+        group_hash_value = "ab" * 32
+        mappings = [
+            Mapping(b"a/one.ARW", b"X.arw", "g", ROLE_MEDIA, STATUS_PLANNED),
+            Mapping(b"b/two.ARW", b"X.arw", "g", ROLE_MEDIA, STATUS_PLANNED),
+            Mapping(b"b/two.ARW.xmp", b"X.arw.xmp", "g", ROLE_SIDECAR, STATUS_PLANNED),
+        ]
+        import hashlib
+
+        from mdma.planner import _resolve_in_plan_collisions
+
+        issues = []
+        _resolve_in_plan_collisions(
+            mappings,
+            issues,
+            target_root=self.path("target").encode(),
+            target_available=False,
+            hashes={},
+            ordered_groups=[("g", group_hash_value, {b"b/two.ARW.xmp": b"b/two.ARW"})],
+        )
+        by_src = {m.source_rel: m for m in mappings}
+        self.assertEqual(by_src[b"a/one.ARW"].dest_rel, b"X.arw")  # keeps the name
+        digest = hashlib.sha256(b"b/two.ARW").hexdigest()[:12].encode()
+        expected = b"X_" + digest + b".arw"
+        self.assertEqual(by_src[b"b/two.ARW"].dest_rel, expected)
+        # The compound sidecar follows its own media file, not the other one.
+        self.assertEqual(by_src[b"b/two.ARW.xmp"].dest_rel, expected + b".xmp")
+        self.assertNotEqual(
+            by_src[b"b/two.ARW.xmp"].dest_rel,
+            b"X_" + hashlib.sha256(b"b/two.ARW.xmp").hexdigest()[:12].encode() + b".arw.xmp",
+        )
+        self.assertTrue(any(i.code == "in-plan-name-collision" for i in issues))
+
     def test_plan_round_trips_through_json(self) -> None:
         src = self.make_source({"a/DSC0001.ARW": b"x", "a/DSC0001.xmp": b"s"})
         cfg = self.config(self.path("target"))

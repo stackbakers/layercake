@@ -161,14 +161,17 @@ def safe_relative_path(rendered: str, error_cls=ValueError) -> bytes:
 
 
 def split_body_ext(dest_rel: bytes) -> tuple[bytes, bytes]:
-    """Split a rendered media path into ``(body, .ext-chain)``.
+    """Split a path into ``(body, .ext-chain)`` at the final extension.
 
-    The split happens at the first dot of the final component, so a
-    collision suffix keeps the whole extension chain together.
+    The extension is defined by the *last* dot of the final component (as in
+    :func:`mdma.registry.split_extension`), so hidden files keep their stem:
+    ``.IMG.ARW`` -> ``(.IMG, .ARW)`` while ``.hidden`` has no extension. The
+    split keeps the extension chain attached, so an inserted collision
+    suffix never lands inside a multi-dot extension.
     """
     slash = dest_rel.rfind(b"/")
     head, tail = dest_rel[: slash + 1], dest_rel[slash + 1 :]
-    dot = tail.find(b".")
+    dot = tail.rfind(b".")
     if dot <= 0:
         return dest_rel, b""
     return head + tail[:dot], tail[dot:]
