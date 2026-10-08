@@ -19,6 +19,10 @@ class TargetError(Exception):
     """A target is unsafe or does not provide the required capabilities."""
 
 
+class TargetIntegrityError(TargetError):
+    """A target file changed or could not be read consistently while verifying it."""
+
+
 @dataclass(frozen=True)
 class TargetCapabilities:
     filesystem_type: str
@@ -485,9 +489,9 @@ class LocalTargetBackend:
                 current_path.st_ctime_ns,
             )
             if before_attrs != after_attrs or before_attrs != path_attrs:
-                raise TargetError("target file changed while it was being hashed")
+                raise TargetIntegrityError("target file changed while it was being hashed")
             if byte_count != before.st_size:
-                raise TargetError("target hash read returned an incomplete byte count")
+                raise TargetIntegrityError("target hash read returned an incomplete byte count")
             return digest.hexdigest(), byte_count, before, after
         finally:
             os.close(fd)

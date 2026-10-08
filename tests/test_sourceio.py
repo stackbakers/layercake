@@ -61,11 +61,8 @@ class SourceIoCase(BaseCase):
             block = real_read(fd, count)
             if block and not changed:
                 changed = True
-                # Append instead of overwriting in place: coarse filesystem
-                # timestamp granularity can hide an equal-size rewrite from
-                # the attribute check, while a size change is always detected.
                 with open(source, "r+b") as stream:
-                    stream.seek(0, os.SEEK_END)
+                    stream.seek(0)
                     stream.write(b"z")
             return block
 

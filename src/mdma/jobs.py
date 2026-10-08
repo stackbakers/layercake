@@ -21,7 +21,7 @@ from mdma.planner import build_source_descriptor, plan_import
 from mdma.receipts import confirm_group
 from mdma.sourceio import SourceChangedError, hash_source
 from mdma.state import StateError, StateStore
-from mdma.targets import LocalTargetBackend, TargetError
+from mdma.targets import LocalTargetBackend, TargetError, TargetIntegrityError
 from mdma.transfer import (
     DestinationConflictError,
     VerificationError,
@@ -590,7 +590,7 @@ def resume_job(
                     except DestinationConflictError:
                         collision_source = mapping.source_rel
                         break
-                    except (SourceChangedError, VerificationError) as exc:
+                    except (SourceChangedError, VerificationError, TargetIntegrityError) as exc:
                         # Integrity failures are never silently retried by the
                         # per-file pass: record the member as failed for the
                         # rest of this import and let independent members run.

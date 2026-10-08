@@ -429,6 +429,65 @@ class JobRecoveryCase(BaseCase):
         self.assertEqual(rows[b"DCIM/DSC0001.ARW"], "failed")
         self.assertEqual(rows[b"DCIM/DSC0001.ARW.xmp"], "verified")
 
+    def test_target_mutation_during_preverification_is_not_retried(self) -> None:
+        first = resume_job(self.store, self.backend, self.job_id)
+        self.assertEqual(first.status, "completed")
+
+        mapping = min(self.plan.mappings, key=lambda item: item.source_rel)
+        destination = os.path.join(self.backend.root, mapping.dest_rel)
+        with open(destination, "rb") as stream:
+            original = stream.read()
+        real_hash = self.backend.hash
+        real_read = os.read
+        mutated = False
+        failures: list[str] = []
+
+        def mutate_during_read(fd: int, count: int) -> bytes:
+            nonlocal mutated
+            block = real_read(fd, count)
+            if block and not mutated:
+                mutated = True
+                with open(destination, "ab") as stream:
+                    stream.write(b"concurrent change")
+            return block
+
+        def hash_with_concurrent_mutation(relative_path: bytes):
+            was_mutated = mutated
+            try:
+                with patch("mdma.targets.os.read", side_effect=mutate_during_read):
+                    return real_hash(relative_path)
+            except Exception as exc:
+                failures.append(str(exc))
+                raise
+            finally:
+                if mutated and not was_mutated:
+                    with open(destination, "wb") as stream:
+                        stream.write(original)
+
+        with patch.object(self.backend, "hash", side_effect=hash_with_concurrent_mutation):
+            result = resume_job(self.store, self.backend, self.job_id)
+
+        self.assertEqual(result.status, "incomplete")
+        self.assertEqual(result.confirmed_groups, 0)
+        self.assertTrue(any("changed while it was being hashed" in issue for issue in failures))
+        self.assertTrue(
+            any("changed while it was being hashed" in issue for issue in result.issues)
+        )
+        connection = self.store.connect()
+        try:
+            states = {
+                bytes(path): state
+                for path, state in connection.execute(
+                    "SELECT source_path, state FROM inventory_entries WHERE job_id=?",
+                    (self.job_id,),
+                )
+            }
+        finally:
+            connection.close()
+        self.assertEqual(states[mapping.source_rel], "failed")
+        with open(destination, "rb") as stream:
+            self.assertEqual(stream.read(), original)
+
     def _independent_job(self, name: str) -> tuple[str, str]:
         source_root = self.path(name)
         os.mkdir(source_root)

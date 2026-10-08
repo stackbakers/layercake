@@ -71,7 +71,7 @@ def _check_source_snapshot(path: str | bytes, fd: int, snapshot: SourceSnapshot)
 def hash_source(
     path: str | bytes, buffer_size: int = DEFAULT_BUFFER_SIZE
 ) -> SourceSnapshot:
-    """Read the complete source in bounded chunks and verify stable attributes."""
+    """Read and cross-check complete source hashes with bounded memory."""
     if buffer_size < 1:
         raise ValueError("buffer_size must be positive")
     fd = _open_source(path)
@@ -102,6 +102,22 @@ def hash_source(
             raise SourceChangedError("source changed while its initial hash was read")
         snapshot = SourceSnapshot.from_stat(before, digest.hexdigest())
         _check_source_snapshot(path, fd, snapshot)
+
+        # Filesystems with coarse timestamp resolution can report unchanged
+        # attributes for a same-size rewrite. A second full read detects a
+        # stable byte change that happened while the first digest was built.
+        os.lseek(fd, 0, os.SEEK_SET)
+        confirmation = hashlib.sha256()
+        confirmation_size = 0
+        while True:
+            block = os.read(fd, buffer_size)
+            if not block:
+                break
+            confirmation.update(block)
+            confirmation_size += len(block)
+        _check_source_snapshot(path, fd, snapshot)
+        if confirmation_size != snapshot.size or confirmation.hexdigest() != snapshot.sha256:
+            raise SourceChangedError("source bytes changed while its initial hash was read")
         return snapshot
     finally:
         os.close(fd)
