@@ -34,6 +34,58 @@ Each requested acceptance suite SHALL check its environment and feature prerequi
 - **WHEN** acceptance is requested for an absent service or extension implementation
 - **THEN** the result identifies the missing feature and does not count an environment readiness check as functional acceptance
 
+### Requirement: Optional developer-container orchestration
+
+The project SHALL support explicitly selected orchestration from the developer container using a supplied Docker daemon and KVM access for the suites that need them. Default startup SHALL require neither access. Both controller modes SHALL use the same acceptance scenarios and evidence criteria; an unavailable selected mode SHALL fail without silently switching modes.
+
+#### Scenario: Container controller selected
+
+- **WHEN** the operator enables the optional configuration with the capabilities required by the selected suite
+- **THEN** the suite can provision and control its owned test containers or VMs from the developer container and records the controller mode
+
+#### Scenario: Access not supplied
+
+- **WHEN** ordinary development starts without Docker daemon or KVM access
+- **THEN** core development remains available and container orchestration is not automatically enabled
+
+### Requirement: Verified controller capabilities and endpoints
+
+Controller readiness SHALL verify required daemon access, endpoint reachability, storage mappings and usable KVM acceleration under the configured user. A CLI binary or device node alone SHALL NOT establish readiness. Missing capabilities SHALL name the operator action and prevent dependent acceptance without an implicit emulation fallback.
+
+#### Scenario: Docker CLI without daemon access
+
+- **WHEN** the CLI is installed but the configured daemon cannot be reached or authorized
+- **THEN** Docker-dependent acceptance fails with the connection or permission prerequisite
+
+#### Scenario: KVM device exists but is unusable
+
+- **WHEN** KVM access or VM creation fails for the configured user
+- **THEN** VM acceptance reports the failure and does not silently use software emulation
+
+#### Scenario: Controller and daemon use different paths
+
+- **WHEN** a bind source is visible in the controller but cannot be verified on the daemon host
+- **THEN** provisioning rejects the mapping before writing test data
+
+### Requirement: Persistent and owned container-controlled guests
+
+Container-controlled VMs SHALL retain their disks, ownership records and results outside the container writable layer, prevent concurrent writers to a disk, and reconcile ownership after controller restart. Interruption tests SHALL stop only the selected guest and verify its exit before restarting its persistent disks. Uncertain ownership SHALL prevent destructive cleanup.
+
+#### Scenario: Controller recreated
+
+- **WHEN** the developer container is recreated with existing VM storage
+- **THEN** it preserves disks and evidence and checks ownership before starting or cleaning up a guest
+
+#### Scenario: Guest interruption selected
+
+- **WHEN** abrupt-restart acceptance interrupts one guest
+- **THEN** the controller remains available, records the guest exit and restarts the same test disks without replacing the scenario with a controller restart
+
+#### Scenario: Desktop guest without USB passthrough
+
+- **WHEN** Docker and KVM are available but a physical reader is not passed through
+- **THEN** desktop readiness and physical-media acceptance remain separately reported and the physical scenarios cannot pass
+
 ### Requirement: Isolated helper-free SSH acceptance
 
 The project SHALL provide an isolated real SSH test target without mdma, Python or rsync, using generated test credentials and trusted host keys. Acceptance SHALL exercise bash and zsh as server-side account shells, authentication failures and real connection loss, including a writer whose exit remains unproven.

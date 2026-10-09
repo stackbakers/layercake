@@ -20,7 +20,7 @@ These are implementation tasks, not completed by planning. Container and runner 
 
 - [ ] 3.1 Add the optional minimal SSH Dockerfile/Compose profile, generated per-run keys, isolated storage/network and bash/zsh test accounts; verify default startup omits it, both accounts authenticate with strict host-key checks and mdma/Python/rsync are unavailable on the server.
 - [ ] 3.2 Add the external-server fixture interface and adapt assertions that currently access server paths locally; verify shared import/index/verify/eligible flows against the remote service and preserve the fast localhost fixture suite.
-- [ ] 3.3 Add host-controlled connection interruption with a deterministic active-writer barrier and remote account-shell matrix; verify real mid-write connection loss, unknown/changed keys, unavailable credentials and publication/receipt acknowledgement loss with retained ambiguous attempts and fresh recovery.
+- [ ] 3.3 Add connection interruption from the selected controller with a deterministic active-writer barrier and remote account-shell matrix; verify real mid-write connection loss, unknown/changed keys, unavailable credentials and publication/receipt acknowledgement loss with retained ambiguous attempts and fresh recovery.
 - [ ] 3.4 Wire `test-ssh-remote`, owned-resource cleanup and host/controller setup documentation; verify a complete remote suite with no required skips and teardown that preserves unrelated project/home resources and reports live or ambiguous writers.
 
 ## 4. Disposable NFS environment and fixture lifecycle
@@ -44,7 +44,16 @@ These are implementation tasks, not completed by planning. Container and runner 
 - [ ] 6.3 Document desktop VM installation, test-package environment, reader passthrough, disposable cards, multi-partition/multi-slot selection and optional read-only private-camera fixtures; verify instructions distinguish simulated bus/static results from actual UDisks, user-service and extension acceptance.
 - [ ] 6.4 Validate readiness in the designated Ubuntu desktop session and record operator prerequisites plus feature availability; verify device/service/GNOME sections remain unaccepted until their implementations and real scenario results exist, and leave external readiness validation open if the session/hardware is unavailable.
 
-## 7. Integration verification
+## 7. Optional developer-container controller
 
-- [ ] 7.1 Run documented container and remote SSH setup/teardown end to end and check the default Compose privilege/mount configuration; verify reports show actual environments and successful required execution while a general run still explains optional external skips.
-- [ ] 7.2 Reconcile the delivered NFS, VM-restart and desktop readiness reports with the environment specification; verify every required infrastructure check has evidence, all blocked checks remain explicit/open, and no other feature change is marked accepted solely from infrastructure readiness.
+- [ ] 7.1 Add the optional tool-image target, Compose override and devcontainer selection for Docker CLI/Compose, QEMU, `/dev/kvm`, a supplied Docker socket and persistent VM storage; verify default configuration has no added access and opt-in startup works as the normal user with matching numeric groups and no privileged mode.
+- [ ] 7.2 Add explicit host/container controller selection and suite-specific daemon, endpoint, storage and KVM checks; verify CLI-only Docker, denied socket/device permissions, failed KVM VM creation and unavailable endpoints fail with actionable diagnostics and no controller or TCG fallback.
+- [ ] 7.3 Implement daemon-host path mapping, run-owned volume/network provisioning and controller-to-service endpoint discovery; verify differing workspace paths, local service connectivity, remote-context diagnostics and cleanup restricted to labelled test resources without disrupting the developer container.
+- [ ] 7.4 Add direct QEMU lifecycle control with QMP, private guest networking and separate management forwards; verify non-root accelerated server/client boot, actual NFS traffic between guests and guest-only interruption/restart with the same persistent disks while the controller remains responsive.
+- [ ] 7.5 Add persistent run manifests, per-disk writer locks and controller-restart reconciliation; verify duplicate guest startup is refused, disks/results survive container recreation and unknown ownership prevents destructive cleanup.
+- [ ] 7.6 Document host-side opt-in/recreation, device/socket groups, daemon authority, VM resources, graphical-console access and separate USB passthrough in `docs/test-environments.md`; verify the operator can follow setup and disable the override after safe teardown without losing evidence.
+
+## 8. Integration verification
+
+- [ ] 8.1 Run documented container and remote SSH setup/teardown end to end in both controller modes and check the default Compose privilege/mount configuration; verify reports show controller mode, actual environments and successful required execution while a general run still explains optional external skips.
+- [ ] 8.2 Reconcile the delivered NFS, VM-restart and desktop readiness reports with the environment specification for both controller modes; verify every required infrastructure check has evidence, all blocked checks remain explicit/open, and no other feature change is marked accepted solely from infrastructure readiness.

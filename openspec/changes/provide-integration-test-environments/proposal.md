@@ -9,6 +9,7 @@ The development container cannot reproduce the SSH, NFS, abrupt-restart and Ubun
 - Make the unprivileged development container self-sufficient for core, real localhost SSH, private D-Bus and GJS/static checks, with declared system packages and reproducible Python environment setup.
 - Implement the currently empty `make init` contract and preserve existing configuration while preparing Compose and development dependencies.
 - Add an optional minimal SSH test service without mdma, Python or rsync, covering real server-side bash/zsh shells, authentication failures and controlled connection interruption.
+- Add an opt-in developer-container controller with Docker CLI/Compose access to a supplied daemon and QEMU/KVM access through `/dev/kvm`, including explicit permissions, persistent VM storage and prerequisite checks.
 - Provide disposable Linux VM provisioning and runners for genuine NFS/SSH integration and abrupt-restart acceptance on persistent test storage.
 - Prepare an Ubuntu 26.04.1 GNOME 50 Wayland acceptance environment and operator instructions for UDisks, user-service and extension testing as those features become available.
 - Add explicit prerequisite checks and evidence reports that distinguish unavailable environments, missing feature implementations, optional skips and completed acceptance.
@@ -26,6 +27,6 @@ None. Import, target, device, service and extension safety contracts remain owne
 
 ## Impact
 
-`infra/`, `docker-compose.yml`, `.devcontainer/devcontainer.json`, `Makefile`, `.env.example`, development environment scripts, test runners/fixtures and test-environment documentation. Reuse the Python dev dependencies in `pyproject.toml`; add development-only OpenSSH, GNU utility, D-Bus, Gio and GJS tooling. External VM provisioning requires a user-provided virtualization host and disposable disks; physical device acceptance requires disposable media and a reader.
+`infra/`, `docker-compose.yml`, `.devcontainer/devcontainer.json`, `Makefile`, `.env.example`, development environment scripts, test runners/fixtures and test-environment documentation. Reuse the Python dev dependencies in `pyproject.toml`; add development-only OpenSSH, GNU utility, D-Bus, Gio and GJS tooling. VM provisioning requires user-provided virtualization support and disposable disks, either on an external host or through the opt-in developer-container controller; physical device acceptance requires disposable media and a reader.
 
-No production server setup, host bus/socket passthrough, privileged default container, automatic service/extension activation or implementation of pending desktop features. Infrastructure setup can proceed independently; each feature acceptance suite additionally requires its actual implementation. Existing acceptance task states are not changed by this proposal.
+No production server setup, host desktop-bus passthrough, privileged default container, nested Docker daemon, automatic service/extension activation or implementation of pending desktop features. Infrastructure setup can proceed independently; each feature acceptance suite additionally requires its actual implementation. Existing acceptance task states are not changed by this proposal.
