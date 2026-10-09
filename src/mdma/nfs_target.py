@@ -172,6 +172,16 @@ def _is_within(mount_point: bytes, path: bytes) -> bool:
     return bool(trimmed) and path.startswith(trimmed + b"/")
 
 
+def _mount_parent_chain(record: MountRecord, by_id: dict[int, MountRecord]) -> set[int]:
+    """Mount ids from ``record`` up to the namespace root of the table."""
+    chain = {record.mount_id}
+    current = by_id.get(record.parent_id)
+    while current is not None and current.mount_id not in chain:
+        chain.add(current.mount_id)
+        current = by_id.get(current.parent_id)
+    return chain
+
+
 def find_mount(records: list[MountRecord], path: bytes) -> MountRecord | None:
     """Return the mount record for the filesystem containing ``path``.
 
@@ -191,37 +201,51 @@ def find_mount(records: list[MountRecord], path: bytes) -> MountRecord | None:
     Visibility is checked along the whole ancestor chain. A mount point that is
     mounted over hides the subtree below it while the hidden entry keeps its
     unchanged identity, so an ambiguous ancestor is refused exactly like an
-    ambiguous mount path itself.
+    ambiguous mount path itself. The same holds for a mount that appears for
+    the first time on a previously unmounted parent directory: its id is not
+    part of the bound mount's parent chain, so the archive below it is no
+    longer visible and the binding is refused.
     """
     resolved = os.path.normpath(path)
     matches = [record for record in records if _is_within(record.mount_point, resolved)]
     if not matches:
         return None
+    by_id = {record.mount_id: record for record in records}
+    most_specific = max(len(record.mount_point) for record in matches)
+    target = next(record for record in matches if len(record.mount_point) == most_specific)
+    chain = _mount_parent_chain(target, by_id)
+
     covered_by: dict[bytes, list[MountRecord]] = {}
     for record in matches:
         covered_by.setdefault(record.mount_point, []).append(record)
+
     for mount_point in sorted(covered_by, key=lambda value: len(value)):
-        entries = covered_by[mount_point]
-        if len(entries) < 2:
-            continue
-        identifiers = ", ".join(
-            str(record.mount_id) for record in sorted(entries, key=lambda r: r.mount_id)
-        )
-        if mount_point == resolved:
+        entries = sorted(covered_by[mount_point], key=lambda r: r.mount_id)
+        identifiers = ", ".join(str(record.mount_id) for record in entries)
+        if len(entries) > 1:
+            if mount_point == resolved:
+                raise TargetError(
+                    "the configured mount path is covered by multiple mounts "
+                    f"(mount ids {identifiers}); an over-mounted path is "
+                    "ambiguous and is not used"
+                )
             raise TargetError(
-                "the configured mount path is covered by multiple mounts "
-                f"(mount ids {identifiers}); an over-mounted path is ambiguous "
-                "and is not used"
+                "the configured mount path is below "
+                f"{os.fsdecode(mount_point)!r}, which is covered by multiple "
+                f"mounts (mount ids {identifiers}); an over-mounted ancestor is "
+                "ambiguous and is not used"
             )
-        raise TargetError(
-            "the configured mount path is below "
-            f"{os.fsdecode(mount_point)!r}, which is covered by multiple mounts "
-            f"(mount ids {identifiers}); an over-mounted ancestor is ambiguous "
-            "and is not used"
-        )
-    most_specific = max(len(record.mount_point) for record in matches)
-    candidates = [record for record in matches if len(record.mount_point) == most_specific]
-    return candidates[0]
+        if mount_point == target.mount_point:
+            continue
+        entry = entries[0]
+        if entry.mount_id not in chain:
+            raise TargetError(
+                "the configured mount path is below "
+                f"{os.fsdecode(mount_point)!r}, which is mounted by mount id "
+                f"{entry.mount_id} outside the bound mount's parent chain; the "
+                "archive below it is not visible on this client"
+            )
+    return target
 
 
 @dataclass(frozen=True)

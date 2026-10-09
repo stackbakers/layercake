@@ -476,10 +476,12 @@ class NfsReconciliationCase(NfsCompositeCase):
         client = self.path("client")
         os.makedirs(client)
         bound = synthetic_mount(client)()[0]
-        # The parent mount of the bound archive ...
+        # The parent mount of the bound archive: the synthetic bound record
+        # names it as its parent, so the initial chain is complete and the
+        # archive is visible.
         ancestor_root = MountRecord(
-            mount_id=bound.mount_id - 5,
-            parent_id=36,
+            mount_id=bound.parent_id,
+            parent_id=bound.parent_id,
             device=bound.device,
             root=b"/",
             mount_point=os.fsencode(self.root),
@@ -494,12 +496,12 @@ class NfsReconciliationCase(NfsCompositeCase):
         )
         session.open()
         try:
-            # ... is mounted over again by a mount with a SMALLER id. The bound
-            # entry keeps its unchanged identity below the hidden subtree, so
-            # only the ancestor chain reveals the over-mount.
+            # ... is mounted over again by another mount. The bound entry keeps
+            # its unchanged identity below the hidden subtree, so the ancestor
+            # ambiguity is what reveals the over-mount.
             covering = MountRecord(
-                mount_id=bound.mount_id - 6,
-                parent_id=36,
+                mount_id=bound.parent_id - 1,
+                parent_id=bound.parent_id,
                 device=ancestor_root.device,
                 root=b"/",
                 mount_point=os.fsencode(self.root),
@@ -510,6 +512,42 @@ class NfsReconciliationCase(NfsCompositeCase):
             )
             reader.stack(covering)
             with self.assertRaisesRegex(TargetError, "over-mounted ancestor"):
+                session.revalidate()
+        finally:
+            session.close()
+
+
+    def test_first_time_mounted_ancestor_stops_confirmation(self) -> None:
+        from mdma.nfs_target import NfsMountSession
+
+        client = self.path("client")
+        os.makedirs(client)
+        bound = synthetic_mount(client)()[0]
+        # Only the archive is mounted: the parent directory is a plain
+        # directory, so no ancestor entry exists yet.
+        reader = MutableReader(bound)
+        session = NfsMountSession(
+            self.profile(mount_path=client, server_root=client), reader
+        )
+        session.open()
+        try:
+            # A filesystem is mounted on the parent directory for the first
+            # time. Its mount id is not part of the bound mount's parent
+            # chain, so the archive below it is no longer visible and the
+            # binding must be refused before anything is confirmed.
+            new_parent = MountRecord(
+                mount_id=bound.mount_id - 7,
+                parent_id=36,
+                device=bound.device,
+                root=b"/",
+                mount_point=os.fsencode(self.root),
+                mount_options=bound.mount_options,
+                filesystem_type=bound.filesystem_type,
+                source=b"new-server:/srv/parent",
+                super_options=bound.super_options,
+            )
+            reader.stack(new_parent)
+            with self.assertRaisesRegex(TargetError, "not visible on this client"):
                 session.revalidate()
         finally:
             session.close()

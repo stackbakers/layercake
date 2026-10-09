@@ -182,8 +182,12 @@ reuses them, so mdma never ranks stacked mounts by identifier or list order:
 a path covered by more than one mount is refused as ambiguous, naming every
 mount ID, and so is a path whose **ancestor** mount point is covered by more
 than one mount — an over-mounted parent hides the bound archive below it while
-its own entry keeps an unchanged identity. The refusal applies whether the
-path is already covered at `init-target` or is mounted over during a run.
+its own entry keeps an unchanged identity. The same applies when a filesystem
+is mounted for the first time on a previously unmounted parent directory: that
+mount's ID is outside the bound mount's parent chain, so the archive below it
+is no longer visible on the client and the binding is refused. The refusal
+applies whether the path is already covered at `init-target` or is mounted
+over during a run.
 
 Media bytes are written and closed through the NFS mount, then synchronized,
 fully hashed and published without replacement through the authoritative SSH

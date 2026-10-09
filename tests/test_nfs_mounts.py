@@ -17,10 +17,10 @@ MOUNTINFO = b"\n".join(
     [
         b"36 28 0:31 / / rw,relatime shared:1 - overlay overlay rw,lowerdir=/x",
         b"110 36 0:52 / /mnt rw,relatime shared:1 - ext4 /dev/sda1 rw",
-        b"200 36 0:64 / /mnt/archive rw,relatime - nfs4 nfs-server:/srv/archive rw,addr=10.0.0.5",
+        b"200 110 0:64 / /mnt/archive rw,relatime - nfs4 nfs-server:/srv/archive rw,addr=10.0.0.5",
         b"210 36 0:65 / /mnt/space\\040archive rw,relatime - nfs nfs2:/srv/a\\040b rw",
-        b"220 36 0:66 /sub /mnt/archive/sub rw,relatime - nfs4 nfs-server:/srv/archive rw",
-        b"230 36 0:67 / /mnt/soft rw,relatime - nfs4 nfs-server:/srv/soft rw,soft",
+        b"220 200 0:66 /sub /mnt/archive/sub rw,relatime - nfs4 nfs-server:/srv/archive rw",
+        b"230 110 0:67 / /mnt/soft rw,relatime - nfs4 nfs-server:/srv/soft rw,soft",
         b"240 36 0:68 / /mnt/softerr ro,relatime - nfs nfs-server:/srv/softerr ro,softerr",
     ]
 )
@@ -75,12 +75,12 @@ STACKED = b"\n".join(
     [
         b"36 28 0:31 / / rw,relatime shared:1 - overlay overlay rw,lowerdir=/x",
         b"110 36 0:52 / /mnt rw,relatime shared:1 - ext4 /dev/sda1 rw",
-        b"200 36 0:64 / /mnt/archive rw,relatime - nfs4 nfs-server:/srv/archive rw",
-        b"230 36 0:67 / /mnt/soft rw,relatime - nfs4 nfs-server:/srv/soft rw,soft",
+        b"200 110 0:64 / /mnt/archive rw,relatime - nfs4 nfs-server:/srv/archive rw",
+        b"230 110 0:67 / /mnt/soft rw,relatime - nfs4 nfs-server:/srv/soft rw,soft",
         # The same path mounted over again: the older entry is hidden and must
         # never be selected over the actually visible one.
-        b"300 36 0:70 / /mnt/archive rw,relatime - nfs4 old-server:/srv/hidden rw",
-        b"301 36 0:71 / /mnt/archive rw,relatime - nfs4 nfs-server:/srv/visible rw",
+        b"300 110 0:70 / /mnt/archive rw,relatime - nfs4 old-server:/srv/hidden rw",
+        b"301 110 0:71 / /mnt/archive rw,relatime - nfs4 nfs-server:/srv/visible rw",
     ]
 )
 
@@ -121,13 +121,44 @@ STACKED_ANCESTOR = b"\n".join(
     [
         b"36 28 0:31 / / rw,relatime shared:1 - overlay overlay rw,lowerdir=/x",
         b"110 36 0:52 / /mnt rw,relatime shared:1 - ext4 /dev/sda1 rw",
-        b"200 36 0:64 / /mnt/archive rw,relatime - nfs4 nfs-server:/srv/archive rw",
+        b"200 110 0:64 / /mnt/archive rw,relatime - nfs4 nfs-server:/srv/archive rw",
         # /mnt is mounted over again by a mount with a SMALLER id: the archive
         # below it keeps its unchanged identity, so only the ancestor chain
         # reveals the over-mount.
         b"109 36 0:70 / /mnt rw,relatime - ext4 /dev/sdb1 rw",
     ]
 )
+
+
+NEW_ANCESTOR_MOUNTED = b"\n".join(
+    [
+        b"36 28 0:31 / / rw,relatime shared:1 - overlay overlay rw,lowerdir=/x",
+        # /mnt was NOT a mount when the archive was bound: its parent is the
+        # root mount, and every mount path stays unique.
+        b"200 36 0:64 / /mnt/archive rw,relatime - nfs4 nfs-server:/srv/archive rw",
+        # A filesystem is mounted on /mnt for the first time, hiding the
+        # archive below it although no duplicate entry exists.
+        b"310 36 0:70 / /mnt rw,relatime - ext4 /dev/sdb1 rw",
+    ]
+)
+
+
+class NewlyMountedAncestorCase(unittest.TestCase):
+    """A first-time-mounted ancestor hides the bound archive below it."""
+
+    def test_first_time_mounted_ancestor_is_rejected(self) -> None:
+        with self.assertRaisesRegex(TargetError, "not visible on this client"):
+            find_mount(parse_mountinfo(NEW_ANCESTOR_MOUNTED), b"/mnt/archive/photo.bin")
+
+    def test_the_rejection_names_the_new_ancestor_mount(self) -> None:
+        with self.assertRaisesRegex(TargetError, r"'/mnt'.*mount id 310"):
+            find_mount(parse_mountinfo(NEW_ANCESTOR_MOUNTED), b"/mnt/archive/photo.bin")
+
+    def test_before_the_mount_the_archive_is_still_visible(self) -> None:
+        without = b"\n".join(NEW_ANCESTOR_MOUNTED.split(b"\n")[:2])
+        chosen = find_mount(parse_mountinfo(without), b"/mnt/archive/photo.bin")
+        self.assertIsNotNone(chosen)
+        self.assertEqual(chosen.mount_id, 200)
 
 
 class StackedAncestorCase(unittest.TestCase):
