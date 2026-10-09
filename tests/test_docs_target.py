@@ -75,7 +75,9 @@ class DocsTargetCase(BaseCase):
             "the cancellation remains pending",
             "unprivileged development container cannot mount NFS",
             "the controller itself issues no NFS syscall",
-            "filesystem device against the pinned mount",
+            "kernel mount identity (its mount ID) against the pinned mount",
+            "rejected even when it shares the filesystem device",
+            "must name the real mount point rather than a symlink to it",
             "replaced mid-run stops the confirmation",
             "rolled back completely so a failed mount leaves no export entry",
         ):

@@ -33,7 +33,9 @@ from mdma.local_target import (
     parse_target_identity,
 )
 from mdma.nfs_worker import (
+    NfsWorkerPendingError,
     NfsWorkerSupervisor,
+    fd_mount_id,
     open_root_worker,
     read_worker,
     stage_worker,
@@ -174,9 +176,12 @@ def find_mount(records: list[MountRecord], path: bytes) -> MountRecord | None:
     """Return the mount record for the filesystem containing ``path``.
 
     The most specific (longest) matching mount point wins, matching the
-    kernel's own containment rules.
+    kernel's own containment rules. The path is normalized lexically only: the
+    controller must not resolve symlinks (which would ``lstat`` the NFS path
+    and could block on a hard mount), so a mount path is required to be the
+    real mount point rather than a symlink to it.
     """
-    resolved = os.path.realpath(path)
+    resolved = os.path.normpath(path)
     matches = [record for record in records if _is_within(record.mount_point, resolved)]
     if not matches:
         return None
@@ -331,7 +336,7 @@ class NfsMountSession:
         self._reader = mountinfo_reader or read_mountinfo
         self._worker = worker
         self._root_fd: int | None = None
-        self._root_dev: int | None = None
+        self._root_mount_id: int | None = None
         self._identity: tuple | None = None
         self.binding: NfsMountBinding | None = None
 
@@ -346,10 +351,17 @@ class NfsMountSession:
         if self._worker is not None:
             # The mount is opened in a supervised worker so a hard-mount
             # outage cannot block the controller; the descriptor is handed
-            # back with SCM_RIGHTS and pinned for the run.
+            # back with SCM_RIGHTS and pinned for the run. No controller-side
+            # fstat is performed: the worker already verified device and mount
+            # identity, and any NFS metadata syscall could block.
             fd, _frame = self._worker.run(
                 open_root_worker,
-                (self.profile.mount_path, self.profile.relative_root, record.device),
+                (
+                    self.profile.mount_path,
+                    self.profile.relative_root,
+                    record.device,
+                    record.mount_id,
+                ),
                 "open-root",
                 pass_fd=True,
             )
@@ -357,7 +369,7 @@ class NfsMountSession:
         else:
             fd = _open_root_direct(self.profile, record)
         self._root_fd = fd
-        self._root_dev = os.fstat(fd).st_dev
+        self._root_mount_id = record.mount_id
         return self
 
     def is_open(self) -> bool:
@@ -389,10 +401,10 @@ class NfsMountSession:
         if self._root_fd is not None:
             os.close(self._root_fd)
             self._root_fd = None
-            self._root_dev = None
+            self._root_mount_id = None
 
     def _open_relative_raw(self, relative: bytes, flags: int, mode: int = 0o600) -> int:
-        if self._root_fd is None or self._root_dev is None:
+        if self._root_fd is None or self._root_mount_id is None:
             raise TargetError("NFS mount session is not open")
         parts = relative.split(b"/")
         if any(part in (b"", b".", b"..") for part in parts):
@@ -405,11 +417,13 @@ class NfsMountSession:
                 if not last:
                     open_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
                 child = os.open(part, open_flags | os.O_NOFOLLOW, mode, dir_fd=fd)
-                if os.fstat(child).st_dev != self._root_dev:
+                # Mount identity, not device equality: nested bind mounts of
+                # the same filesystem share a device but are distinct mounts.
+                if fd_mount_id(child) != self._root_mount_id:
                     os.close(child)
                     raise TargetError(
-                        "NFS path crosses a filesystem boundary; a nested mount "
-                        "is not part of the bound archive"
+                        "NFS path crosses a mount boundary; a nested or bind "
+                        "mount is not part of the bound archive"
                     )
                 os.close(fd)
                 fd = child
@@ -433,30 +447,36 @@ def _open_root_direct(profile: NfsTargetProfile, record: MountRecord) -> int:
     """Open the mount root in-process, verifying the expected filesystem.
 
     Used only when no worker supervisor is supplied (direct sessions and
-    tests). The opened descriptor's device must match the mount's device, so a
-    path that was unmounted between validation and open is rejected instead of
-    falling back to the underlying directory.
+    tests). The opened descriptor's device and mount identity must match the
+    mount's, so a path that was unmounted or replaced between validation and
+    open is rejected instead of falling back to the underlying directory.
     """
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
     try:
         fd = os.open(profile.mount_path, flags)
     except OSError as exc:
         raise TargetError(f"NFS mount path cannot be opened: {exc}") from exc
-    root_device = os.fstat(fd).st_dev
+    root_stat = os.fstat(fd)
+    root_mount_id = fd_mount_id(fd)
     try:
-        opened = f"{os.major(root_device)}:{os.minor(root_device)}"
+        opened = f"{os.major(root_stat.st_dev)}:{os.minor(root_stat.st_dev)}"
         if opened != record.device:
             raise TargetError(
                 "NFS mount path is not on the expected filesystem; refusing to "
                 "treat a nested or unmounted path as the export"
             )
+        if root_mount_id is None or root_mount_id != record.mount_id:
+            raise TargetError(
+                "NFS mount path is not the expected mount; refusing to treat a "
+                "nested or unmounted path as the export"
+            )
         for part in profile.relative_root.split(b"/") if profile.relative_root else ():
             child = os.open(part, flags, dir_fd=fd)
-            if os.fstat(child).st_dev != root_device:
+            if fd_mount_id(child) != root_mount_id:
                 os.close(child)
                 raise TargetError(
-                    "NFS relative root crosses a filesystem boundary; a nested "
-                    "mount is not part of the bound archive"
+                    "NFS relative root crosses a mount boundary; a nested or "
+                    "bind mount is not part of the bound archive"
                 )
             os.close(fd)
             fd = child
@@ -702,6 +722,22 @@ class NfsTargetBackend:
             return None
         return parse_target_identity(data)
 
+    def _release_probe(self, job_id: str, attempt_id: str, staging: bytes) -> None:
+        """Best-effort cleanup of an owned probe; never mask the caller's error.
+
+        A probe whose writer result is unproven, or that has an ambiguous
+        result, is left for safe reconciliation instead of raising from the
+        cleanup path.
+        """
+        try:
+            self._ssh.release_staging(staging)
+        except (TargetError, OSError):
+            pass
+        try:
+            self._ssh.cleanup_owned_staging(job_id, attempt_id)
+        except (TargetError, OSError):
+            pass
+
     def _forward_probe(self, session: NfsMountSession) -> None:
         """Write a nonce through NFS and read it back through SSH."""
         nonce = os.urandom(32).hex().encode("ascii")
@@ -709,6 +745,7 @@ class NfsTargetBackend:
         attempt_id = str(uuid.uuid4())
         staging = self._ssh.create_staging(job_id, attempt_id)
         relative = self._relative(staging)
+        pending = False
         try:
             try:
                 self._write_client(relative, nonce)
@@ -717,6 +754,9 @@ class NfsTargetBackend:
                     "NFS mount and SSH server root address different targets; "
                     "the SSH-created staging path is not visible through the mount"
                 ) from exc
+            except NfsWorkerPendingError:
+                pending = True
+                raise
             # A no-op append records an observed writer result for staging
             # cleanup; the byte content is unchanged.
             self._ssh.write(staging, b"")
@@ -727,8 +767,10 @@ class NfsTargetBackend:
                     "mount and the SSH server root may address different targets"
                 )
         finally:
-            self._ssh.release_staging(staging)
-            self._ssh.cleanup_owned_staging(job_id, attempt_id)
+            # A pending worker may still hold and write the probe, so it is
+            # retained; cleanup must never replace the pending error.
+            if not pending:
+                self._release_probe(job_id, attempt_id, staging)
 
     def _reverse_probe(self, session: NfsMountSession) -> None:
         """Write a nonce through SSH and read it back through NFS."""
@@ -737,6 +779,7 @@ class NfsTargetBackend:
         attempt_id = str(uuid.uuid4())
         staging = self._ssh.create_staging(job_id, attempt_id)
         relative = self._relative(staging)
+        pending = False
         try:
             self._ssh.write(staging, nonce)
             self._ssh.flush(staging)
@@ -747,14 +790,17 @@ class NfsTargetBackend:
                     "SSH server root and NFS mount address different targets; "
                     "the SSH-written staging path is not visible through the mount"
                 ) from exc
+            except NfsWorkerPendingError:
+                pending = True
+                raise
             if data != nonce:
                 raise TargetError(
                     "SSH write was not visible through the NFS mount; the NFS "
                     "mount and the SSH server root may address different targets"
                 )
         finally:
-            self._ssh.release_staging(staging)
-            self._ssh.cleanup_owned_staging(job_id, attempt_id)
+            if not pending:
+                self._release_probe(job_id, attempt_id, staging)
 
     def challenge_routes(self) -> str:
         """Prove both routes address the initialized target before a mutating run."""

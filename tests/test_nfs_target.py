@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 from mdma.nfs_target import (
     MountRecord,
+    NfsMountSession,
     NfsTargetBackend,
     NfsTargetProfile,
     diagnose_nfs_target,
@@ -28,6 +29,7 @@ from mdma.nfs_worker import (
     NfsWorkerPendingError,
     NfsWorkerSupervisor,
     STALL_ENV,
+    fd_mount_id,
     force_stop,
     wait_for_exit,
 )
@@ -66,12 +68,17 @@ def synthetic_mount(
     filesystem_type: str = "nfs4",
     options: str = "rw",
 ) -> object:
-    # The record's device must match the real filesystem device of the
-    # directory standing in for the mount, so the worker/controller
-    # filesystem-boundary check accepts it.
-    target_stat = os.stat(mount_point)
+    # The record must carry the real mount ID and device of the directory
+    # standing in for the mount, so the worker/controller mount-identity and
+    # device checks accept it while the filesystem type and export are faked.
+    directory_fd = os.open(mount_point, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        mount_id = fd_mount_id(directory_fd)
+        target_stat = os.fstat(directory_fd)
+    finally:
+        os.close(directory_fd)
     record = MountRecord(
-        mount_id=200,
+        mount_id=mount_id if mount_id is not None else 1,
         parent_id=36,
         device=f"{os.major(target_stat.st_dev)}:{os.minor(target_stat.st_dev)}",
         root=b"/",
@@ -293,6 +300,48 @@ class NfsIsolationCase(NfsCompositeCase):
             with self.assertRaises(NfsWorkerPendingError) as caught:
                 backend._read_client(b".mdma/target.json")
         _stalled_pid(self, caught.exception)
+        backend.close()
+
+    def test_pending_probe_error_is_not_masked_by_cleanup(self) -> None:
+        reader = synthetic_mount(self.target_root)
+        self.initialize(self.profile(), reader)
+        backend = self.backend_on(reader)
+        backend.open_session()  # mount open completes before the stall begins
+        # A stalled worker during a route probe must surface as pending, and
+        # probe cleanup must not replace it with a different error or release
+        # the active attempt.
+        with patch.dict(os.environ, {STALL_ENV: "5"}):
+            with self.assertRaises(NfsWorkerPendingError) as caught:
+                backend.challenge_routes()
+        self.assertTrue(caught.exception.cancellation_pending)
+        _stalled_pid(self, caught.exception)
+        backend.close()
+
+    def test_mount_lookup_does_not_resolve_the_nfs_path(self) -> None:
+        reader = synthetic_mount(self.target_root)
+        session = NfsMountSession(self.profile(), reader)
+        with patch(
+            "mdma.nfs_target.os.path.realpath",
+            side_effect=AssertionError("the NFS path must not be resolved"),
+        ):
+            record = session._validate()
+        self.assertEqual(record.mount_point, os.fsencode(self.target_root))
+
+    def test_controller_performs_no_metadata_access_on_open(self) -> None:
+        reader = synthetic_mount(self.target_root)
+        backend = self.backend_on(reader)
+        calls = {"count": 0}
+        real_fstat = os.fstat
+
+        def counting_fstat(fd):
+            calls["count"] += 1
+            return real_fstat(fd)
+
+        with patch("os.fstat", counting_fstat):
+            backend.open_session()
+        # The worker (a separate process) does its own fstat; the controller
+        # must not touch the pinned descriptor's metadata.
+        self.assertEqual(calls["count"], 0)
         backend.close()
 
     def test_mount_change_after_staging_stops_publication(self) -> None:

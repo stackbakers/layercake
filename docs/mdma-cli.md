@@ -170,10 +170,14 @@ missing mountpoint as a plain local directory and never writes below an
 unmounted mountpoint. The mount binding is re-checked before server-side
 synchronization, hashing, publication and receipt creation, so a mount that is
 replaced mid-run stops the confirmation instead of letting the SSH-side commit
-succeed. Every relative open also verifies the opened descriptor's filesystem
-device against the pinned mount, so a nested mount below the archive (for
-example one mounted over `.mdma/staging`) is rejected instead of receiving
-writes that belong to the bound archive.
+succeed. Every relative open and the mount open also verify the opened
+descriptor's kernel mount identity (its mount ID) against the pinned mount, so
+a nested or bind mount below the archive (for example one mounted over
+`.mdma/staging`) is rejected even when it shares the filesystem device,
+instead of receiving writes that belong to the bound archive. Because mdma
+never resolves the NFS path in the controller (resolving would `lstat` the NFS
+path and could block on a hard mount), the mount path must name the real mount
+point rather than a symlink to it.
 
 Media bytes are written and closed through the NFS mount, then synchronized,
 fully hashed and published without replacement through the authoritative SSH

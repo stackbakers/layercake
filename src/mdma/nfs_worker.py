@@ -76,8 +76,32 @@ def _emit(connection, event: str, **fields: Any) -> None:
     connection.send({"schema": SCHEMA, "version": VERSION, "event": event, **fields})
 
 
-def _same_filesystem(fd: int, root_device: int) -> bool:
-    return os.fstat(fd).st_dev == root_device
+def fd_mount_id(fd: int) -> int | None:
+    """Return the kernel mount ID of an open descriptor via ``/proc``.
+
+    Reading ``/proc/self/fdinfo`` is a local operation that never touches the
+    NFS server, so it is safe in the controller or in a worker. The mount ID
+    distinguishes bind mounts that share a device number but are distinct
+    mounts, which a device comparison alone cannot detect.
+    """
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as stream:
+            for line in stream:
+                if line.startswith("mnt_id:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _require_same_mount(root_mount_id: int | None, child_fd: int) -> None:
+    """Reject a child descriptor that is not on the pinned mount."""
+    child_mount_id = fd_mount_id(child_fd)
+    if root_mount_id is None or child_mount_id is None or child_mount_id != root_mount_id:
+        raise TargetError(
+            "NFS path crosses a mount boundary; a nested or bind mount is not "
+            "part of the bound archive"
+        )
 
 
 def _open_relative(root_fd: int, relative: bytes, flags: int, mode: int = 0o600) -> int:
@@ -85,19 +109,20 @@ def _open_relative(root_fd: int, relative: bytes, flags: int, mode: int = 0o600)
     parts = relative.split(b"/")
     if not relative or any(part in (b"", b".", b"..") for part in parts):
         raise TargetError("NFS worker relative path must be normalized")
-    root_device = os.fstat(root_fd).st_dev
+    root_mount_id = fd_mount_id(root_fd)
+    if root_mount_id is None:
+        raise TargetError("cannot verify the mount identity of the pinned root")
     fd = os.dup(root_fd)
     try:
         for index, part in enumerate(parts):
             last = index == len(parts) - 1
             open_flags = flags if last else (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
             child = os.open(part, open_flags | os.O_NOFOLLOW, mode, dir_fd=fd)
-            if not _same_filesystem(child, root_device):
+            try:
+                _require_same_mount(root_mount_id, child)
+            except TargetError:
                 os.close(child)
-                raise TargetError(
-                    "NFS path crosses a filesystem boundary; a nested mount is "
-                    "not part of the bound archive"
-                )
+                raise
             os.close(fd)
             fd = child
         return fd
@@ -106,29 +131,36 @@ def _open_relative(root_fd: int, relative: bytes, flags: int, mode: int = 0o600)
         raise
 
 
-def _open_root(mount_path: bytes, relative_root: bytes, expected_device: str) -> int:
-    """Open the mount root in a worker, verifying it is the expected filesystem."""
+def _open_root(
+    mount_path: bytes, relative_root: bytes, expected_device: str, expected_mount_id: int
+) -> int:
+    """Open the mount root in a worker, verifying device and mount identity."""
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
     try:
         fd = os.open(mount_path, flags)
     except OSError as exc:
         raise TargetError(f"NFS mount path cannot be opened: {exc}") from exc
-    root_device = os.fstat(fd).st_dev
     try:
-        opened = f"{os.major(root_device)}:{os.minor(root_device)}"
+        stat_result = os.fstat(fd)
+        opened = f"{os.major(stat_result.st_dev)}:{os.minor(stat_result.st_dev)}"
         if opened != expected_device:
             raise TargetError(
                 "NFS mount path is not on the expected filesystem; refusing to "
                 "treat a nested or unmounted path as the export"
             )
+        root_mount_id = fd_mount_id(fd)
+        if root_mount_id is None or root_mount_id != expected_mount_id:
+            raise TargetError(
+                "NFS mount path is not the expected mount; refusing to treat a "
+                "nested or unmounted path as the export"
+            )
         for part in relative_root.split(b"/") if relative_root else ():
             child = os.open(part, flags, dir_fd=fd)
-            if not _same_filesystem(child, root_device):
+            try:
+                _require_same_mount(root_mount_id, child)
+            except TargetError:
                 os.close(child)
-                raise TargetError(
-                    "NFS relative root crosses a filesystem boundary; a nested "
-                    "mount is not part of the bound archive"
-                )
+                raise
             os.close(fd)
             fd = child
         return fd
@@ -272,13 +304,17 @@ def read_worker(connection, root_fd: int, relative: bytes) -> None:
 
 
 def open_root_worker(
-    connection, mount_path: bytes, relative_root: bytes, expected_device: str
+    connection,
+    mount_path: bytes,
+    relative_root: bytes,
+    expected_device: str,
+    expected_mount_id: int,
 ) -> None:
     """Open the mount root in a worker and hand the descriptor to the controller."""
     fd = -1
     try:
         _stall()
-        fd = _open_root(mount_path, relative_root, expected_device)
+        fd = _open_root(mount_path, relative_root, expected_device, expected_mount_id)
         connection.send_fd(fd)
         _emit(connection, "result", status="ok")
     except BaseException as exc:  # noqa: BLE001 - transported to the controller

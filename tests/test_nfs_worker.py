@@ -127,20 +127,26 @@ class NfsWorkerCase(BaseCase):
                 "stage",
             )
 
-    def test_open_relative_rejects_crossing_a_filesystem_boundary(self) -> None:
+    def test_open_relative_rejects_crossing_a_mount_boundary(self) -> None:
         nested = os.path.join(self.root, "sub")
         os.makedirs(nested)
         fd = os.open(self.root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
         try:
-            # A nested mount would report a different device for the child; the
-            # worker must refuse to keep opening relative to it.
-            with patch.object(nfs_worker, "_same_filesystem", return_value=False):
-                with self.assertRaisesRegex(TargetError, "filesystem boundary"):
+            # A nested bind mount shares the device but has a different mount
+            # ID; the worker must refuse to keep opening relative to it.
+            calls = {"count": 0}
+
+            def fake_mount_id(_fd: int) -> int:
+                calls["count"] += 1
+                return 5 if calls["count"] == 1 else 6
+
+            with patch.object(nfs_worker, "fd_mount_id", fake_mount_id):
+                with self.assertRaisesRegex(TargetError, "mount boundary"):
                     nfs_worker._open_relative(fd, b"sub", os.O_RDONLY)
         finally:
             os.close(fd)
 
-    def test_open_relative_accepts_the_same_filesystem(self) -> None:
+    def test_open_relative_accepts_the_same_mount(self) -> None:
         nested = os.path.join(self.root, "sub")
         os.makedirs(nested)
         with open(os.path.join(nested, "file"), "wb") as stream:
