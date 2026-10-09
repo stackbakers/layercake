@@ -1,0 +1,50 @@
+# Tasks
+
+These are implementation tasks, not completed by planning. Container and runner work can start with the existing core/SSH/NFS implementations. Desktop environment preparation does not depend on unfinished desktop features; their functional acceptance does. Leave blocked external validation tasks unchecked and report the missing host/hardware rather than accepting mock results. Preserve other changes and their task states.
+
+## 1. Container and environment bootstrap
+
+- [ ] 1.1 Add explicit OpenSSH, bash/zsh, GNU utilities, private D-Bus, Gio, GJS and ZIP packages and sshd runtime prerequisites to the development image; verify a host-side rebuild and non-root localhost SSH authentication smoke test without added container privileges.
+- [ ] 1.2 Implement `.venv` core bootstrap and distribution-Python `.venv-desktop` bootstrap with system-site-packages, reusing existing dev extras; verify repeated setup, pytest/ruff availability, ExifTool execution and Gio imports while keeping core imports independent of Gio.
+- [ ] 1.3 Add a secret-free `.env.example`, a non-overwriting `make init`, explicit `DEV_SERVICE`, bootstrap Make targets and devcontainer post-create integration; verify fresh initialization, unchanged existing configuration, invalid-value diagnostics and `docker compose config --quiet`.
+- [ ] 1.4 Document host build versus in-container bootstrap/test steps and supplied base-image/account requirements, and ignore generated venv/results paths; verify the documented setup from a clean checkout with the designated base image and run core regression/lint checks through the chosen interpreter.
+
+## 2. Mandatory suite execution and evidence
+
+- [ ] 2.1 Implement the explicit suite registry, read-only `test-env` readiness reporting and strict acceptance runner; verify missing tools/features, class-level skips, zero cases and skipped mandatory scenarios all produce distinct nonzero outcomes, while labelled optional exclusions do not claim acceptance.
+- [ ] 2.2 Add `test-core` and required localhost `test-ssh` commands while preserving existing general test commands; verify core includes synthetic NFS regressions, SSH runs real server tests, and deliberately hiding sshd fails required SSH acceptance.
+- [ ] 2.3 Implement versioned JSON/human reports with revision/worktree identity, allowlisted environment details, scenario results and cleanup status; verify schema consistency and redaction using synthetic credential-bearing input without recording actual secrets.
+- [ ] 2.4 Document suite scopes, report meanings and operator actions in `docs/test-environments.md`; verify prerequisite-only runs and incomplete manual checklists cannot be reported as full feature acceptance.
+
+## 3. Minimal remote SSH acceptance
+
+- [ ] 3.1 Add the optional minimal SSH Dockerfile/Compose profile, generated per-run keys, isolated storage/network and bash/zsh test accounts; verify default startup omits it, both accounts authenticate with strict host-key checks and mdma/Python/rsync are unavailable on the server.
+- [ ] 3.2 Add the external-server fixture interface and adapt assertions that currently access server paths locally; verify shared import/index/verify/eligible flows against the remote service and preserve the fast localhost fixture suite.
+- [ ] 3.3 Add host-controlled connection interruption with a deterministic active-writer barrier and remote account-shell matrix; verify real mid-write connection loss, unknown/changed keys, unavailable credentials and publication/receipt acknowledgement loss with retained ambiguous attempts and fresh recovery.
+- [ ] 3.4 Wire `test-ssh-remote`, owned-resource cleanup and host/controller setup documentation; verify a complete remote suite with no required skips and teardown that preserves unrelated project/home resources and reports live or ambiguous writers.
+
+## 4. Disposable NFS environment and fixture lifecycle
+
+- [ ] 4.1 Add designated-disposable-VM checks, server/client guest provisioning scripts and owned run manifests with matching test-user identities; verify NFS kernel/services/client tooling, real hard-mount identity and SSH access to the same archive without running mdma as root.
+- [ ] 4.2 Replace whole-file export restoration with owned export entries and transactional setup/cleanup in the privileged NFS fixture; verify partial startup failures, unrelated export preservation, missing effective privileges and retained backing directories after busy regular unmount or unproven worker exit.
+- [ ] 4.3 Add an externally provisioned NFS/SSH fixture alongside the existing loopback baseline and wire strict `test-nfs`; verify genuine mounts and complete import/resume/index/verify/eligible flows, with synthetic tests excluded from real acceptance counts.
+- [ ] 4.4 Add VM-controller scenarios for missing/replaced mounts, wrong mappings, rejected soft mounts, same-size server corruption, SSH loss and actual hard-mount outage; verify withheld confirmation, responsive control, retained source claims and safe recovery after server connectivity is restored.
+- [ ] 4.5 Document QEMU/KVM/libvirt host setup, equivalent manual VM setup, private network/export mappings and outage recovery in `docs/test-environments.md`; verify the VM runbook produces actual NFS evidence with no required skips, or leave this verification open with explicit missing host prerequisites.
+
+## 5. Abrupt VM restart acceptance
+
+- [ ] 5.1 Provide a persistent test-disk/source/state layout, boundary-observation harness and external abrupt-stop/restart controller with owned-resource checks; verify a disposable VM retains the same test disks and the report records filesystem/hypervisor/cache details rather than relying on shared folders.
+- [ ] 5.2 Wire `test-powerloss` and exercise publication, target-receipt and local-commit interruption boundaries; verify unchanged source hashes, no overwritten existing files, receipt/journal reconciliation and fresh verification before confirmation after each restart.
+- [ ] 5.3 Document exact operator steps, sanitized evidence capture and the VM-versus-physical-power-loss limitation; verify the delivered procedure and keep actual VM validation open when the host is unavailable rather than substituting process-kill tests.
+
+## 6. Private D-Bus and Ubuntu desktop preparation
+
+- [ ] 6.1 Add isolated session/system-test-bus readiness and teardown checks using the Gio venv without host bus passthrough; verify private services and subprocesses can connect and are cleaned up, and missing feature contract cases fail `test-dbus` explicitly.
+- [ ] 6.2 Add Ubuntu 26.04.1/GNOME 50/Wayland readiness reporting and a feature-indexed `test-desktop` checklist/runner; verify supported-session checks, unsupported versions, missing implementations and incomplete required scenarios, without enabling any service or extension automatically.
+- [ ] 6.3 Document desktop VM installation, test-package environment, reader passthrough, disposable cards, multi-partition/multi-slot selection and optional read-only private-camera fixtures; verify instructions distinguish simulated bus/static results from actual UDisks, user-service and extension acceptance.
+- [ ] 6.4 Validate readiness in the designated Ubuntu desktop session and record operator prerequisites plus feature availability; verify device/service/GNOME sections remain unaccepted until their implementations and real scenario results exist, and leave external readiness validation open if the session/hardware is unavailable.
+
+## 7. Integration verification
+
+- [ ] 7.1 Run documented container and remote SSH setup/teardown end to end and check the default Compose privilege/mount configuration; verify reports show actual environments and successful required execution while a general run still explains optional external skips.
+- [ ] 7.2 Reconcile the delivered NFS, VM-restart and desktop readiness reports with the environment specification; verify every required infrastructure check has evidence, all blocked checks remain explicit/open, and no other feature change is marked accepted solely from infrastructure readiness.
