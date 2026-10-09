@@ -133,6 +133,115 @@ class AbruptStopCase(BaseCase):
         self.assertFalse(result["exit_observed"])
 
 
+class LaunchLockCase(BaseCase):
+    """Disk locks must outlive the start and cover the guest lifetime."""
+
+    def _guest(self, name: str = "lock-vm") -> qemu.GuestRecord:
+        disk = self.path(f"{name}.qcow2")
+        write(disk.encode(), b"")
+        return qemu.GuestRecord(
+            name=name,
+            qmp_socket=self.path(f"{name}.qmp"),
+            disks=[disk],
+        )
+
+    @staticmethod
+    def _running_qmp_stub():
+        class _StubClient:
+            def __init__(self, path: str, timeout: float = 10.0):
+                pass
+
+            def __enter__(self) -> _StubClient:
+                return self
+
+            def __exit__(self, *exc_info: object) -> bool:
+                return False
+
+            def query_status(self) -> dict:
+                return {"return": {"status": "running"}}
+
+        return _StubClient
+
+    def test_locks_persist_after_a_successful_start_until_proven_exit(self) -> None:
+        guest = self._guest()
+        state_root = self.path("state")
+        with patch.object(qemu, "QmpClient", self._running_qmp_stub()):
+            handle = qemu.launch(
+                guest,
+                state_root=state_root,
+                qemu_argv=[sys.executable, "-c", "import time; time.sleep(30)"],
+                timeout=15,
+            )
+        try:
+            # The handle keeps the lock: a second writer is refused while
+            # the guest lives.
+            with self.assertRaises(qemu.DiskBusy):
+                with qemu.DiskLock(guest.disks[0]):
+                    pass
+            stop = qemu.stop_guest(handle, state_root=state_root)
+        finally:
+            # Never leak the sleeping "qemu" child.
+            qemu.abrupt_stop(handle.pid)
+        self.assertTrue(stop["exit_observed"])
+        # Only after the proven exit may the next writer acquire the disk.
+        with qemu.DiskLock(guest.disks[0]):
+            pass
+        self.assertFalse(os.path.exists(qemu.state_path("lock-vm", state_root)))
+
+    def test_duplicate_launch_is_refused_while_the_handle_holds_the_disk(self) -> None:
+        guest = self._guest("dup-vm")
+        state_root = self.path("state")
+        with patch.object(qemu, "QmpClient", self._running_qmp_stub()):
+            handle = qemu.launch(
+                guest,
+                state_root=state_root,
+                qemu_argv=[sys.executable, "-c", "import time; time.sleep(30)"],
+                timeout=15,
+            )
+        try:
+            with self.assertRaises(qemu.DiskBusy):
+                qemu.launch(
+                    guest,
+                    state_root=state_root,
+                    qemu_argv=[sys.executable, "-c", "import time; time.sleep(30)"],
+                    timeout=15,
+                )
+        finally:
+            qemu.stop_guest(handle, state_root=state_root)
+
+    def test_reattach_reestablishes_locks_after_a_controller_restart(self) -> None:
+        guest = self._guest("reattach-vm")
+        state_root = self.path("state")
+        with patch.object(qemu, "QmpClient", self._running_qmp_stub()):
+            handle = qemu.launch(
+                guest,
+                state_root=state_root,
+                qemu_argv=[sys.executable, "-c", "import time; time.sleep(30)"],
+                timeout=15,
+            )
+        # Simulate a controller restart: the old locks die with the old
+        # process, the persistent manifest still names the live guest.
+        handle.release_locks()
+        with patch.object(qemu, "_pid_alive", return_value=True), patch.object(
+            qemu, "_process_is_ours", return_value=True
+        ):
+            reacquired = qemu.reattach("reattach-vm", state_root=state_root)
+        try:
+            with self.assertRaises(qemu.DiskBusy):
+                with qemu.DiskLock(guest.disks[0]):
+                    pass
+        finally:
+            qemu.stop_guest(reacquired, state_root=state_root)
+
+    def test_reattach_refuses_a_guest_that_is_no_longer_live(self) -> None:
+        guest = self._guest("stale-vm")
+        state_root = self.path("state")
+        qemu.write_manifest(guest, state_root)
+        with patch.object(qemu, "_pid_alive", return_value=False):
+            with self.assertRaises(qemu.VmError):
+                qemu.reattach("stale-vm", state_root=state_root)
+
+
 class QmpStubCase(BaseCase):
     def _stub_qmp_server(self) -> tuple[str, threading.Thread]:
         path = self.path("test.qmp")
@@ -193,8 +302,10 @@ class QemuArgvCase(BaseCase):
     def test_missing_kvm_fails_without_emulation_fallback(self) -> None:
         with patch.object(
             checks,
-            "kvm_device_check",
-            return_value=checks.CheckResult("kvm", "missing", "no device", action="provide kvm"),
+            "kvm_vm_creation_check",
+            return_value=checks.CheckResult(
+                "kvm_vm", "unusable", "no device", action="provide kvm"
+            ),
         ):
             with self.assertRaises(qemu.VmError) as ctx:
                 qemu.build_qemu_argv(self._guest())
@@ -203,8 +314,8 @@ class QemuArgvCase(BaseCase):
         self.assertNotIn("tcg", message)
 
     def test_argv_pins_kvm_and_records_settings(self) -> None:
-        ok = checks.CheckResult("kvm", "ok", "/dev/kvm", version="12")
-        with patch.object(checks, "kvm_device_check", return_value=ok), patch.object(
+        ok = checks.CheckResult("kvm_vm", "ok", "KVM VM creation works")
+        with patch.object(checks, "kvm_vm_creation_check", return_value=ok), patch.object(
             qemu.shutil, "which", return_value="/usr/bin/qemu-system-x86_64"
         ):
             argv = qemu.build_qemu_argv(self._guest())

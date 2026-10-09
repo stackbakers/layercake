@@ -91,7 +91,7 @@ class ExternalServiceCase(BaseCase):
         wrapper = os.path.join(wrapper_dir, "ssh")
         write(
             wrapper.encode(),
-            f"exec {SSH_EXECUTABLE} -F {config_path} \"$@\"\n".encode(),
+            f'#!/bin/sh\nexec {SSH_EXECUTABLE} -F {config_path} "$@"\n'.encode(),
         )
         os.chmod(wrapper, 0o755)
         config = self.write_config(
@@ -123,8 +123,8 @@ class HelperFreeServerCase(ExternalServiceCase):
             self.assertEqual(shell.returncode, 0, shell.stderr)
             self.assertEqual(
                 shell.stdout.strip(),
-                expected_shell,
-                f"{user} must use {expected_shell} as its account shell",
+                expected_shell["shell"],
+                f"{user} must use {expected_shell['shell']} as its account shell",
             )
             results.append(user)
         self.assertEqual(sorted(results), ["testbash", "testzsh"])

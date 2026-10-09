@@ -87,6 +87,47 @@ class HostPathMappingCase(BaseCase):
         self.assertIn("label=com.docker.compose.project=mdma", filters)
 
 
+class ResolveBindSourceCase(BaseCase):
+    def test_host_mode_verifies_the_path_itself(self) -> None:
+        existing = self.path("run-dir")
+        os.makedirs(existing)
+        resolved = dockerctl.resolve_bind_source(existing, "host")
+        self.assertEqual(resolved, existing)
+
+    def test_host_mode_refuses_paths_that_do_not_exist_locally(self) -> None:
+        with self.assertRaises(dockerctl.ControllerProvisioningError):
+            dockerctl.resolve_bind_source(self.path("absent"), "host")
+
+    def test_container_mode_maps_through_the_workspace_before_verifying(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "MDMA_HOST_WORKSPACE": "/srv/work/mdma",
+                "DOCKER_HOST": "",
+                # The mapped host path is faked here; the probe stands in
+                # for the daemon-host verification.
+                "MDMA_HOST_PROBE_CMD": "true",
+            },
+        ):
+            resolved = dockerctl.resolve_bind_source(
+                os.path.join("/workspace", ".run/ssh-test/run-1"), "container"
+            )
+        self.assertEqual(
+            resolved, os.path.join("/srv/work/mdma", ".run/ssh-test/run-1")
+        )
+
+    def test_remote_daemon_requires_an_explicit_probe_command(self) -> None:
+        existing = self.path("run-dir")
+        os.makedirs(existing)
+        with patch.dict(
+            os.environ,
+            {"DOCKER_HOST": "tcp://daemon:2375", "MDMA_HOST_PROBE_CMD": ""},
+        ):
+            with self.assertRaises(dockerctl.ControllerProvisioningError) as ctx:
+                dockerctl.resolve_bind_source(existing, "host")
+        self.assertIn("MDMA_HOST_PROBE_CMD", str(ctx.exception))
+
+
 class OsReleaseCase(BaseCase):
     def test_designated_environment_is_accepted(self) -> None:
         path = self.path("os-release")

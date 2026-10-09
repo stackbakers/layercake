@@ -311,8 +311,12 @@ def build_qemu_argv(
     install_iso: str | None = None,
     extra_netdev: str | None = None,
 ) -> list[str]:
-    """Build the QEMU command line. KVM is mandatory, never optional."""
-    kvm = checks.kvm_device_check()
+    """Build the QEMU command line. KVM is mandatory, never optional.
+
+    Readiness requires an actually creatable VM (KVM_CREATE_VM + vCPU),
+    not just a device node - and there is no emulation fallback.
+    """
+    kvm = checks.kvm_vm_creation_check()
     if not kvm.available:
         raise VmError(f"KVM is required and not usable: {kvm.detail} (action: {kvm.action})")
     if shutil.which(QEMU_BINARY) is None:
@@ -370,14 +374,44 @@ def build_qemu_argv(
     return argv
 
 
+@dataclass
+class GuestHandle:
+    """Live handle for a started guest; holds the disk locks.
+
+    The lock file descriptors stay open for the guest's lifetime, so no
+    second writer can acquire a disk while the guest runs - even though
+    the controller process itself keeps running. After a controller
+    restart, :func:`reattach` re-establishes the locks from the persistent
+    manifest; :func:`stop_guest` releases them only once the guest exit is
+    proven.
+    """
+
+    guest: GuestRecord
+    locks: list[DiskLock] = field(default_factory=list)
+
+    @property
+    def pid(self) -> int | None:
+        return self.guest.pid
+
+    def release_locks(self) -> None:
+        for lock in self.locks:
+            lock.release()
+        self.locks.clear()
+
+
 def launch(
     guest: GuestRecord,
     *,
     state_root: str = STATE_ROOT,
     timeout: float = 120.0,
     qemu_argv: list[str] | None = None,
-) -> dict:
-    """Start a guest with disk locks held; refuse duplicate writers."""
+) -> GuestHandle:
+    """Start a guest and RETURN A HANDLE HOLDING THE DISK LOCKS.
+
+    The locks stay held until the guest exit is proven (see
+    :func:`stop_guest`); a failure during startup releases them. Duplicate
+    startup against a live guest is refused.
+    """
     if not guest.disks:
         raise VmError("refusing to start a guest without explicit test disks")
     existing = load_manifest(guest.name, state_root)
@@ -386,7 +420,8 @@ def launch(
             f"guest {guest.name} is already running (pid {existing.pid}); "
             "refusing duplicate startup"
         )
-    locks = []
+    locks: list[DiskLock] = []
+    process: subprocess.Popen | None = None
     try:
         for disk in guest.disks:
             lock = DiskLock(disk)
@@ -411,21 +446,56 @@ def launch(
                 with QmpClient(guest.qmp_socket) as client:
                     status = client.query_status()
                     if status.get("return", {}).get("status") == "running":
-                        return {
-                            "pid": process.pid,
-                            "qmp": guest.qmp_socket,
-                            "accelerator": guest.accelerator,
-                            "status": "running",
-                        }
+                        return GuestHandle(guest=guest, locks=locks)
                     last = str(status)
             except (OSError, VmError) as exc:
                 last = str(exc)
             time.sleep(0.2)
         abrupt_stop(guest.pid)
         raise VmError(f"guest {guest.name} did not reach the running state: {last}")
-    finally:
+    except BaseException:
         for lock in locks:
             lock.release()
+        raise
+
+
+def stop_guest(handle: GuestHandle, *, state_root: str = STATE_ROOT) -> dict:
+    """Abruptly stop the guest; release its locks only after proven exit."""
+    stop = abrupt_stop(handle.pid)
+    if stop["exit_observed"]:
+        handle.release_locks()
+        manifest_path = state_path(handle.guest.name, state_root)
+        if os.path.exists(manifest_path):
+            os.unlink(manifest_path)
+    return stop
+
+
+def reattach(name: str, *, state_root: str = STATE_ROOT) -> GuestHandle:
+    """Re-establish disk locks for a live guest after a controller restart.
+
+    The persistent manifest identifies the guest's QEMU process; the locks
+    are acquired again so concurrent writers stay excluded for the rest of
+    the guest's lifetime. A guest that is no longer running is reported as
+    stale instead of being adopted.
+    """
+    guest = load_manifest(name, state_root)
+    if guest is None:
+        raise VmError(f"no run manifest for guest {name!r}")
+    if not guest.pid or not _pid_alive(guest.pid) or not _process_is_ours(guest.pid):
+        raise VmError(
+            f"guest {name!r} is not live (pid {guest.pid}); reconcile first"
+        )
+    locks: list[DiskLock] = []
+    try:
+        for disk in guest.disks:
+            lock = DiskLock(disk)
+            lock.acquire()
+            locks.append(lock)
+    except BaseException:
+        for lock in locks:
+            lock.release()
+        raise
+    return GuestHandle(guest=guest, locks=locks)
 
 
 def query_status(qmp_socket: str) -> dict:

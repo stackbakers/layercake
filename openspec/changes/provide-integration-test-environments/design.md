@@ -53,7 +53,7 @@ Use an explicit suite registry and shared runner to select expected cases, track
 
 ### 4. Minimal real SSH service and fixture adaptation
 
-Add `infra/Dockerfile.ssh-test` and a Compose `ssh-test` profile with a minimal distribution image, OpenSSH server, bash/zsh and the required GNU utilities. It must have no mdma, Python or rsync; verify their absence. Generate all host/user keys per test run and construct known_hosts from the generated public host key, never from unchecked network discovery. Disable password login and use dedicated test accounts for each shell.
+Add `infra/Dockerfile.ssh-test` and a dedicated `docker-compose.ssh-test.yml` (loaded only by the provisioning tooling, in the isolated `<project>-ssh-test` compose project) with a minimal distribution image, OpenSSH server, bash/zsh and the required GNU utilities. It must have no mdma, Python or rsync; verify their absence. Generate all host/user keys per test run and construct known_hosts from the generated public host key, never from unchecked network discovery. Disable password login and use dedicated test accounts for each shell.
 
 The service is not started by normal devcontainer startup. Use a private test network and, where a host port is needed, bind only localhost. Isolate archive storage from `/workspace` and the developer home. Store transient keys/run metadata outside tracked files with restrictive permissions and a run-owned resource manifest.
 

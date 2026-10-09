@@ -204,14 +204,23 @@ class JunitParsingCase(BaseCase):
 class RunnerOutcomeCase(BaseCase):
     """End-to-end outcome behavior using a tiny synthetic suite."""
 
-    def _run_synthetic(self, junit_body: str | None, selection_file: str) -> tuple[int, dict]:
-        suite = Suite(
+    def _run_synthetic(
+        self,
+        junit_body: str | None,
+        selection_file: str,
+        pytest_rc: int = 0,
+        **suite_overrides,
+    ) -> tuple[int, dict]:
+        defaults = dict(
             id="synthetic",
             title="synthetic",
             description="synthetic",
             pytest_selection=(selection_file,),
         )
-        self.assertTrue(os.path.exists(os.path.join(WORKSPACE, selection_file)))
+        defaults.update(suite_overrides)
+        suite = Suite(**defaults)
+        if suite.pytest_selection:
+            self.assertTrue(os.path.exists(os.path.join(WORKSPACE, selection_file)))
         junit = self.path("junit.xml")
         if junit_body is not None:
             with open(junit, "w", encoding="utf-8") as stream:
@@ -219,7 +228,7 @@ class RunnerOutcomeCase(BaseCase):
         # parse_junit(junit) returns ([], {}) for the absent file, which is
         # exactly the zero-cases situation under test.
         with patch.object(runner_mod, "get_suite", return_value=suite), patch.object(
-            runner_mod, "_run_pytest", return_value=0
+            runner_mod, "_run_pytest", return_value=pytest_rc
         ), patch.object(
             runner_mod, "parse_junit", return_value=runner_mod.parse_junit(junit)
         ):
@@ -246,6 +255,41 @@ class RunnerOutcomeCase(BaseCase):
         self.assertEqual(code, report_mod.EXIT_INCOMPLETE)
         self.assertTrue(
             any("class-level" in s["detail"] for s in payload["scenarios"])
+        )
+
+    def test_single_skip_next_to_passes_fails_a_mandatory_suite(self) -> None:
+        junit = (
+            "<testsuite tests='2'>"
+            "<testcase classname='Klass' name='a'></testcase>"
+            "<testcase classname='Klass' name='b'><skipped message='partial'/></testcase>"
+            "</testsuite>"
+        )
+        code, payload = self._run_synthetic(junit, "tests/__init__.py")
+        self.assertEqual(code, report_mod.EXIT_INCOMPLETE)
+        self.assertTrue(
+            any(
+                "mandatory suite has skipped cases" in s["detail"]
+                for s in payload["scenarios"]
+            )
+        )
+
+    def test_unsuccessful_pytest_exit_is_never_a_success(self) -> None:
+        junit = (
+            "<testsuite tests='1'>"
+            "<testcase classname='Klass' name='a'/></testcase>"
+            "</testsuite>"
+        )
+        code, payload = self._run_synthetic(
+            junit, "tests/__init__.py", pytest_rc=2
+        )
+        self.assertEqual(code, report_mod.EXIT_INCOMPLETE)
+        self.assertTrue(any("rc=2" in s["detail"] for s in payload["scenarios"]))
+
+    def test_suite_without_scenarios_is_rejected_outright(self) -> None:
+        code, payload = self._run_synthetic(None, "tests/__init__.py", pytest_selection=())
+        self.assertEqual(code, report_mod.EXIT_INCOMPLETE)
+        self.assertTrue(
+            any("declares no scenarios" in s["detail"] for s in payload["scenarios"])
         )
 
     def test_failures_are_test_failure_and_reports_are_written(self) -> None:

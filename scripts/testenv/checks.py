@@ -18,12 +18,13 @@ import os
 import platform
 import re
 import shutil
-import struct
 import subprocess
 from dataclasses import dataclass
 
-#: KVM_GET_API_VERSION ioctl request number (see <linux/kvm.h>).
+#: KVM ioctl request numbers (see <linux/kvm.h>).
 KVM_GET_API_VERSION = 0xAE00
+KVM_CREATE_VM = 0xAE01
+KVM_CREATE_VCPU = 0xAE41
 KVM_EXPECTED_API_VERSION = 12
 
 _SSHD_CANDIDATES = (
@@ -207,11 +208,9 @@ def docker_daemon_check(binary: str | None = None) -> CheckResult:
     return CheckResult("docker_daemon", "ok", "daemon reachable", version=_clean(result.stdout))
 
 
-def kvm_device_check() -> CheckResult:
-    """Check /dev/kvm exists AND is usable by the configured user."""
-    path = os.environ.get("MDMA_KVM_DEVICE", "/dev/kvm")
+def _open_kvm_device(path: str) -> tuple[int | None, CheckResult | None]:
     if not os.path.exists(path):
-        return CheckResult(
+        return None, CheckResult(
             "kvm",
             "missing",
             f"{path} does not exist",
@@ -221,17 +220,25 @@ def kvm_device_check() -> CheckResult:
             ),
         )
     try:
-        fd = os.open(path, os.O_RDWR)
+        return os.open(path, os.O_RDWR), None
     except OSError as exc:
-        return CheckResult(
+        return None, CheckResult(
             "kvm",
             "unusable",
             f"cannot open {path}: {exc.strerror}",
             action="add the configured user to the numeric group of /dev/kvm",
         )
+
+
+def kvm_device_check() -> CheckResult:
+    """Check /dev/kvm exists AND reports a usable KVM API level."""
+    path = os.environ.get("MDMA_KVM_DEVICE", "/dev/kvm")
+    fd, failure = _open_kvm_device(path)
+    if failure is not None:
+        return failure
     try:
-        raw = fcntl.ioctl(fd, KVM_GET_API_VERSION, 0)
-        version = struct.unpack("i", raw)[0]
+        # KVM_GET_API_VERSION returns the version as the ioctl RETURN VALUE.
+        version = int(fcntl.ioctl(fd, KVM_GET_API_VERSION, 0))
     except OSError as exc:
         return CheckResult(
             "kvm",
@@ -248,7 +255,52 @@ def kvm_device_check() -> CheckResult:
             f"KVM API version {version} is too old (need >= {KVM_EXPECTED_API_VERSION})",
             action="update the host kernel",
         )
-    return CheckResult("kvm", "ok", f"{path} usable, KVM API v{version}")
+    return CheckResult("kvm", "ok", f"{path} usable, KVM API v{version}", version=str(version))
+
+
+def kvm_vm_creation_check(path: str | None = None) -> CheckResult:
+    """Prove a VM and one vCPU can actually be created for this user.
+
+    A CLI binary or a device node alone never establishes readiness: the
+    creation of a real (empty) VM via KVM_CREATE_VM plus KVM_CREATE_VCPU
+    is the minimum usable-acceleration proof.
+    """
+    device = path or os.environ.get("MDMA_KVM_DEVICE", "/dev/kvm")
+    device_check = kvm_device_check()
+    if not device_check.available:
+        return CheckResult(
+            "kvm_vm",
+            device_check.status,
+            f"device check failed: {device_check.detail}",
+            action=device_check.action,
+        )
+    fd, failure = _open_kvm_device(device)
+    if failure is not None:
+        return CheckResult("kvm_vm", failure.status, failure.detail, action=failure.action)
+    vm_fd: int | None = None
+    try:
+        vm_fd = int(fcntl.ioctl(fd, KVM_CREATE_VM, 0))
+        if vm_fd < 0:
+            raise OSError("KVM_CREATE_VM returned a negative descriptor")
+        vcpu_fd = int(fcntl.ioctl(vm_fd, KVM_CREATE_VCPU, 0))
+        if vcpu_fd < 0:
+            raise OSError("KVM_CREATE_VCPU returned a negative descriptor")
+        os.close(vcpu_fd)
+    except OSError as exc:
+        return CheckResult(
+            "kvm_vm",
+            "unusable",
+            f"KVM VM creation failed for the configured user: {exc}",
+            action=(
+                "verify nested/KVM permissions for the configured user; "
+                "no emulation fallback exists"
+            ),
+        )
+    finally:
+        if vm_fd is not None and vm_fd >= 0:
+            os.close(vm_fd)
+        os.close(fd)
+    return CheckResult("kvm_vm", "ok", "KVM VM and vCPU creation works")
 
 
 def qemu_check() -> CheckResult:
@@ -373,6 +425,7 @@ CHECKS: dict[str, object] = {
     "gio": gio_check,
     "docker_daemon": docker_daemon_check,
     "kvm": kvm_device_check,
+    "kvm_vm": kvm_vm_creation_check,
     "qemu": qemu_check,
     "desktop_session": desktop_session_check,
     "os_release": os_release_check,

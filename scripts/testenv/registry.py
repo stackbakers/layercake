@@ -84,7 +84,8 @@ SUITES: dict[str, Suite] = {
             "with authenticated SSH to the same archive, including outage "
             "and mount-manipulation scenarios."
         ),
-        required_tools=("ssh", "ssh-keygen", "qemu"),
+        pytest_selection=("tests/test_nfs_remote_scenarios.py",),
+        required_tools=("ssh", "ssh-keygen", "qemu", "kvm", "kvm_vm"),
         container_capabilities=("docker", "kvm"),
         host_requirements=("external_nfs_environment",),
     ),
@@ -95,7 +96,8 @@ SUITES: dict[str, Suite] = {
             "Abrupt guest stop/restart on persistent test disks across the "
             "publication, target-receipt and local-commit boundaries."
         ),
-        required_tools=("ssh", "ssh-keygen", "qemu", "kvm"),
+        pytest_selection=("tests/test_powerloss_scenarios.py",),
+        required_tools=("ssh", "ssh-keygen", "qemu", "kvm", "kvm_vm"),
         container_capabilities=("kvm",),
         host_requirements=("external_vm_environment",),
     ),

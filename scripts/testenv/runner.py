@@ -217,6 +217,29 @@ def run_suite(
     run_dir = os.path.join(results_root, report_mod.new_run_id() + "-" + suite.id)
     os.makedirs(run_dir, exist_ok=True)
 
+    # An acceptance suite MUST declare scenarios; empty runs are rejected
+    # outright and can never be reported as success.
+    if not suite.pytest_selection and not suite.manual_checklist:
+        payload = report_mod.build_report(
+            suite=suite.id,
+            mode="acceptance",
+            outcome_code=report_mod.EXIT_INCOMPLETE,
+            controller=controller.as_dict(),
+            environment={},
+            scenarios=[
+                report_mod.scenario(
+                    "suite:" + suite.id,
+                    "skipped",
+                    "suite declares no scenarios; empty acceptance runs are rejected",
+                )
+            ],
+            checks=[],
+            started_at=started,
+            root=os.getcwd(),
+        )
+        paths = report_mod.write_report(payload, run_dir)
+        return report_mod.EXIT_INCOMPLETE, {**payload, "report_path": paths["json"]}
+
     # Host-mode external requirements are probed via environment manifests.
     original_run_check = checks.run_check
 
@@ -275,19 +298,36 @@ def run_suite(
             )
             code = report_mod.EXIT_FEATURE_UNAVAILABLE
         else:
-            _run_pytest(suite, junit_path)
+            pytest_rc = _run_pytest(suite, junit_path)
             cases, _classes = parse_junit(junit_path)
             scenarios.extend(cases)
             executed = [s for s in cases if s["status"] in ("passed", "failed")]
+            skipped = [s for s in cases if s["status"] == "skipped"]
             class_skips = _class_level_skips(cases)
             if any(s["status"] == "failed" for s in cases):
                 code = report_mod.EXIT_TEST_FAILURE
-            elif class_skips and not suite.allow_skips:
+            elif pytest_rc not in (0, 1):
+                # Collection errors, interruptions and usage errors never
+                # count as success, even with passing XML entries present.
+                scenarios.append(
+                    report_mod.scenario(
+                        "suite:" + suite.id,
+                        "failed",
+                        f"pytest ended unsuccessfully (rc={pytest_rc}); "
+                        "the run is not an acceptance pass",
+                    )
+                )
+                code = report_mod.EXIT_INCOMPLETE
+            elif skipped and not suite.allow_skips:
+                # EVERY skipped case fails a mandatory suite - including a
+                # single skip next to passing tests in the same class.
                 scenarios.append(
                     report_mod.scenario(
                         "suite:" + suite.id,
                         "skipped",
-                        "class-level skips in a mandatory suite: " + ", ".join(class_skips),
+                        "mandatory suite has skipped cases: "
+                        + ", ".join(s["id"] for s in skipped)
+                        + (" (class-level: " + ", ".join(class_skips) + ")" if class_skips else ""),
                     )
                 )
                 code = report_mod.EXIT_INCOMPLETE

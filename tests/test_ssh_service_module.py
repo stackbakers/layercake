@@ -22,7 +22,10 @@ SCRIPTS = os.path.join(WORKSPACE, "scripts")
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from testenv import ssh_service  # noqa: E402
+from testenv import (  # noqa: E402
+    dockerctl,
+    ssh_service,
+)
 
 from tests.helpers import BaseCase  # noqa: E402
 from tests.remote_ssh_fixture import CuttingProxy  # noqa: E402
@@ -34,8 +37,9 @@ def _manifest(**overrides) -> dict:
         "schema_version": ssh_service.MANIFEST_VERSION,
         "run_id": "unit",
         "controller_mode": "host",
-        "compose_file": "docker-compose.yml",
-        "project": "mdma",
+        "compose_file": "docker-compose.ssh-test.yml",
+        "dev_project": "mdma",
+        "project": "mdma-ssh-test",
         "endpoint": {"host": "127.0.0.1", "port": 2222},
         "users": {
             "testbash": {"key": "/keys/bash", "shell": "/bin/bash"},
@@ -43,7 +47,7 @@ def _manifest(**overrides) -> dict:
         },
         "known_hosts": "/run/known_hosts",
         "run_dir": "/run/unit",
-        "resources": {"service": "ssh-test", "project": "mdma"},
+        "resources": {"service": "ssh-test", "project": "mdma-ssh-test"},
     }
     manifest.update(overrides)
     return manifest
@@ -109,30 +113,114 @@ class AccountCommandCase(BaseCase):
 
 
 class TeardownCase(BaseCase):
-    def test_teardown_reports_retained_resources_when_compose_fails(self) -> None:
-        path = self.path("manifest.json")
-        with open(path, "w", encoding="utf-8") as stream:
-            json.dump(_manifest(run_dir=self.path("run")), stream)
-        os.makedirs(self.path("run"))
-        failure = subprocess.CompletedProcess([], 1, stdout="", stderr="daemon unreachable")
-        with patch.object(ssh_service, "_teardown_compose", return_value=failure):
-            cleanup = ssh_service.teardown(path)
-        self.assertEqual(cleanup["status"], "retained")
-        self.assertTrue(cleanup["retained"])
-        # Nothing owned was destroyed while the outcome was uncertain.
-        self.assertTrue(os.path.exists(self.path("run")))
+    """Teardown removes ONLY the owned test resources, by exact name."""
 
-    def test_successful_teardown_removes_only_the_owned_run_directory(self) -> None:
+    def test_teardown_targets_only_the_owned_service_network_and_volume(self) -> None:
         path = self.path("manifest.json")
         run_dir = self.path("run")
         with open(path, "w", encoding="utf-8") as stream:
             json.dump(_manifest(run_dir=run_dir), stream)
         os.makedirs(run_dir)
         success = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-        with patch.object(ssh_service, "_teardown_compose", return_value=success):
+        with patch.object(
+            ssh_service, "_remove_service_containers", return_value=success
+        ) as remove_containers, patch.object(
+            ssh_service, "_remove_owned_network", return_value=success
+        ) as remove_network, patch.object(
+            ssh_service, "_remove_owned_volume", return_value=success
+        ) as remove_volume:
             cleanup = ssh_service.teardown(path)
         self.assertEqual(cleanup["status"], "complete")
         self.assertFalse(os.path.exists(run_dir))
+        # Only the ISOLATED test project's exact resources are addressed.
+        self.assertEqual(remove_containers.call_args.args[0], "mdma-ssh-test")
+        self.assertEqual(remove_network.call_args.args[0], "mdma-ssh-test-mdma-test")
+        self.assertEqual(remove_volume.call_args.args[0], "mdma-ssh-test-ssh-test-archive")
+        joined_actions = " ".join(cleanup["actions"])
+        self.assertNotIn("down -v", joined_actions)
+        self.assertNotIn("--remove-orphans", joined_actions)
+
+    def test_failed_removal_retains_and_reports_instead_of_claiming_success(self) -> None:
+        path = self.path("manifest.json")
+        run_dir = self.path("run")
+        with open(path, "w", encoding="utf-8") as stream:
+            json.dump(_manifest(run_dir=run_dir), stream)
+        os.makedirs(run_dir)
+        failure = subprocess.CompletedProcess([], 1, stdout="", stderr="daemon unreachable")
+        with patch.object(
+            ssh_service, "_remove_service_containers", return_value=failure
+        ), patch.object(
+            ssh_service, "_remove_owned_network", return_value=failure
+        ), patch.object(
+            ssh_service, "_remove_owned_volume", return_value=failure
+        ):
+            cleanup = ssh_service.teardown(path)
+        self.assertEqual(cleanup["status"], "retained")
+        self.assertTrue(cleanup["retained"])
+        # Nothing owned was destroyed while the outcome was uncertain.
+        self.assertTrue(os.path.exists(self.path("run")))
+
+    def test_not_found_resources_are_not_reported_as_retained(self) -> None:
+        path = self.path("manifest.json")
+        run_dir = self.path("run")
+        with open(path, "w", encoding="utf-8") as stream:
+            json.dump(_manifest(run_dir=run_dir), stream)
+        os.makedirs(run_dir)
+        missing = subprocess.CompletedProcess([], 1, stdout="", stderr="Error: not found")
+        with patch.object(
+            ssh_service, "_remove_service_containers", return_value=missing
+        ), patch.object(
+            ssh_service, "_remove_owned_network", return_value=missing
+        ), patch.object(
+            ssh_service, "_remove_owned_volume", return_value=missing
+        ):
+            cleanup = ssh_service.teardown(path)
+        self.assertEqual(cleanup["status"], "complete")
+
+
+class TestProjectIsolationCase(BaseCase):
+    def test_test_project_is_distinct_from_the_development_project(self) -> None:
+        self.assertEqual(ssh_service.test_project("mdma"), "mdma-ssh-test")
+        self.assertNotEqual(ssh_service.test_project("mdma"), "mdma")
+
+    def test_provision_refuses_unverifiable_binds_before_any_compose_call(self) -> None:
+        with patch.object(
+            ssh_service.dockerctl,
+            "resolve_bind_source",
+            side_effect=dockerctl.ControllerProvisioningError(
+                "the daemon-host path of the workspace is unknown"
+            ),
+        ), patch.object(ssh_service, "_run") as compose_run:
+            with self.assertRaises(dockerctl.ControllerProvisioningError):
+                ssh_service.provision(run_root=self.path("runs"))
+        # No compose up may happen before the daemon-host bind is verified.
+        for call in compose_run.call_args_list:
+            argv = call.args[0]
+            self.assertNotIn("up", argv)
+
+
+class CliCase(BaseCase):
+    def test_provision_command_prints_the_manifest_and_succeeds(self) -> None:
+        manifest = _manifest(run_dir=self.path("run"))
+        manifest["manifest_path"] = self.path("run/manifest.json")
+        with patch.object(ssh_service, "provision", return_value=manifest):
+            code = ssh_service.main(["provision"])
+        self.assertEqual(code, 0)
+
+    def test_teardown_command_fails_when_resources_are_retained(self) -> None:
+        path = self.path("manifest.json")
+        with open(path, "w", encoding="utf-8") as stream:
+            json.dump(_manifest(run_dir=self.path("run")), stream)
+        failure = subprocess.CompletedProcess([], 1, stdout="", stderr="daemon unreachable")
+        with patch.object(
+            ssh_service, "_remove_service_containers", return_value=failure
+        ), patch.object(
+            ssh_service, "_remove_owned_network", return_value=failure
+        ), patch.object(
+            ssh_service, "_remove_owned_volume", return_value=failure
+        ):
+            code = ssh_service.main(["teardown", path])
+        self.assertEqual(code, 1)
 
 
 class CuttingProxyCase(BaseCase):

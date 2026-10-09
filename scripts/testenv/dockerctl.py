@@ -83,6 +83,32 @@ def verify_host_path(host_path: str) -> None:
         )
 
 
+def _daemon_is_remote() -> bool:
+    context = os.environ.get("DOCKER_HOST", "")
+    return bool(context) and "unix://" not in context
+
+
+def resolve_bind_source(controller_path: str, controller_mode: str = "host") -> str:
+    """Resolve and VERIFY the daemon-host bind source for a controller path.
+
+    Container controller: the controller-side path is mapped onto the
+    daemon-host workspace path first. Host controller: the path already
+    lives on the host. With a remote daemon a plain local existence check
+    proves nothing, so an explicit probe command is required.
+    """
+    if controller_mode == "container":
+        host_path = daemon_host_path(controller_path)
+    else:
+        host_path = controller_path
+    if _daemon_is_remote() and not os.environ.get("MDMA_HOST_PROBE_CMD"):
+        raise ControllerProvisioningError(
+            "the configured daemon is remote; bind sources cannot be verified "
+            "locally - set MDMA_HOST_PROBE_CMD (with a {path} placeholder)"
+        )
+    verify_host_path(host_path)
+    return host_path
+
+
 def endpoint_for_service(
     service: str,
     port: int,

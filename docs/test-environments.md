@@ -97,11 +97,14 @@ acceptance.
 
 ## 3. Minimal remote SSH acceptance (optional service)
 
-The ssh-test service (`infra/Dockerfile.ssh-test`, compose profile
-`ssh-test`) is a minimal Debian with OpenSSH server, bash and zsh only -
-deliberately without mdma, Python or rsync (verified remotely). Normal
-`make up` never builds or starts it; it is provisioned per run by the
-controller:
+The ssh-test service (`infra/Dockerfile.ssh-test`, dedicated compose file
+`docker-compose.ssh-test.yml`) is a minimal Debian with OpenSSH server,
+bash and zsh only - deliberately without mdma, Python or rsync (verified
+remotely). Normal `make up`, `make build` and `make config` never see
+this file; it is loaded only by the provisioning tooling, which runs the
+service in the ISOLATED compose project `<project>-ssh-test` so its
+teardown can structurally never reach the developer container or the home
+volume:
 
 * all host/user keys are generated per run under `.run/ssh-test/<run>/`
   (mode 0700); `known_hosts` is built from the **generated** public host
@@ -114,19 +117,32 @@ controller:
 Setup (host controller, inside the repository):
 
 ```sh
-PYTHONPATH=scripts python -m testenv.ssh_service   # helper module
-# or drive it through the runner: it requires the manifest
+PYTHONPATH=scripts python -m testenv.ssh_service provision
+# prints the run manifest path; point the suite at it:
 export MDMA_SSH_TEST_MANIFEST=.run/ssh-test/<run>/manifest.json
 make test-ssh-remote
+```
+
+The provisioner maps the run directory onto the daemon host explicitly
+(container controller requires `MDMA_HOST_WORKSPACE`; a remote daemon
+requires `MDMA_HOST_PROBE_CMD`) and refuses unverifiable binds before the
+service starts. Teardown is equally explicit:
+
+```sh
+PYTHONPATH=scripts python -m testenv.ssh_service teardown .run/ssh-test/<run>/manifest.json
+PYTHONPATH=scripts python -m testenv.ssh_service probe .run/ssh-test/<run>/manifest.json
 ```
 
 `scripts/testenv/ssh_service.py` builds the image, starts the service,
 discovers the endpoint (host controller: published daemon-host loopback
 port; container controller: owned test network + service DNS name),
 waits for the SSH banner, writes the manifest and probes the accounts and
-helper absence. Teardown removes only the labelled owned resources (the
-compose project, network, archive volume and the run directory) and
-reports anything retained instead of claiming success.
+helper absence. Teardown removes only the owned resources by EXACT name -
+the ssh-test containers (`compose rm -sf ssh-test`), the named test
+network and the named archive volume of the isolated test project plus
+the run directory. It never runs `compose down -v`, never uses
+`--remove-orphans`, and reports anything retained instead of claiming
+success.
 
 The remote suite (`tests/test_ssh_remote_flows.py`) exercises shared
 import/index/verify/eligible flows for both account shells, real

@@ -28,13 +28,14 @@ class Controller:
         self, container_capabilities: tuple[str, ...], host_requirements: tuple[str, ...]
     ) -> list[str]:
         if self.mode == "container":
-            # Docker is needed to orchestrate containers; KVM for VMs.
-            # (qemu is declared per suite in required_tools.)
+            # Docker is needed to orchestrate containers; KVM for VMs
+            # (including the VM-creation proof; qemu is declared per suite
+            # in required_tools).
             ids: list[str] = []
             if "docker" in container_capabilities:
                 ids.append("docker_daemon")
             if "kvm" in container_capabilities:
-                ids.append("kvm")
+                ids += ["kvm", "kvm_vm"]
             return ids
         return list(host_requirements)
 

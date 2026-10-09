@@ -1,27 +1,35 @@
 """Provisioning and lifecycle for the minimal helper-free SSH test service.
 
 The controller (host operator or developer container with a supplied
-daemon) owns exactly the labelled resources it created:
+daemon) owns exactly the labelled resources it created, in an ISOLATED
+compose project (``<dev-project>-ssh-test``) that never contains the
+developer container or the home volume:
 
-* the ``ssh-test`` compose service of this project (profile ``ssh-test``),
-* the project test network and the ``ssh-test-archive`` volume,
+* the ``ssh-test`` service of the dedicated
+  ``docker-compose.ssh-test.yml``,
+* the explicitly named test network and the ``ssh-test-archive`` volume,
 * the per-run directory under ``.run/ssh-test/`` holding generated keys
   and the run manifest.
 
-Everything else - other projects, the home volume, workspace bind - is
-never touched. Cleanup failure retains resources and says so instead of
-claiming success.
+Teardown addresses only these exact names - it never runs a blanket
+``compose down -v`` and never touches unrelated projects. Everything
+else is never touched. Cleanup failure retains resources and says so
+instead of claiming success.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import secrets
 import socket
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
+
+from . import dockerctl
 
 MANIFEST_SCHEMA = "mdma.ssh-test.manifest"
 MANIFEST_VERSION = 1
@@ -39,6 +47,8 @@ HELPER_ABSENCE_COMMANDS = (
 )
 
 RUN_ROOT = os.environ.get("MDMA_SSH_TEST_ROOT", os.path.join(".run", "ssh-test"))
+#: Compose file owning the test service; loaded ONLY by this module.
+COMPOSE_FILE = os.environ.get("MDMA_SSH_TEST_COMPOSE", "docker-compose.ssh-test.yml")
 STARTUP_TIMEOUT = 90.0
 
 
@@ -58,7 +68,12 @@ def _run(
     environment = dict(os.environ)
     if env:
         environment.update(env)
-    return subprocess.run(argv, capture_output=True, text=True, check=check, env=environment)
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, check=check, env=environment)
+    except FileNotFoundError as exc:
+        # A missing CLI is a failed step, not a crash: teardown must be
+        # able to report retained resources instead of dying midway.
+        return subprocess.CompletedProcess(argv, 127, stdout="", stderr=str(exc))
 
 
 def _compose(compose_file: str, project: str, profile: bool = True) -> list[str]:
@@ -66,6 +81,16 @@ def _compose(compose_file: str, project: str, profile: bool = True) -> list[str]
     if profile:
         argv += ["--profile", "ssh-test"]
     return argv
+
+
+def test_project(dev_project: str) -> str:
+    """Isolated compose project name for test resources.
+
+    Deliberately distinct from the development project: teardown of test
+    resources can then never select the developer container, the home
+    volume or any other development resource.
+    """
+    return f"{dev_project}-ssh-test"
 
 
 def _generate_key(path: str, comment: str) -> None:
@@ -80,7 +105,8 @@ def _free_port() -> int:
 
 def _compose_port(compose_file: str, project: str) -> Endpoint:
     result = _run(
-        _compose(compose_file, project, profile=True) + ["port", SERVICE, "22"], check=False
+        _compose(compose_file, project, profile=False) + ["port", SERVICE, "22"],
+        check=False,
     )
     if result.returncode != 0 or not result.stdout.strip():
         raise SshServiceError(
@@ -115,7 +141,7 @@ def _known_hosts_entry(endpoint: Endpoint, host_key_pub: str) -> str:
 
 
 def provision(
-    compose_file: str = "docker-compose.yml",
+    compose_file: str = COMPOSE_FILE,
     project: str | None = None,
     controller_mode: str | None = None,
     run_root: str = RUN_ROOT,
@@ -123,11 +149,14 @@ def provision(
 ) -> dict:
     """Build, start and probe the ssh-test service; return the run manifest.
 
-    ``project`` defaults to ``COMPOSE_PROJECT_NAME``. In ``container``
-    controller mode the developer container is joined to the owned test
-    network and the service DNS name is used as endpoint.
+    ``project`` defaults to ``COMPOSE_PROJECT_NAME``; the test service
+    always runs in the ISOLATED ``<project>-ssh-test`` compose project, so
+    its teardown can never reach the development environment. In
+    ``container`` controller mode the developer container is joined to the
+    owned test network and the service DNS name is used as endpoint.
     """
-    project = project or os.environ.get("COMPOSE_PROJECT_NAME") or "mdma"
+    dev_project = project or os.environ.get("COMPOSE_PROJECT_NAME") or "mdma"
+    project = test_project(dev_project)
     controller_mode = controller_mode or os.environ.get("TEST_CONTROLLER", "host")
     run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(4)
     run_dir = os.path.join(run_root, run_id)
@@ -140,23 +169,31 @@ def provision(
     for user, key in user_keys.items():
         _generate_key(key, f"{project}-{user}")
 
+    # Bind sources are resolved on the DAEMON host: map the controller-side
+    # run directory explicitly and refuse unverifiable mappings BEFORE any
+    # service starts (otherwise the server would start without its keys).
+    bind_source = dockerctl.resolve_bind_source(
+        os.path.abspath(run_dir), controller_mode
+    )
+
     compose_env = {
-        "MDMA_SSH_TEST_RUN_DIR": os.path.abspath(run_dir),
+        "MDMA_SSH_TEST_RUN_DIR": bind_source,
         "COMPOSE_PROJECT_NAME": project,
     }
     result = _run(
-        _compose(compose_file, project) + ["up", "-d", "--build", SERVICE],
+        _compose(compose_file, project, profile=False) + ["up", "-d", "--build", SERVICE],
         env=compose_env,
         check=False,
     )
     if result.returncode != 0:
+        _teardown_resources(project)
         raise SshServiceError(
             f"starting the ssh-test service failed: {result.stderr.strip()[-500:]}"
         )
 
+    network = f"{project}-mdma-test"
     if controller_mode == "container":
         endpoint = Endpoint(SERVICE, 22)
-        network = f"{project}-mdma-test"
         container = (
             own_container
             or os.environ.get("MDMA_CONTROLLER_CONTAINER")
@@ -164,7 +201,7 @@ def provision(
         )
         joined = _run(["docker", "network", "connect", network, container], check=False)
         if joined.returncode != 0 and "already exists in network" not in joined.stderr:
-            _teardown_compose(compose_file, project)
+            _teardown_resources(project)
             raise SshServiceError(
                 f"cannot join the developer container to the test network {network}: "
                 f"{joined.stderr.strip()[-300:]}"
@@ -175,7 +212,7 @@ def provision(
     try:
         _await_banner(endpoint)
     except SshServiceError:
-        _teardown_compose(compose_file, project)
+        _teardown_resources(project)
         raise
 
     with open(host_key + ".pub", encoding="ascii") as stream:
@@ -192,6 +229,7 @@ def provision(
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "controller_mode": controller_mode,
         "compose_file": os.path.abspath(compose_file),
+        "dev_project": dev_project,
         "project": project,
         "endpoint": {"host": endpoint.host, "port": endpoint.port},
         "users": {
@@ -291,32 +329,72 @@ def probe_server(manifest: dict) -> dict:
     return results
 
 
-def _teardown_compose(compose_file: str, project: str) -> subprocess.CompletedProcess:
+def _remove_service_containers(project: str) -> subprocess.CompletedProcess:
+    """Stop and remove ONLY the ssh-test service containers of the project."""
     return _run(
-        _compose(compose_file, project) + ["down", "-v", "--remove-orphans"],
+        _compose(COMPOSE_FILE, project, profile=False) + ["rm", "-sf", SERVICE],
         env={"COMPOSE_PROJECT_NAME": project},
         check=False,
     )
 
 
-def teardown(manifest_path: str) -> dict:
-    """Remove owned run resources; retain and report anything uncertain."""
+def _remove_owned_network(network: str) -> subprocess.CompletedProcess:
+    return _run(["docker", "network", "rm", network], check=False)
+
+
+def _remove_owned_volume(volume: str) -> subprocess.CompletedProcess:
+    return _run(["docker", "volume", "rm", volume], check=False)
+
+
+def _teardown_resources(project: str) -> dict:
+    """Targeted removal of the owned test resources, by exact name.
+
+    Never ``compose down -v`` and never ``--remove-orphans``: the test
+    project is isolated from the development project, and each resource is
+    removed individually so the developer container and the home volume
+    are structurally out of reach.
+    """
     from .report import utc_now
 
+    network = f"{project}-mdma-test"
+    volume = f"{project}-ssh-test-archive"
+    retained: list[str] = []
+    actions: list[str] = []
+
+    service_result = _remove_service_containers(project)
+    actions.append(f"compose rm -sf {SERVICE} (project {project})")
+    if service_result.returncode != 0 and "not found" not in service_result.stderr.lower():
+        retained.append(f"service containers of project {project} (rm failed)")
+
+    network_result = _remove_owned_network(network)
+    actions.append(f"docker network rm {network}")
+    if network_result.returncode != 0 and "not found" not in network_result.stderr.lower():
+        retained.append(f"network {network} (rm failed)")
+
+    volume_result = _remove_owned_volume(volume)
+    actions.append(f"docker volume rm {volume}")
+    if volume_result.returncode != 0 and "not found" not in volume_result.stderr.lower():
+        retained.append(f"volume {volume} (rm failed)")
+
+    return {
+        "status": "retained" if retained else "complete",
+        "retained": retained,
+        "actions": actions,
+        "finished_at": utc_now(),
+    }
+
+
+def teardown(manifest_path: str) -> dict:
+    """Remove owned run resources; retain and report anything uncertain."""
     manifest = load_manifest(manifest_path)
     project = manifest["project"]
-    compose_file = manifest.get("compose_file", "docker-compose.yml")
-    result = _teardown_compose(compose_file, project)
-    retained: list[str] = []
-    if result.returncode != 0:
-        retained.append(
-            f"compose project {project} (down failed: {result.stderr.strip()[-200:]})"
-        )
+    record = _teardown_resources(project)
+    retained = list(record["retained"])
     # Only the owned per-run directory is removed; the run root stays.
-    run_dir = manifest["run_dir"]
     if not retained:
         import shutil
 
+        run_dir = manifest["run_dir"]
         shutil.rmtree(run_dir, ignore_errors=True)
         if os.path.exists(run_dir):
             retained.append(f"run directory {run_dir} could not be removed")
@@ -324,6 +402,53 @@ def teardown(manifest_path: str) -> dict:
     return {
         "status": status,
         "retained": retained,
-        "actions": [f"docker compose down -v {project}"],
-        "finished_at": utc_now(),
+        "actions": record["actions"],
+        "finished_at": record["finished_at"],
     }
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point: provision, probe and safely tear down the service."""
+    parser = argparse.ArgumentParser(
+        prog="testenv.ssh_service",
+        description="Provision and own the minimal helper-free SSH test service",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    provision_parser = sub.add_parser("provision", help="build, start and probe the service")
+    provision_parser.add_argument("--controller", choices=("host", "container"), default=None)
+    provision_parser.add_argument("--project", default=None, help="development project name")
+    provision_parser.add_argument("--run-root", default=RUN_ROOT)
+
+    teardown_parser = sub.add_parser("teardown", help="remove the owned run resources")
+    teardown_parser.add_argument("manifest", help="path to the run manifest")
+
+    probe_parser = sub.add_parser("probe", help="probe accounts, shells and helper absence")
+    probe_parser.add_argument("manifest", help="path to the run manifest")
+
+    args = parser.parse_args(argv)
+    if args.command == "provision":
+        manifest = provision(
+            project=args.project,
+            controller_mode=args.controller,
+            run_root=args.run_root,
+        )
+        print(manifest["manifest_path"])
+        print(f"project: {manifest['project']} (isolated from {manifest['dev_project']})")
+        print(f"endpoint: {manifest['endpoint']['host']}:{manifest['endpoint']['port']}")
+        return 0
+    if args.command == "teardown":
+        record = teardown(args.manifest)
+        print(f"cleanup: {record['status']}")
+        for item in record["retained"]:
+            print(f"  retained: {item}")
+        return 0 if record["status"] == "complete" else 1
+    manifest = load_manifest(args.manifest)
+    failures = [r for r in probe_server(manifest) if r["status"] != "passed"]
+    for result in probe_server(manifest):
+        print(f"{result['id']}: {result['status']}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
