@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 
 from mdma.models import encode_path
 from mdma.state import StateError, StateStore
-from mdma.targets import LocalTargetBackend
+from mdma.targets import TargetBackend
 
 
 class ReceiptError(StateError):
@@ -89,7 +89,7 @@ def _group_snapshot(
 
 def confirm_group(
     store: StateStore,
-    backend: LocalTargetBackend,
+    backend: TargetBackend,
     job_id: str,
     group_id: str,
     attempt_id: str,

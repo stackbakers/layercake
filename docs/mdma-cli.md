@@ -2,7 +2,9 @@
 
 ```
 mdma init-target TARGET [--json]
+mdma init-target --profile NAME [--config PATH] [--json]
 mdma doctor TARGET [--json]
+mdma doctor --profile NAME [--config PATH] [--json]
 mdma scan SOURCE --profile NAME [--config PATH] [--json] [--target ROOT] [--template T]
 mdma import SOURCE --profile NAME [--dry-run] [--config PATH] [--json] [--target ROOT] [--template T]
 mdma status JOB_ID [--json]
@@ -11,6 +13,11 @@ mdma index-target --profile NAME [--config PATH] [--json] [--target ROOT]
 mdma verify JOB_ID [--profile NAME] [--recover-state] [--json]
 mdma eligible SOURCE --profile NAME [--config PATH] [--json] [--target ROOT]
 ```
+
+`init-target` and `doctor` accept either a local target directory or a
+profile (`--profile NAME --config PATH`) whose target `kind` is `local` or
+`ssh`, so a remote target is initialized and diagnosed through the same
+trusted entry points. Exactly one of the two forms is required.
 
 ## Local target requirements
 
@@ -47,6 +54,76 @@ advisory claim under `$XDG_RUNTIME_DIR/mdma/source-claims` (or the
 user-private `/tmp/mdma-<uid>/mdma/source-claims` fallback). If another
 process holds it, mdma reports `source is already claimed by another mdma
 process: <source>`.
+
+## SSH target requirements
+
+An SSH target is a regular Linux shell account on a trusted server, reached
+through the local OpenSSH client. The profile names the target with
+`kind = "ssh"`, `host`, `user`, `port` and an absolute `root` on the server:
+
+```toml
+[profiles.remote.target]
+kind = "ssh"
+host = "archive-host"
+user = "archive"
+port = 22
+root = "/srv/archive"
+```
+
+`host` is treated as an SSH destination (normally a host alias), so host
+aliases, `~/.ssh/config`, `known_hosts`, `ProxyJump` and the SSH agent keep
+working. mdma passes `StrictHostKeyChecking=yes` and `BatchMode=yes` and never
+accepts an unknown host key or prompts for a password: credentials must come
+from the agent, key files or the user's SSH configuration, and a missing key
+fails visibly with the underlying SSH message instead of hanging. Values that
+could become SSH options (leading `-`, whitespace, control characters) are
+rejected before any connection.
+
+No helper, daemon, Python, rsync or mdma installation is required on the
+server. mdma uses the server's ordinary shell and these mandatory utilities,
+queried by capability probes rather than trusted from a version label:
+
+| Utility | Required operation |
+| --- | --- |
+| `cat` | byte streaming into staging |
+| `stat` | file inspection (mode, size, identity, nanosecond times) |
+| `sha256sum` | complete remote content hashing |
+| `sync` | persistence with file and directory operands |
+| `mkdir`, `ln -T`, `rm` (with `-d`) | directory creation, no-replace publication, owned staging cleanup |
+| `test`, `printf` | entry validation and protocol responses |
+| `find` (GNU, `-printf` with NUL output) | directory enumeration |
+
+A missing utility rejects the target during initialization with a message that
+names each missing operation, for example
+`remote server lacks required utilities; mdma installs no helper automatically.
+missing: sha256sum (hashing), find (directory enumeration)`. mdma never
+installs a helper or falls back to a weaker check. `doctor` performs only
+read-only probes and never writes to the server; `init-target` creates the
+private `.mdma` directories and runs owned write probes (exclusive creation,
+hardlink identity, file and directory `sync`) before recording the target
+identity.
+
+SSH imports and audits satisfy the same verified-import and archive-audit
+contracts as local ones. Remote writes are closed and synchronized, then the
+complete server-side bytes are read back and hashed; a local send-stream
+digest or a zero SSH exit status alone is never target verification. Shell
+arguments are transported as quoted data, so quotes, newlines, leading dashes,
+byte paths and command-substitution text stay literal, and unexpected startup
+output invalidates a response instead of counting as success. Publication
+uses a no-replace hardlink; an existing different file is preserved and
+reported as a collision.
+
+Each attempt uses a unique staging path and completion markers are only
+recorded after the writer process has been observed to exit. If the
+connection is lost after a write, publication or receipt, the result is
+reported as indeterminate and never as success; the affected attempt is
+retained rather than reused, and recovery checks the final file or receipt
+before retrying instead of blindly replacing or duplicating data. Cleanup
+only removes attempts this process owns and whose writer result is proven, so
+a possibly still-running remote writer keeps its staging. The SSH backend
+trusts the server account and the target directory owners: it protects against
+accidental replacement and concurrent file creators, not against a hostile
+server or a client mounting the same archive a second time.
 
 ## Copy and verification phases
 

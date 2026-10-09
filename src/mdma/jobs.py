@@ -15,13 +15,13 @@ from datetime import UTC, datetime
 from mdma.config import EffectiveConfig, Target
 from mdma.grouping import classify_files
 from mdma.inventory import scan_tree
-from mdma.local_target import diagnose_local_target
 from mdma.models import ImportPlan, Mapping
 from mdma.planner import build_source_descriptor, plan_import
 from mdma.receipts import confirm_group
 from mdma.sourceio import SourceChangedError, hash_source
+from mdma.ssh_target import diagnose_backend
 from mdma.state import StateError, StateStore
-from mdma.targets import LocalTargetBackend, TargetError, TargetIntegrityError
+from mdma.targets import TargetBackend, TargetError, TargetIntegrityError
 from mdma.transfer import (
     DestinationConflictError,
     VerificationError,
@@ -155,19 +155,18 @@ class JobResult:
 
 def create_job(
     store: StateStore,
-    backend: LocalTargetBackend,
+    backend: TargetBackend,
     plan: ImportPlan,
     job_id: str | None = None,
 ) -> str:
     """Save an immutable import plan and its selected members before transfer."""
     configuration = plan.effective_configuration
     target = configuration.get("target", {})
-    if target.get("kind") != "local" or not target.get("root"):
-        raise JobError("real local import requires a configured local target root")
-    target_root = os.path.realpath(os.fsencode(target["root"]))
-    if target_root != os.path.realpath(backend.root):
+    if target.get("kind") not in ("local", "ssh") or not target.get("root"):
+        raise JobError("real imports require a configured local or ssh target root")
+    if not backend.root_matches(os.fsencode(target["root"])):
         raise JobError("backend root does not match the target root in the saved plan")
-    diagnosis = diagnose_local_target(backend.root)
+    diagnosis = diagnose_backend(backend)
     if not diagnosis.initialized or not diagnosis.target_uuid:
         raise JobError("target is not initialized; run init-target before importing")
     if not all((diagnosis.hardlinks, diagnosis.file_fsync, diagnosis.directory_fsync)):
@@ -212,7 +211,7 @@ def create_job(
                     created_at,
                 ),
             )
-        elif os.path.realpath(bytes(target_row[0])) != target_root:
+        elif not backend.root_matches(bytes(target_row[0])):
             raise JobError("target UUID is already registered for a different root")
         connection.execute(
             """
@@ -268,7 +267,7 @@ def create_job(
 
 
 def _load_job(
-    store: StateStore, backend: LocalTargetBackend, job_id: str
+    store: StateStore, backend: TargetBackend, job_id: str
 ) -> tuple[ImportPlan, str, bytes]:
     connection = store.connect()
     try:
@@ -287,9 +286,9 @@ def _load_job(
     finally:
         connection.close()
 
-    if os.path.realpath(bytes(registered_root)) != os.path.realpath(backend.root):
+    if not backend.root_matches(bytes(registered_root)):
         raise JobError("resume target root does not match the journal target")
-    diagnosis = diagnose_local_target(backend.root)
+    diagnosis = diagnose_backend(backend)
     if not diagnosis.initialized or diagnosis.target_uuid != target_uuid:
         raise JobError("resume target identity does not match the journal")
     source_root = os.path.realpath(plan.source.root)
@@ -333,6 +332,24 @@ def job_target_root(store: StateStore, job_id: str) -> bytes:
         return bytes(row[0])
     finally:
         connection.close()
+
+
+def job_saved_configuration(store: StateStore, job_id: str) -> dict:
+    """Read the effective configuration recorded with a saved job."""
+    connection = store.connect()
+    try:
+        row = connection.execute(
+            "SELECT effective_config FROM jobs WHERE job_id=?",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            raise JobError(f"job {job_id!r} was not found")
+        configuration = json.loads(row[0])
+    finally:
+        connection.close()
+    if not isinstance(configuration, dict):
+        raise JobError("saved job configuration is not a JSON object")
+    return configuration
 
 
 def _record_file_state(
@@ -515,7 +532,7 @@ def _reallocate_conflicted_group(
 
 def resume_job(
     store: StateStore,
-    backend: LocalTargetBackend,
+    backend: TargetBackend,
     job_id: str,
 ) -> JobResult:
     """Resume from the saved plan after freshly reconciling source and target bytes."""

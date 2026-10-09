@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from mdma.sourceio import SourceSnapshot, copy_source_and_hash
+
 NETWORK_FILESYSTEMS = frozenset({"nfs", "nfs4", "cifs", "smb3", "sshfs"})
 
 
@@ -68,6 +70,14 @@ class TargetBackend(Protocol):
 
     def write(self, staging_path: bytes, data: bytes) -> int: ...
 
+    def stage_from_source(
+        self,
+        staging_path: bytes,
+        source_path: bytes,
+        expected: SourceSnapshot,
+        mode: int = 0o644,
+    ) -> tuple[str, int]: ...
+
     def flush(self, staging_path: bytes) -> None: ...
 
     def hash(self, relative_path: bytes) -> tuple[str, int, os.stat_result, os.stat_result]: ...
@@ -79,6 +89,16 @@ class TargetBackend(Protocol):
     def write_receipt(self, job_id: str, group_id: str, attempt_id: str, data: bytes) -> bytes: ...
 
     def cleanup_owned_staging(self, job_id: str, attempt_id: str) -> None: ...
+
+    def cleanup_job_staging(self, job_id: str) -> list[str]: ...
+
+    def normalized_root(self) -> bytes:
+        """Comparable identity of the target root across backend kinds."""
+        ...
+
+    def root_matches(self, stored_root: bytes) -> bool:
+        """Whether a stored target root denotes the same target."""
+        ...
 
 
 def _unescape_mount_path(value: str) -> str:
@@ -140,6 +160,12 @@ class LocalTargetBackend:
     def __init__(self, root: str | bytes) -> None:
         self.root = os.fsencode(root)
         self._active_staging = {}
+
+    def normalized_root(self) -> bytes:
+        return os.path.realpath(self.root)
+
+    def root_matches(self, stored_root: bytes) -> bool:
+        return os.path.realpath(stored_root) == os.path.realpath(self.root)
 
     def validate(self) -> TargetCapabilities:
         _check_no_symlink_path(self.root)
@@ -436,6 +462,26 @@ class LocalTargetBackend:
             return os.write(fd, data)
         finally:
             os.close(fd)
+
+    def stage_from_source(
+        self,
+        staging_path: bytes,
+        source_path: bytes,
+        expected: SourceSnapshot,
+        mode: int = 0o644,
+    ) -> tuple[str, int]:
+        """Copy a stable source into staging while hashing the stream."""
+        fd = os.open(
+            staging_path,
+            os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0),
+        )
+        try:
+            stream_hash, copied_size = copy_source_and_hash(source_path, fd, expected)
+            os.fchmod(fd, mode)
+            os.utime(fd, ns=(expected.mtime_ns, expected.mtime_ns))
+        finally:
+            os.close(fd)
+        return stream_hash, copied_size
 
     def flush(self, staging_path: bytes) -> None:
         relative = self._staging_relative(staging_path)

@@ -256,7 +256,7 @@ class EffectiveConfig:
 
     def unresolved_backends(self) -> list[str]:
         """Target kinds reserved by the schema but without a backend yet."""
-        if self.target.kind == "local":
+        if self.target.kind in ("local", "ssh"):
             return []
         return [self.target.kind]
 

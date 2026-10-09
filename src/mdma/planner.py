@@ -863,6 +863,17 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
                 ),
             )
         )
+    if cfg.target.kind == "ssh":
+        issues.append(
+            Issue(
+                severity=SEV_PENDING,
+                code="target-state-pending-remote",
+                message=(
+                    "remote target state is not inspected during planning; "
+                    "destination states are verified fresh during import"
+                ),
+            )
+        )
 
     return ImportPlan(
         effective_configuration=cfg.resolved(),

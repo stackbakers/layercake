@@ -20,14 +20,15 @@ from datetime import UTC, datetime
 from mdma.config import EffectiveConfig
 from mdma.grouping import classify_files
 from mdma.inventory import scan_tree
-from mdma.local_target import diagnose_local_target
+from mdma.local_target import diagnose_local_target  # noqa: F401  (re-exported helper)
 from mdma.models import PLAN_SCHEMA, PLAN_VERSION, decode_path, encode_path
 from mdma.planner import plan_import
 from mdma.registry import is_sidecar_extension, lookup_media
 from mdma.sourceio import SourceChangedError, hash_source
+from mdma.ssh_target import diagnose_backend
 from mdma.state import StateError, StateStore
 from mdma.targets import (
-    LocalTargetBackend,
+    TargetBackend,
     TargetError,
     TargetIntegrityError,
 )
@@ -254,7 +255,7 @@ def parse_group_receipt(
 
 
 def _register_target(
-    connection, backend: LocalTargetBackend, target_uuid: str, fs_type: str
+    connection, backend: TargetBackend, target_uuid: str, fs_type: str
 ) -> None:
     row = connection.execute(
         "SELECT root FROM targets WHERE target_uuid=?", (target_uuid,)
@@ -264,11 +265,11 @@ def _register_target(
             "INSERT INTO targets VALUES (?, ?, ?, ?)",
             (target_uuid, backend.root, fs_type, _now()),
         )
-    elif os.path.realpath(bytes(row[0])) != os.path.realpath(backend.root):
+    elif not backend.root_matches(bytes(row[0])):
         raise AuditError("target UUID is already registered for a different root")
 
 
-def index_target(store: StateStore, backend: LocalTargetBackend) -> dict:
+def index_target(store: StateStore, backend: TargetBackend) -> dict:
     """Enumerate and fully hash archive content into the local content index.
 
     Archive media are never renamed, modified or deleted. Entries inside the
@@ -277,7 +278,7 @@ def index_target(store: StateStore, backend: LocalTargetBackend) -> dict:
     so the index can only ever contain what the bytes were at index time.
     """
     backend.validate()
-    diagnosis = diagnose_local_target(backend.root)
+    diagnosis = diagnose_backend(backend)
     if not diagnosis.initialized or not diagnosis.target_uuid:
         raise AuditError("target is not initialized; run init-target before indexing")
     target_uuid = diagnosis.target_uuid
@@ -441,7 +442,7 @@ def _recover_one_receipt(
     receipt_path: bytes,
     receipt: dict,
     data: bytes,
-    backend: LocalTargetBackend,
+    backend: TargetBackend,
     target_uuid: str,
     fs_type: str,
 ) -> bool:
@@ -524,7 +525,7 @@ def _recover_one_receipt(
 
 def recover_receipts(
     store: StateStore,
-    backend: LocalTargetBackend,
+    backend: TargetBackend,
     target_uuid: str,
     *,
     job_id: str | None = None,
@@ -539,7 +540,7 @@ def recover_receipts(
     receipt never restores the missing mapping.
     """
     report = RecoveryReport()
-    diagnosis = diagnose_local_target(backend.root)
+    diagnosis = diagnose_backend(backend)
     if not diagnosis.initialized or diagnosis.target_uuid != target_uuid:
         raise AuditError("target identity does not match the receipts being recovered")
 
@@ -741,7 +742,7 @@ class VerifyResult:
 
 
 def _observe_entry(
-    backend: LocalTargetBackend,
+    backend: TargetBackend,
     source_rel: bytes,
     destination_rel: bytes,
     group_id: str,
@@ -790,7 +791,7 @@ def _observe_entry(
 
 def verify_job(
     store: StateStore,
-    backend: LocalTargetBackend,
+    backend: TargetBackend,
     job_id: str,
     *,
     recover_state: bool = False,
@@ -1078,7 +1079,7 @@ def _final_inventory(
 
 def eligible_source(
     store: StateStore,
-    backend: LocalTargetBackend,
+    backend: TargetBackend,
     source_root: bytes,
     cfg: EffectiveConfig,
 ) -> dict:

@@ -6,8 +6,8 @@ import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from mdma.sourceio import SourceSnapshot, copy_source_and_hash, hash_source
-from mdma.targets import LocalTargetBackend, TargetError
+from mdma.sourceio import SourceSnapshot, hash_source
+from mdma.targets import TargetBackend, TargetError
 
 
 class VerificationError(TargetError):
@@ -29,7 +29,7 @@ class VerifiedCopy:
 
 
 def copy_verified_file(
-    backend: LocalTargetBackend,
+    backend: TargetBackend,
     source_path: str | bytes,
     destination_path: bytes,
     job_id: str,
@@ -44,20 +44,11 @@ def copy_verified_file(
     snapshot = hash_source(source_path, buffer_size)
     staging_path = backend.create_staging(job_id, attempt_id)
     try:
-        fd = os.open(
-            staging_path,
-            os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0),
+        stream_hash, copied_size = backend.stage_from_source(
+            staging_path, source_path, snapshot, destination_mode
         )
-        try:
-            stream_hash, copied_size = copy_source_and_hash(
-                source_path, fd, snapshot, buffer_size
-            )
-            if stream_hash != snapshot.sha256 or copied_size != snapshot.size:
-                raise VerificationError("copy stream differs from the complete source hash")
-            os.fchmod(fd, destination_mode)
-            os.utime(fd, ns=(snapshot.mtime_ns, snapshot.mtime_ns))
-        finally:
-            os.close(fd)
+        if stream_hash != snapshot.sha256 or copied_size != snapshot.size:
+            raise VerificationError("copy stream differs from the complete source hash")
 
         backend.flush(staging_path)
         staging_rel = os.path.relpath(staging_path, backend.root)
@@ -83,7 +74,7 @@ def copy_verified_file(
 
 
 def verify_existing_candidate(
-    backend: LocalTargetBackend,
+    backend: TargetBackend,
     source_path: str | bytes,
     destination_path: bytes,
     buffer_size: int = 8 * 1024 * 1024,

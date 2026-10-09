@@ -87,19 +87,11 @@ def _write_all(fd: int, data: bytes) -> None:
         remaining = remaining[written:]
 
 
-def _read_identity(identity_path: bytes) -> dict | None:
+def parse_target_identity(data: bytes) -> dict:
+    """Validate raw identity bytes and return the parsed record."""
     try:
-        entry = os.lstat(identity_path)
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise TargetError(f"target identity cannot be inspected: {exc}") from exc
-    if stat.S_ISLNK(entry.st_mode) or not stat.S_ISREG(entry.st_mode):
-        raise TargetError("target identity is not a regular file")
-    try:
-        with open(identity_path, "rb") as stream:
-            identity = json.load(stream)
-    except (OSError, ValueError) as exc:
+        identity = json.loads(data)
+    except (UnicodeDecodeError, ValueError) as exc:
         raise TargetError(f"target identity is unreadable or invalid: {exc}") from exc
     if (
         not isinstance(identity, dict)
@@ -125,6 +117,23 @@ def _read_identity(identity_path: bytes) -> dict | None:
     ):
         raise TargetError("target identity does not record all required capabilities")
     return identity
+
+
+def _read_identity(identity_path: bytes) -> dict | None:
+    try:
+        entry = os.lstat(identity_path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise TargetError(f"target identity cannot be inspected: {exc}") from exc
+    if stat.S_ISLNK(entry.st_mode) or not stat.S_ISREG(entry.st_mode):
+        raise TargetError("target identity is not a regular file")
+    try:
+        with open(identity_path, "rb") as stream:
+            data = stream.read()
+    except OSError as exc:
+        raise TargetError(f"target identity is unreadable or invalid: {exc}") from exc
+    return parse_target_identity(data)
 
 
 def probe_write_capabilities(root: bytes) -> TargetCapabilities:

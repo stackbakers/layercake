@@ -107,3 +107,31 @@ class DocsTargetCase(BaseCase):
             "mdma.progress-event",
         ):
             self.assertIn(phrase, normalized_docs)
+
+    def test_ssh_target_requirements_are_documented(self) -> None:
+        """SSH setup, mandatory utilities and trust assumptions stay documented."""
+        docs = open(os.path.join(REPO, "docs", "mdma-cli.md"), encoding="utf-8").read()
+        normalized_docs = " ".join(docs.split())
+        for phrase in (
+            "SSH target requirements",
+            "StrictHostKeyChecking=yes",
+            "BatchMode=yes",
+            "No helper, daemon, Python, rsync or mdma installation is required",
+            "queried by capability probes rather than trusted from a version label",
+            "no helper automatically.",
+            "complete server-side bytes are read back and hashed",
+            "never target verification",
+            "command-substitution text stay literal",
+            "reported as indeterminate and never as success",
+            "trusts the server account and the target directory owners",
+        ):
+            self.assertIn(phrase, normalized_docs)
+
+    def test_profile_schema_marks_ssh_as_implemented(self) -> None:
+        schema = open(
+            os.path.join(REPO, "docs", "profile-schema.md"), encoding="utf-8"
+        ).read()
+        normalized = " ".join(schema.split())
+        self.assertIn("`local` and `ssh` have implemented backends", normalized)
+        self.assertIn("ssh roots are absolute paths on the server", normalized)
+        self.assertIn("passed to `ssh` unchanged", normalized)

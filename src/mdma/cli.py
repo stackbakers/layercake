@@ -5,12 +5,14 @@ Commands:
     mdma import SOURCE --profile NAME [--dry-run] [--config PATH] [--json]
     mdma status JOB_ID [--json]
     mdma resume JOB_ID [--json]
+    mdma init-target (--profile NAME | TARGET) [--config PATH] [--json]
+    mdma doctor (--profile NAME | TARGET) [--config PATH] [--json]
     mdma index-target --profile NAME [--config PATH] [--json]
     mdma verify JOB_ID [--profile NAME] [--recover-state] [--json]
     mdma eligible SOURCE --profile NAME [--config PATH] [--json]
 
-Real imports use the verified local backend; there is no fallback to the
-historical shell implementation.
+Real imports use the verified local or ssh backend; there is no fallback and
+no weakened verification.
 
 Exit codes: 0 complete selected scope, 2 invalid configuration or missing
 prerequisite, 3 incomplete import or inventory errors, 4 completed selected
@@ -35,14 +37,19 @@ from mdma.config import ConfigError, EffectiveConfig, load_config
 from mdma.jobs import (
     JobError,
     create_job,
+    job_saved_configuration,
     job_source_root,
     job_status,
-    job_target_root,
     resume_job,
 )
-from mdma.local_target import diagnose_local_target, initialize_local_target
 from mdma.planner import plan_import
 from mdma.source_claim import SourceBusyError, claim_source
+from mdma.ssh_target import (
+    backend_for_target_values,
+    backend_from_saved_config,
+    diagnose_backend,
+    initialize_backend,
+)
 from mdma.state import StateError, StateStore
 from mdma.targets import LocalTargetBackend, TargetError
 
@@ -65,11 +72,22 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     for name, help_text in (
-        ("init-target", "initialize a local target and run owned write probes"),
-        ("doctor", "inspect a local target without modifying it"),
+        ("init-target", "initialize a local or ssh target and run owned write probes"),
+        ("doctor", "inspect a local or ssh target without modifying it"),
     ):
         command = sub.add_parser(name, help=help_text, description=help_text)
-        command.add_argument("target", help="existing local target directory")
+        command.add_argument(
+            "target",
+            nargs="?",
+            default=None,
+            help="existing local target directory (or use --profile for an ssh target)",
+        )
+        command.add_argument(
+            "--profile",
+            default=None,
+            help="profile name selecting the target (required for ssh targets)",
+        )
+        command.add_argument("--config", default=None, help="explicit configuration file path")
         command.add_argument("--json", action="store_true", help="emit versioned JSON")
 
     for name, help_text in (
@@ -383,12 +401,31 @@ def _report_eligible(result, json_output: bool) -> int:
 def _run(args: argparse.Namespace) -> int:
     if args.command in ("init-target", "doctor"):
         try:
-            result = (
-                initialize_local_target(args.target)
-                if args.command == "init-target"
-                else diagnose_local_target(args.target)
-            )
-        except (OSError, TargetError) as exc:
+            if args.target is None and args.profile is None:
+                raise ConfigError(f"{args.command} requires a target directory or --profile")
+            if args.target is not None and args.profile is not None:
+                raise ConfigError(f"{args.command} accepts either a target directory or --profile")
+            if args.profile is not None:
+                cfg = load_config(args.profile, args.config, {})
+                if cfg.target.kind not in ("local", "ssh") or not cfg.target.root:
+                    raise ConfigError(
+                        f"{args.command} requires a configured local or ssh target root"
+                    )
+                backend = backend_for_target_values(
+                    cfg.target.kind,
+                    cfg.target.root,
+                    host=cfg.target.host,
+                    user=cfg.target.user,
+                    port=cfg.target.port,
+                    timeout_seconds=cfg.timeout_seconds,
+                )
+            else:
+                backend = LocalTargetBackend(args.target)
+            if args.command == "init-target":
+                result = initialize_backend(backend)
+            else:
+                result = diagnose_backend(backend)
+        except (OSError, TargetError, ConfigError) as exc:
             print(f"target error: {exc}", file=sys.stderr)
             return EXIT_CONFIG
         if args.json:
@@ -431,9 +468,16 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "index-target":
         try:
             cfg = load_config(args.profile, args.config, _cli_overrides(args))
-            if cfg.target.kind != "local" or not cfg.target.root:
-                raise ConfigError("index-target requires a configured local target root")
-            backend = LocalTargetBackend(cfg.target.root)
+            if cfg.target.kind not in ("local", "ssh") or not cfg.target.root:
+                raise ConfigError("index-target requires a configured local or ssh target root")
+            backend = backend_for_target_values(
+                cfg.target.kind,
+                cfg.target.root,
+                host=cfg.target.host,
+                user=cfg.target.user,
+                port=cfg.target.port,
+                timeout_seconds=cfg.timeout_seconds,
+            )
             result = index_target(StateStore(), backend)
         except (ConfigError, AuditError, StateError, TargetError, OSError) as exc:
             print(f"index error: {exc}", file=sys.stderr)
@@ -445,14 +489,26 @@ def _run(args: argparse.Namespace) -> int:
         try:
             if args.profile is not None:
                 cfg = load_config(args.profile, args.config, {})
-                if cfg.target.kind != "local" or not cfg.target.root:
-                    raise ConfigError("verify requires a configured local target root")
-                target_root = os.fsencode(cfg.target.root)
+                if cfg.target.kind not in ("local", "ssh") or not cfg.target.root:
+                    raise ConfigError("verify requires a configured local or ssh target root")
+                backend = backend_for_target_values(
+                    cfg.target.kind,
+                    cfg.target.root,
+                    host=cfg.target.host,
+                    user=cfg.target.user,
+                    port=cfg.target.port,
+                    timeout_seconds=cfg.timeout_seconds,
+                )
             elif args.config is not None:
                 raise ConfigError("verify --config requires --profile")
             else:
                 try:
-                    target_root = job_target_root(store, args.job_id)
+                    saved = job_saved_configuration(store, args.job_id)
+                    target_section = saved.get("target", {})
+                    if target_section.get("kind") not in ("local", "ssh"):
+                        raise JobError("saved job records an unsupported target kind")
+                    timeout = saved.get("transfer", {}).get("timeout_seconds", 30.0)
+                    backend = backend_from_saved_config(saved, timeout)
                 except JobError:
                     raise ConfigError(
                         f"job {args.job_id!r} was not found locally; to rebuild "
@@ -461,7 +517,7 @@ def _run(args: argparse.Namespace) -> int:
                     ) from None
             result = verify_job(
                 store,
-                LocalTargetBackend(target_root),
+                backend,
                 args.job_id,
                 recover_state=args.recover_state,
             )
@@ -474,9 +530,16 @@ def _run(args: argparse.Namespace) -> int:
         source_root = args.source.encode("utf-8", "surrogateescape")
         try:
             cfg = load_config(args.profile, args.config, _cli_overrides(args))
-            if cfg.target.kind != "local" or not cfg.target.root:
-                raise ConfigError("eligible requires a configured local target root")
-            backend = LocalTargetBackend(cfg.target.root)
+            if cfg.target.kind not in ("local", "ssh") or not cfg.target.root:
+                raise ConfigError("eligible requires a configured local or ssh target root")
+            backend = backend_for_target_values(
+                cfg.target.kind,
+                cfg.target.root,
+                host=cfg.target.host,
+                user=cfg.target.user,
+                port=cfg.target.port,
+                timeout_seconds=cfg.timeout_seconds,
+            )
             with claim_source(source_root):
                 result = eligible_source(StateStore(), backend, source_root, cfg)
         except SourceBusyError as exc:
@@ -491,11 +554,14 @@ def _run(args: argparse.Namespace) -> int:
         store = StateStore()
         try:
             source_root = job_source_root(store, args.job_id)
-            target_root = job_target_root(store, args.job_id)
+            saved = job_saved_configuration(store, args.job_id)
+            backend = backend_from_saved_config(
+                saved, saved.get("transfer", {}).get("timeout_seconds", 30.0)
+            )
             with claim_source(source_root):
                 result = resume_job(
                     store,
-                    LocalTargetBackend(target_root),
+                    backend,
                     args.job_id,
                 )
         except SourceBusyError as exc:
@@ -516,9 +582,16 @@ def _run(args: argparse.Namespace) -> int:
         try:
             with claim_source(source_root):
                 plan = plan_import(source_root, cfg)
-                if cfg.target.kind != "local" or not cfg.target.root:
-                    raise JobError("real imports require a configured local target root")
-                backend = LocalTargetBackend(cfg.target.root)
+                if cfg.target.kind not in ("local", "ssh") or not cfg.target.root:
+                    raise JobError("real imports require a configured local or ssh target root")
+                backend = backend_for_target_values(
+                    cfg.target.kind,
+                    cfg.target.root,
+                    host=cfg.target.host,
+                    user=cfg.target.user,
+                    port=cfg.target.port,
+                    timeout_seconds=cfg.timeout_seconds,
+                )
                 store = StateStore()
                 job_id = create_job(store, backend, plan)
                 result = resume_job(store, backend, job_id)

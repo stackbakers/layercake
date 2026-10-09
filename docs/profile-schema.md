@@ -51,12 +51,23 @@ section below is valid inside `global` and inside each profile.
 
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `kind` | `local`, `ssh`, `nfs` | `local` | `ssh` and `nfs` are reserved variants: they validate, plan and report target-dependent checks as pending because no backend exists yet. |
-| `root` | string | `""` | required for `local` and `ssh`; local roots must be existing absolute non-symlink directories on a supported local filesystem and must be initialized with `mdma init-target` before importing |
-| `host` | string | `""` | required for `ssh` |
-| `user` | string | `""` | `ssh` |
+| `kind` | `local`, `ssh`, `nfs` | `local` | `local` and `ssh` have implemented backends; `nfs` is a reserved variant that validates, plans and reports target-dependent checks as pending because no backend exists yet. |
+| `root` | string | `""` | required for `local` and `ssh`; local roots must be existing absolute non-symlink directories on a supported local filesystem and must be initialized with `mdma init-target` before importing; ssh roots are absolute paths on the server |
+| `host` | string | `""` | required for `ssh`; an SSH destination, normally a host alias from `~/.ssh/config`, and passed to `ssh` unchanged |
+| `user` | string | `""` | `ssh`; optional SSH login name |
 | `port` | integer 1–65535 | `22` | `ssh` |
 | `export` | string `host:/path` | `""` | required for `nfs` |
+
+### SSH target notes
+
+SSH profiles never carry shell fragments or extra SSH options. mdma enforces
+`StrictHostKeyChecking=yes` and `BatchMode=yes`, so authentication must be
+noninteractive (agent or key files) and unknown or changed host keys fail
+before any source byte is sent. The server needs only a POSIX shell and the
+mandatory GNU coreutils/findutils; no mdma, Python, rsync or helper is
+installed remotely, and a missing utility is reported by name. See
+`docs/mdma-cli.md` for the full capability list, initialization probes and
+recovery behaviour.
 
 ### `naming`
 
