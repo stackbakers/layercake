@@ -24,13 +24,40 @@ from mdma.nfs_target import (
     diagnose_nfs_target,
     initialize_nfs_target,
 )
+from mdma.nfs_worker import (
+    NfsWorkerPendingError,
+    NfsWorkerSupervisor,
+    STALL_ENV,
+    force_stop,
+    wait_for_exit,
+)
 from mdma.sourceio import hash_source
-from mdma.ssh_target import SshConnectionError, SshProtocolError, SshTargetProfile, initialize_ssh_target
+from mdma.ssh_target import (
+    SshConnectionError,
+    SshProtocolError,
+    SshTargetProfile,
+    initialize_ssh_target,
+)
 from mdma.targets import TargetError
 from mdma.transfer import copy_verified_file
 from tests.helpers import BaseCase
 
 STUB = os.path.join(os.path.dirname(__file__), "ssh_stub.py")
+
+
+class MutableReader:
+    """A mountinfo reader whose record can be swapped mid-test."""
+
+    def __init__(self, record: MountRecord) -> None:
+        self.record = record
+
+    def __call__(self) -> list[MountRecord]:
+        return [self.record]
+
+
+def _stalled_pid(case: BaseCase, exception) -> None:
+    force_stop(exception.pid)
+    case.assertTrue(wait_for_exit(exception.pid, 3.0))
 
 
 def synthetic_mount(
@@ -39,10 +66,14 @@ def synthetic_mount(
     filesystem_type: str = "nfs4",
     options: str = "rw",
 ) -> object:
+    # The record's device must match the real filesystem device of the
+    # directory standing in for the mount, so the worker/controller
+    # filesystem-boundary check accepts it.
+    target_stat = os.stat(mount_point)
     record = MountRecord(
         mount_id=200,
         parent_id=36,
-        device="0:64",
+        device=f"{os.major(target_stat.st_dev)}:{os.minor(target_stat.st_dev)}",
         root=b"/",
         mount_point=os.fsencode(mount_point),
         mount_options=frozenset(options.split(",")),
@@ -229,6 +260,63 @@ class NfsMountSafetyCase(NfsCompositeCase):
                 session.revalidate()
         finally:
             session.close()
+
+
+class NfsIsolationCase(NfsCompositeCase):
+    """Every potentially blocking NFS syscall runs in a supervised worker."""
+
+    def backend_on(
+        self, reader, liveness: float = 0.3
+    ) -> NfsTargetBackend:
+        return NfsTargetBackend(
+            self.profile(),
+            ssh_executable=STUB,
+            mountinfo_reader=reader,
+            worker_supervisor=NfsWorkerSupervisor(liveness_seconds=liveness),
+        )
+
+    def test_mount_open_is_isolated_in_a_supervised_worker(self) -> None:
+        reader = synthetic_mount(self.target_root)
+        backend = self.backend_on(reader)
+        with patch.dict(os.environ, {STALL_ENV: "5"}):
+            with self.assertRaises(NfsWorkerPendingError) as caught:
+                backend.open_session()
+        self.assertTrue(caught.exception.cancellation_pending)
+        _stalled_pid(self, caught.exception)
+
+    def test_client_read_is_isolated_in_a_supervised_worker(self) -> None:
+        reader = synthetic_mount(self.target_root)
+        self.initialize(self.profile(), reader)
+        backend = self.backend_on(reader)
+        backend.open_session()  # mount open completes before the stall begins
+        with patch.dict(os.environ, {STALL_ENV: "5"}):
+            with self.assertRaises(NfsWorkerPendingError) as caught:
+                backend._read_client(b".mdma/target.json")
+        _stalled_pid(self, caught.exception)
+        backend.close()
+
+    def test_mount_change_after_staging_stops_publication(self) -> None:
+        client = self.target_root
+        reader = MutableReader(synthetic_mount(client)()[0])
+        self.initialize(self.profile(), reader)
+        backend = self.backend(self.profile(), reader)
+        source = os.path.join(self.root, "src.bin")
+        with open(source, "wb") as stream:
+            stream.write(b"payload")
+        snapshot = hash_source(source)
+        job_id, attempt_id = str(uuid.uuid4()), str(uuid.uuid4())
+        staging = backend.create_staging(job_id, attempt_id)
+        backend.stage_from_source(staging, os.fsencode(source), snapshot)
+        backend.flush(staging)
+        # The mount is replaced mid-run, after staging but before publication.
+        replacement = synthetic_mount(client)()[0]
+        object.__setattr__(replacement, "mount_id", 999)
+        reader.record = replacement
+        with self.assertRaisesRegex(TargetError, "identity changed"):
+            backend.publish_no_replace(staging, b"media/x.bin")
+        backend.release_staging(staging)
+        backend.close()
+        self.assertFalse(os.path.exists(os.path.join(client, "media", "x.bin")))
 
 
 class NfsReconciliationCase(NfsCompositeCase):

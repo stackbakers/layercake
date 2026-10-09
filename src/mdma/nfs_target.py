@@ -20,9 +20,9 @@ unprivileged host:
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
-import stat
 import uuid
 from dataclasses import dataclass
 
@@ -32,7 +32,13 @@ from mdma.local_target import (
     TargetDiagnosis,
     parse_target_identity,
 )
-from mdma.nfs_worker import NfsWorkerSupervisor, stage_worker, write_worker
+from mdma.nfs_worker import (
+    NfsWorkerSupervisor,
+    open_root_worker,
+    read_worker,
+    stage_worker,
+    write_worker,
+)
 from mdma.sourceio import SourceSnapshot
 from mdma.ssh_target import (
     SshTargetBackend,
@@ -318,10 +324,14 @@ class NfsMountSession:
     path is never reopened from the top as a plain local directory.
     """
 
-    def __init__(self, profile: NfsTargetProfile, mountinfo_reader=None) -> None:
+    def __init__(
+        self, profile: NfsTargetProfile, mountinfo_reader=None, worker=None
+    ) -> None:
         self.profile = profile
         self._reader = mountinfo_reader or read_mountinfo
+        self._worker = worker
         self._root_fd: int | None = None
+        self._root_dev: int | None = None
         self._identity: tuple | None = None
         self.binding: NfsMountBinding | None = None
 
@@ -332,21 +342,22 @@ class NfsMountSession:
         self.close()
 
     def open(self) -> NfsMountSession:
-        self._validate()
-        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
-        try:
-            fd = os.open(self.profile.mount_path, flags)
-        except OSError as exc:
-            raise TargetError(f"NFS mount path cannot be opened: {exc}") from exc
-        try:
-            for part in self.profile.relative_root.split(b"/") if self.profile.relative_root else ():
-                child = os.open(part, flags, dir_fd=fd)
-                os.close(fd)
-                fd = child
-        except OSError as exc:
-            os.close(fd)
-            raise TargetError(f"NFS relative root cannot be opened: {exc}") from exc
+        record = self._validate()
+        if self._worker is not None:
+            # The mount is opened in a supervised worker so a hard-mount
+            # outage cannot block the controller; the descriptor is handed
+            # back with SCM_RIGHTS and pinned for the run.
+            fd, _frame = self._worker.run(
+                open_root_worker,
+                (self.profile.mount_path, self.profile.relative_root, record.device),
+                "open-root",
+                pass_fd=True,
+            )
+            assert fd is not None
+        else:
+            fd = _open_root_direct(self.profile, record)
         self._root_fd = fd
+        self._root_dev = os.fstat(fd).st_dev
         return self
 
     def is_open(self) -> bool:
@@ -378,9 +389,10 @@ class NfsMountSession:
         if self._root_fd is not None:
             os.close(self._root_fd)
             self._root_fd = None
+            self._root_dev = None
 
     def _open_relative_raw(self, relative: bytes, flags: int, mode: int = 0o600) -> int:
-        if self._root_fd is None:
+        if self._root_fd is None or self._root_dev is None:
             raise TargetError("NFS mount session is not open")
         parts = relative.split(b"/")
         if any(part in (b"", b".", b"..") for part in parts):
@@ -393,6 +405,12 @@ class NfsMountSession:
                 if not last:
                     open_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
                 child = os.open(part, open_flags | os.O_NOFOLLOW, mode, dir_fd=fd)
+                if os.fstat(child).st_dev != self._root_dev:
+                    os.close(child)
+                    raise TargetError(
+                        "NFS path crosses a filesystem boundary; a nested mount "
+                        "is not part of the bound archive"
+                    )
                 os.close(fd)
                 fd = child
             return fd
@@ -401,29 +419,51 @@ class NfsMountSession:
             raise
 
     def open_relative(self, relative: bytes, flags: int, mode: int = 0o600) -> int:
-        """Re-validate the mount, then open ``relative`` under the pinned root."""
+        """Re-validate the mount, then open ``relative`` under the pinned root.
+
+        Only used for direct, in-process sessions (for example mount-safety
+        tests); the composite backend routes every open through a supervised
+        worker so a blocked mount cannot stall the controller.
+        """
         self.revalidate()
         return self._open_relative_raw(relative, flags, mode)
 
-    def fsync_ancestors(self, relative: bytes) -> None:
-        """Synchronize the file's directory chain and the bound root through NFS."""
-        if self._root_fd is None:
-            raise TargetError("NFS mount session is not open")
-        directory = os.path.dirname(relative)
-        chain: list[bytes] = []
-        current = directory
-        while current:
-            chain.append(current)
-            current = os.path.dirname(current)
-        for relative_dir in chain:
-            fd = self._open_relative_raw(
-                relative_dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+
+def _open_root_direct(profile: NfsTargetProfile, record: MountRecord) -> int:
+    """Open the mount root in-process, verifying the expected filesystem.
+
+    Used only when no worker supervisor is supplied (direct sessions and
+    tests). The opened descriptor's device must match the mount's device, so a
+    path that was unmounted between validation and open is rejected instead of
+    falling back to the underlying directory.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
+    try:
+        fd = os.open(profile.mount_path, flags)
+    except OSError as exc:
+        raise TargetError(f"NFS mount path cannot be opened: {exc}") from exc
+    root_device = os.fstat(fd).st_dev
+    try:
+        opened = f"{os.major(root_device)}:{os.minor(root_device)}"
+        if opened != record.device:
+            raise TargetError(
+                "NFS mount path is not on the expected filesystem; refusing to "
+                "treat a nested or unmounted path as the export"
             )
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-        os.fsync(self._root_fd)
+        for part in profile.relative_root.split(b"/") if profile.relative_root else ():
+            child = os.open(part, flags, dir_fd=fd)
+            if os.fstat(child).st_dev != root_device:
+                os.close(child)
+                raise TargetError(
+                    "NFS relative root crosses a filesystem boundary; a nested "
+                    "mount is not part of the bound archive"
+                )
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -486,7 +526,9 @@ class NfsTargetBackend:
 
     def open_session(self) -> NfsMountSession:
         if self._session is None:
-            self._session = NfsMountSession(self.profile, self._mountinfo_reader)
+            self._session = NfsMountSession(
+                self.profile, self._mountinfo_reader, self._worker
+            )
         if not self._session.is_open():
             self._session.open()
         return self._session
@@ -498,46 +540,24 @@ class NfsTargetBackend:
         if self._session is not None:
             self._session.close()
 
-    # -- client-side byte movement -----------------------------------------
+    # -- client-side byte movement (always via a supervised worker) --------
 
     def _read_client(self, relative: bytes) -> bytes:
         session = self._require_session()
-        try:
-            fd = session.open_relative(relative, os.O_RDONLY | os.O_NOFOLLOW)
-        except FileNotFoundError:
-            raise
-        try:
-            entry = os.fstat(fd)
-            if not stat.S_ISREG(entry.st_mode):
-                raise TargetError("NFS read path is not a regular file")
-            chunks: list[bytes] = []
-            while True:
-                block = os.read(fd, 1024 * 1024)
-                if not block:
-                    break
-                chunks.append(block)
-            return b"".join(chunks)
-        finally:
-            os.close(fd)
+        session.revalidate()
+        frame = self._worker.run(read_worker, (session._root_fd, relative), "read")
+        return base64.b64decode(frame["data"])
 
-    def _write_client(self, relative: bytes, data: bytes, *, append: bool) -> int:
+    def _write_client(self, relative: bytes, data: bytes) -> int:
+        # The forward route probe writes into an empty staging file, so an
+        # append is byte-identical to an overwrite; the worker fsyncs the file
+        # and its directory chain.
         session = self._require_session()
-        flags = os.O_WRONLY | os.O_NOFOLLOW | (os.O_APPEND if append else 0)
-        fd = session.open_relative(relative, flags)
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise TargetError("NFS write path is not a regular file")
-            view = memoryview(data)
-            while view:
-                written = os.write(fd, view)
-                if written <= 0:
-                    raise OSError("short write through the NFS mount")
-                view = view[written:]
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        session.fsync_ancestors(relative)
-        return len(data)
+        session.revalidate()
+        frame = self._worker.run(
+            write_worker, (session._root_fd, relative, bytes(data)), "write"
+        )
+        return int(frame.get("size", len(data)))
 
     def _stage_via_worker(
         self,
@@ -548,8 +568,9 @@ class NfsTargetBackend:
     ) -> tuple[str, int]:
         session = self._require_session()
         # Re-validate the mount, then hand the pinned descriptor to a
-        # supervised worker so a kernel-blocked write never blocks the
-        # controller. The worker inherits the source claim via fork.
+        # supervised worker so a kernel-blocked write (including its
+        # directory-chain synchronization) never blocks the controller. The
+        # worker inherits the source claim via fork.
         session.revalidate()
         frame = self._worker.run(
             stage_worker,
@@ -557,7 +578,6 @@ class NfsTargetBackend:
             "stage",
         )
         session.revalidate()
-        session.fsync_ancestors(relative)
         return frame["sha256"], int(frame["size"])
 
     def _relative(self, staging_path: bytes) -> bytes:
@@ -574,7 +594,9 @@ class NfsTargetBackend:
         return self._ssh.capabilities()
 
     def validate(self) -> TargetCapabilities:
-        session = NfsMountSession(self.profile, self._mountinfo_reader).open()
+        session = NfsMountSession(
+            self.profile, self._mountinfo_reader, self._worker
+        ).open()
         try:
             record = session.binding.record
             capabilities = self._ssh.validate()
@@ -621,7 +643,6 @@ class NfsTargetBackend:
             write_worker, (session._root_fd, relative, bytes(data)), "write"
         )
         session.revalidate()
-        session.fsync_ancestors(relative)
         return int(frame.get("size", len(data)))
 
     def stage_from_source(
@@ -636,6 +657,10 @@ class NfsTargetBackend:
         )
 
     def flush(self, staging_path: bytes) -> None:
+        # The mount binding is re-checked before the server-side
+        # synchronization: a mount that changed mid-run must not be
+        # confirmed, even though the client bytes were already fsynced.
+        self._require_session().revalidate()
         # Client bytes are already fsynced by the writer; the authoritative
         # directory and file synchronization happens on the server.
         self._ssh.flush(staging_path)
@@ -643,15 +668,22 @@ class NfsTargetBackend:
     # -- contract: verification and publication (over SSH) -----------------
 
     def hash(self, relative_path: bytes):
+        self._require_session().revalidate()
         return self._ssh.hash(relative_path)
 
     def sync_existing(self, relative_path: bytes) -> None:
+        self._require_session().revalidate()
         self._ssh.sync_existing(relative_path)
 
     def publish_no_replace(self, staging_path: bytes, destination: bytes) -> None:
+        # Re-validate the original mount binding before publishing: a mount
+        # replaced after staging must stop the confirmation instead of letting
+        # the SSH-side publication succeed.
+        self._require_session().revalidate()
         self._ssh.publish_no_replace(staging_path, destination)
 
     def write_receipt(self, job_id: str, group_id: str, attempt_id: str, data: bytes) -> bytes:
+        self._require_session().revalidate()
         return self._ssh.write_receipt(job_id, group_id, attempt_id, data)
 
     def cleanup_owned_staging(self, job_id: str, attempt_id: str) -> None:
@@ -679,7 +711,7 @@ class NfsTargetBackend:
         relative = self._relative(staging)
         try:
             try:
-                self._write_client(relative, nonce, append=False)
+                self._write_client(relative, nonce)
             except FileNotFoundError as exc:
                 raise TargetError(
                     "NFS mount and SSH server root address different targets; "

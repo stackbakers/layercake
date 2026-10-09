@@ -95,32 +95,40 @@ class NfsExport:
             raise NfsIntegrationUnavailable(reason)
         os.makedirs(self.export_dir, exist_ok=True)
         os.makedirs(self.mount_dir, exist_ok=True)
-        self._write_exports()
-        self._run(["exportfs", "-ra"])
-        self._run(
-            [
-                "mount",
-                "-t",
-                "nfs4",
-                "-o",
-                "vers=4.2",
-                f"{self.client}:{self.export_dir}",
-                self.mount_dir,
-            ]
-        )
+        # Any failure after the first change to the host configuration must
+        # roll back completely, so a partial export never escapes.
+        try:
+            self._write_exports()
+            self._run(["exportfs", "-ra"])
+            self._run(
+                [
+                    "mount",
+                    "-t",
+                    "nfs4",
+                    "-o",
+                    "vers=4.2",
+                    f"{self.client}:{self.export_dir}",
+                    self.mount_dir,
+                ]
+            )
+        except BaseException:
+            self.stop()
+            raise
         self._mounted = True
         return self
 
     def _write_exports(self) -> None:
-        # The soft option would be rejected by mdma, so the integration test
-        # uses the mount policy it supports; the export itself is rw/sync.
+        # The export is rw/sync; mdma rejects soft/softerr mounts, so the
+        # integration environment advertises the policy it supports.
         entry = f"{self.export_dir} {self.client}(rw,sync,no_subtree_check,no_root_squash)\n"
         try:
             if os.path.exists("/etc/exports"):
                 with open("/etc/exports", "rb") as stream:
                     self._exports_backup = stream.read()
+            else:
+                self._exports_backup = b""
         except OSError:  # pragma: no cover - defensive
-            self._exports_backup = None
+            self._exports_backup = b""
         with open("/etc/exports", "a", encoding="utf-8") as stream:
             stream.write(entry)
 
@@ -128,9 +136,13 @@ class NfsExport:
         if self._mounted:
             subprocess.run(["umount", self.mount_dir], check=False)
             self._mounted = False
+        # Restore the original exports exactly (an empty backup restores an
+        # originally absent file) and re-export, so a failed setup leaves no
+        # trace of the temporary entry.
         if self._exports_backup is not None:
             with open("/etc/exports", "wb") as stream:
                 stream.write(self._exports_backup)
+            self._exports_backup = None
         subprocess.run(["exportfs", "-ra"], check=False)
 
     def _run(self, argv: list[str]) -> None:

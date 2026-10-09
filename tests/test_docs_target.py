@@ -74,6 +74,10 @@ class DocsTargetCase(BaseCase):
             "supervised worker processes",
             "the cancellation remains pending",
             "unprivileged development container cannot mount NFS",
+            "the controller itself issues no NFS syscall",
+            "filesystem device against the pinned mount",
+            "replaced mid-run stops the confirmation",
+            "rolled back completely so a failed mount leaves no export entry",
         ):
             self.assertIn(phrase, normalized_cli)
 

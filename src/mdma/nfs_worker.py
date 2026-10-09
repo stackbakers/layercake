@@ -1,27 +1,38 @@
 """Supervised worker processes for blocking NFS I/O.
 
-A hard NFS mount can block a thread indefinitely inside the kernel. Media
-writes are therefore executed in a forked worker process that inherits the
-pinned mount descriptors and the controller's source claim (an inherited
-``flock`` keeps the medium claimed even if the controller unwinds). The
-worker streams bounded progress frames to the controller, so a healthy long
-operation is never cancelled for lacking byte progress, while a real stall is
-reported as a *pending* cancellation rather than as a confirmed stop.
+A hard NFS mount can block a thread indefinitely inside the kernel. Every
+potentially blocking NFS syscall is therefore executed in a forked worker
+process that inherits the pinned mount descriptors and the controller's source
+claim (an inherited ``flock`` keeps the medium claimed even if the controller
+unwinds). This includes opening the mount root, opening relative paths,
+reading, writing, file ``fsync`` and directory-chain ``fsync`` — the
+controller itself never issues an NFS syscall.
 
-The controller never invents a kill success: when a cancellation or timeout
-occurs and the worker cannot be shown to have exited, the operation is not
-confirmed, the worker keeps its handles (and the retained source claim) and
-the caller is told that termination is still pending.
+Workers stream bounded progress frames to the controller, so a healthy long
+operation is never cancelled for lacking byte progress, while a real stall is
+reported as a *pending* cancellation rather than as a confirmed stop. The
+controller never invents a kill success: when a cancellation or timeout occurs
+and the worker cannot be shown to have exited, the operation is not confirmed,
+the worker keeps its handles (and the retained source claim) and the caller is
+told that termination is still pending.
+
+Every relative open re-checks the opened descriptor's filesystem device against
+the pinned mount, so a nested mount below the archive (for example one mounted
+over ``.mdma/staging``) is rejected instead of receiving writes that belong to
+the bound archive.
 """
 
 from __future__ import annotations
 
+import array
+import base64
 import errno
 import hashlib
 import json
 import os
 import select
 import signal
+import socket
 import stat
 import time
 from typing import Any
@@ -65,22 +76,82 @@ def _emit(connection, event: str, **fields: Any) -> None:
     connection.send({"schema": SCHEMA, "version": VERSION, "event": event, **fields})
 
 
+def _same_filesystem(fd: int, root_device: int) -> bool:
+    return os.fstat(fd).st_dev == root_device
+
+
 def _open_relative(root_fd: int, relative: bytes, flags: int, mode: int = 0o600) -> int:
+    """Open ``relative`` under the pinned root, refusing cross-mount paths."""
     parts = relative.split(b"/")
     if not relative or any(part in (b"", b".", b"..") for part in parts):
         raise TargetError("NFS worker relative path must be normalized")
+    root_device = os.fstat(root_fd).st_dev
     fd = os.dup(root_fd)
     try:
         for index, part in enumerate(parts):
             last = index == len(parts) - 1
             open_flags = flags if last else (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
             child = os.open(part, open_flags | os.O_NOFOLLOW, mode, dir_fd=fd)
+            if not _same_filesystem(child, root_device):
+                os.close(child)
+                raise TargetError(
+                    "NFS path crosses a filesystem boundary; a nested mount is "
+                    "not part of the bound archive"
+                )
             os.close(fd)
             fd = child
         return fd
     except BaseException:
         os.close(fd)
         raise
+
+
+def _open_root(mount_path: bytes, relative_root: bytes, expected_device: str) -> int:
+    """Open the mount root in a worker, verifying it is the expected filesystem."""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
+    try:
+        fd = os.open(mount_path, flags)
+    except OSError as exc:
+        raise TargetError(f"NFS mount path cannot be opened: {exc}") from exc
+    root_device = os.fstat(fd).st_dev
+    try:
+        opened = f"{os.major(root_device)}:{os.minor(root_device)}"
+        if opened != expected_device:
+            raise TargetError(
+                "NFS mount path is not on the expected filesystem; refusing to "
+                "treat a nested or unmounted path as the export"
+            )
+        for part in relative_root.split(b"/") if relative_root else ():
+            child = os.open(part, flags, dir_fd=fd)
+            if not _same_filesystem(child, root_device):
+                os.close(child)
+                raise TargetError(
+                    "NFS relative root crosses a filesystem boundary; a nested "
+                    "mount is not part of the bound archive"
+                )
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _fsync_ancestors(root_fd: int, relative: bytes) -> None:
+    """Synchronize the file's directory chain and the pinned root through NFS."""
+    directory = os.path.dirname(relative)
+    chain: list[bytes] = []
+    current = directory
+    while current:
+        chain.append(current)
+        current = os.path.dirname(current)
+    for relative_dir in chain:
+        fd = _open_relative(root_fd, relative_dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    os.fsync(root_fd)
 
 
 def _stall() -> None:
@@ -140,6 +211,7 @@ def stage_worker(
             os.fsync(fd)
         finally:
             os.close(fd)
+        _fsync_ancestors(root_fd, relative)
         actual = digest.hexdigest()
         if byte_count != expected.size or actual != expected.sha256:
             raise SourceChangedError("source bytes differ from the initial full-file hash")
@@ -167,10 +239,57 @@ def write_worker(connection, root_fd: int, relative: bytes, data: bytes) -> None
             os.fsync(fd)
         finally:
             os.close(fd)
+        _fsync_ancestors(root_fd, relative)
         _emit(connection, "result", status="ok", size=len(data))
     except BaseException as exc:  # noqa: BLE001 - transported to the controller
         _emit(connection, "result", **_error_frame(exc))
     finally:
+        connection.close()
+
+
+def read_worker(connection, root_fd: int, relative: bytes) -> None:
+    """Read a complete regular file through the frozen mount."""
+    try:
+        _stall()
+        fd = _open_relative(root_fd, relative, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise TargetError("NFS read path is not a regular file")
+            chunks: list[bytes] = []
+            while True:
+                block = os.read(fd, 1024 * 1024)
+                if not block:
+                    break
+                chunks.append(block)
+            data = b"".join(chunks)
+        finally:
+            os.close(fd)
+        _emit(connection, "result", status="ok", data=base64.b64encode(data).decode("ascii"))
+    except BaseException as exc:  # noqa: BLE001 - transported to the controller
+        _emit(connection, "result", **_error_frame(exc))
+    finally:
+        connection.close()
+
+
+def open_root_worker(
+    connection, mount_path: bytes, relative_root: bytes, expected_device: str
+) -> None:
+    """Open the mount root in a worker and hand the descriptor to the controller."""
+    fd = -1
+    try:
+        _stall()
+        fd = _open_root(mount_path, relative_root, expected_device)
+        connection.send_fd(fd)
+        _emit(connection, "result", status="ok")
+    except BaseException as exc:  # noqa: BLE001 - transported to the controller
+        try:
+            connection.send_marker(b"E", None)
+        except OSError:  # pragma: no cover - defensive
+            pass
+        _emit(connection, "result", **_error_frame(exc))
+    finally:
+        if fd >= 0:
+            os.close(fd)
         connection.close()
 
 
@@ -182,23 +301,103 @@ def _raise_from_frame(frame: dict, action: str) -> None:
     errno_value = frame.get("errno")
     if error_type == "SourceChangedError":
         raise SourceChangedError(message)
-    if frame.get("error") is not None and error_type in ("OSError", "FileNotFoundError",
-                                                         "PermissionError", "IsADirectoryError",
-                                                         "NotADirectoryError", "BlockingIOError",
-                                                         "TimeoutError"):
-        raise OSError(errno_value or errno.EIO, message)
+    if errno_value is not None:
+        if errno_value == errno.ENOENT:
+            raise FileNotFoundError(errno.ENOENT, message)
+        if errno_value == errno.ELOOP:
+            raise OSError(errno.ELOOP, message)
+        raise OSError(errno_value, message)
     raise NfsWorkerError(f"NFS {action} worker failed: {message}")
+
+
+class _SocketWriter:
+    """Length-prefixed JSON frames plus optional SCM_RIGHTS fd passing."""
+
+    def __init__(self, sock: socket.socket) -> None:
+        self._sock = sock
+        self._closed = False
+
+    def send(self, value: dict) -> None:
+        data = json.dumps(value, separators=(",", ":")).encode("utf-8")
+        self._sock.sendall(len(data).to_bytes(4, "big") + data)
+
+    def send_fd(self, fd: int) -> None:
+        self.send_marker(b"F", fd)
+
+    def send_marker(self, marker: bytes, fd: int | None) -> None:
+        ancillary = []
+        if fd is not None:
+            fds = array.array("i", [fd])
+            ancillary = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fds)]
+        self._sock.sendmsg([marker], ancillary)
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            try:
+                self._sock.close()
+            except OSError:  # pragma: no cover - defensive
+                pass
+
+
+class _SocketReader:
+    def __init__(self, sock: socket.socket) -> None:
+        self._sock = sock
+        self._closed = False
+
+    def poll(self, timeout: float) -> bool:
+        readable, _w, _x = select.select([self._sock], [], [], timeout)
+        return bool(readable)
+
+    def recv(self) -> dict:
+        header = self._recv_exact(4)
+        length = int.from_bytes(header, "big")
+        return json.loads(self._recv_exact(length).decode("utf-8"))
+
+    def recv_marker(self) -> tuple[bytes, int | None]:
+        data, ancdata, _flags, _addr = self._sock.recvmsg(1, socket.CMSG_SPACE(4))
+        if not data:
+            raise EOFError("worker closed the channel")
+        fd: int | None = None
+        for level, ctype, cdata in ancdata:
+            if level == socket.SOL_SOCKET and ctype == socket.SCM_RIGHTS:
+                fds = array.array("i")
+                count = len(cdata) // fds.itemsize
+                fds.frombytes(cdata[: count * fds.itemsize])
+                if fds:
+                    fd = fds[0]
+                    for extra in fds[1:]:
+                        os.close(extra)
+        return data, fd
+
+    def _recv_exact(self, length: int) -> bytes:
+        chunks = bytearray()
+        while len(chunks) < length:
+            block = self._sock.recv(length - len(chunks))
+            if not block:
+                raise EOFError("worker frame ended early")
+            chunks.extend(block)
+        return bytes(chunks)
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            try:
+                self._sock.close()
+            except OSError:  # pragma: no cover - defensive
+                pass
 
 
 class NfsWorkerSupervisor:
     """Spawn, monitor and truthfully report supervised NFS workers.
 
-    Workers are created with a raw ``fork`` so a worker that is stuck in the
-    kernel survives the controller's normal exception unwinding instead of
-    being silently reaped with the process table. When a cancellation or
-    liveness timeout occurs and the worker cannot be shown to have exited, the
-    supervisor raises :class:`NfsWorkerPendingError` and leaves the worker (and
-    its retained source claim and handles) untouched.
+    Workers are created with a raw ``fork`` over a socket pair so a worker that
+    is stuck in the kernel survives the controller's normal exception
+    unwinding instead of being silently reaped with the process table, and so
+    an opened mount descriptor can be handed back with ``SCM_RIGHTS``. When a
+    cancellation or liveness timeout occurs and the worker cannot be shown to
+    have exited, the supervisor raises :class:`NfsWorkerPendingError` and
+    leaves the worker (and its retained source claim and handles) untouched.
     """
 
     def __init__(self, liveness_seconds: float = DEFAULT_LIVENESS) -> None:
@@ -211,30 +410,34 @@ class NfsWorkerSupervisor:
         self.liveness_seconds = liveness_seconds
         self.last_pid: int | None = None
 
-    def run(self, worker_fn, args: tuple, action: str, liveness: float | None = None):
-        read_fd, write_fd = os.pipe()
+    def run(self, worker_fn, args: tuple, action: str, liveness: float | None = None, pass_fd=False):
+        parent_sock, child_sock = socket.socketpair()
         pid = os.fork()
         if pid == 0:  # pragma: no cover - exercised through the parent
             status = 0
             try:
-                os.close(read_fd)
-                connection = _FrameWriter(write_fd)
+                parent_sock.close()
+                connection = _SocketWriter(child_sock)
                 worker_fn(connection, *args)
                 connection.close()
             except BaseException:
                 status = 1
                 try:
-                    os.close(write_fd)
+                    child_sock.close()
                 except OSError:
                     pass
             finally:
                 os._exit(status)
 
-        os.close(write_fd)
+        child_sock.close()
         self.last_pid = pid
-        reader = _FrameReader(read_fd)
+        reader = _SocketReader(parent_sock)
+        window = liveness or self.liveness_seconds
+        passed_fd: int | None = None
         try:
-            frame = self._wait_for_result(reader, pid, liveness or self.liveness_seconds, action)
+            if pass_fd:
+                passed_fd = self._wait_for_fd(reader, pid, window, action)
+            frame = self._wait_for_result(reader, pid, window, action)
         except KeyboardInterrupt:
             reader.close()
             self._request_stop(pid)
@@ -258,7 +461,27 @@ class NfsWorkerSupervisor:
         reader.close()
         self._reap(pid)
         _raise_from_frame(frame, action)
-        return frame
+        return (passed_fd, frame) if pass_fd else frame
+
+    def _wait_for_fd(self, reader, pid: int, liveness: float, action: str) -> int | None:
+        if not reader.poll(liveness):
+            raise NfsWorkerPendingError(
+                "cancellation pending: the NFS worker did not report progress "
+                f"for {liveness:.1f}s and has not been shown to stop (pid {pid})",
+                pid,
+                action,
+            )
+        try:
+            marker, fd = reader.recv_marker()
+        except EOFError:
+            raise NfsWorkerError(
+                f"NFS {action} worker exited without reporting a result"
+            ) from None
+        if marker == b"F":
+            return fd
+        if fd is not None:
+            os.close(fd)
+        return None
 
     def _wait_for_result(self, reader, pid: int, liveness: float, action: str):
         while True:
@@ -290,69 +513,6 @@ class NfsWorkerSupervisor:
             os.waitpid(pid, 0)
         except ChildProcessError:  # pragma: no cover - defensive
             pass
-
-
-class _FrameWriter:
-    """Length-prefixed JSON frames over a raw pipe file descriptor."""
-
-    def __init__(self, fd: int) -> None:
-        self._fd = fd
-        self._closed = False
-
-    def send(self, value: dict) -> None:
-        data = json.dumps(value, separators=(",", ":")).encode("utf-8")
-        header = len(data).to_bytes(4, "big")
-        _write_all(self._fd, header + data)
-
-    def close(self) -> None:
-        if not self._closed:
-            self._closed = True
-            try:
-                os.close(self._fd)
-            except OSError:  # pragma: no cover - defensive
-                pass
-
-
-class _FrameReader:
-    def __init__(self, fd: int) -> None:
-        self._fd = fd
-        self._closed = False
-
-    def poll(self, timeout: float) -> bool:
-        readable, _w, _x = select.select([self._fd], [], [], timeout)
-        return bool(readable)
-
-    def recv(self) -> dict:
-        header = _read_exact(self._fd, 4)
-        length = int.from_bytes(header, "big")
-        return json.loads(_read_exact(self._fd, length).decode("utf-8"))
-
-    def close(self) -> None:
-        if not self._closed:
-            self._closed = True
-            try:
-                os.close(self._fd)
-            except OSError:  # pragma: no cover - defensive
-                pass
-
-
-def _write_all(fd: int, data: bytes) -> None:
-    view = memoryview(data)
-    while view:
-        written = os.write(fd, view)
-        if written <= 0:
-            raise OSError("short write while sending a worker frame")
-        view = view[written:]
-
-
-def _read_exact(fd: int, length: int) -> bytes:
-    chunks = bytearray()
-    while len(chunks) < length:
-        block = os.read(fd, length - len(chunks))
-        if not block:
-            raise EOFError("worker frame ended early")
-        chunks.extend(block)
-    return bytes(chunks)
 
 
 def wait_for_exit(pid: int, timeout: float = 5.0) -> bool:

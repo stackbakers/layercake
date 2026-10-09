@@ -582,13 +582,13 @@ def _run(args: argparse.Namespace) -> int:
         claim = claim_source(source_root)
         try:
             with claim:
-                plan = plan_import(source_root, cfg)
-                if cfg.target.kind not in ("local", "ssh", "nfs") or not cfg.target.root:
-                    raise JobError("real imports require a configured target root")
-                backend = _backend_from_cfg(cfg)
-                store = StateStore()
-                job_id = create_job(store, backend, plan)
                 try:
+                    plan = plan_import(source_root, cfg)
+                    if cfg.target.kind not in ("local", "ssh", "nfs") or not cfg.target.root:
+                        raise JobError("real imports require a configured target root")
+                    backend = _backend_from_cfg(cfg)
+                    store = StateStore()
+                    job_id = create_job(store, backend, plan)
                     result = resume_job(store, backend, job_id)
                 except NfsWorkerPendingError:
                     # Keep the source claim: a supervised worker may still hold

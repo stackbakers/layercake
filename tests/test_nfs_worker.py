@@ -6,6 +6,7 @@ import os
 import unittest
 from unittest.mock import patch
 
+from mdma import nfs_worker
 from mdma.nfs_worker import (
     NfsWorkerPendingError,
     NfsWorkerSupervisor,
@@ -16,6 +17,7 @@ from mdma.nfs_worker import (
 )
 from mdma.source_claim import SourceBusyError, claim_source
 from mdma.sourceio import hash_source
+from mdma.targets import TargetError
 from tests.helpers import BaseCase
 
 
@@ -117,8 +119,6 @@ class NfsWorkerCase(BaseCase):
             claim_source(self.source_root).acquire().release()
 
     def test_worker_error_is_transported(self) -> None:
-        from mdma.targets import TargetError
-
         supervisor = NfsWorkerSupervisor()
         with self.assertRaises((OSError, TargetError)):
             supervisor.run(
@@ -126,6 +126,34 @@ class NfsWorkerCase(BaseCase):
                 (self.root_fd, b"missing/data", os.fsencode(self.source), self.snapshot, 0o644),
                 "stage",
             )
+
+    def test_open_relative_rejects_crossing_a_filesystem_boundary(self) -> None:
+        nested = os.path.join(self.root, "sub")
+        os.makedirs(nested)
+        fd = os.open(self.root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            # A nested mount would report a different device for the child; the
+            # worker must refuse to keep opening relative to it.
+            with patch.object(nfs_worker, "_same_filesystem", return_value=False):
+                with self.assertRaisesRegex(TargetError, "filesystem boundary"):
+                    nfs_worker._open_relative(fd, b"sub", os.O_RDONLY)
+        finally:
+            os.close(fd)
+
+    def test_open_relative_accepts_the_same_filesystem(self) -> None:
+        nested = os.path.join(self.root, "sub")
+        os.makedirs(nested)
+        with open(os.path.join(nested, "file"), "wb") as stream:
+            stream.write(b"ok")
+        fd = os.open(self.root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            child = nfs_worker._open_relative(fd, b"sub/file", os.O_RDONLY)
+        finally:
+            os.close(fd)
+        try:
+            self.assertEqual(os.read(child, 16), b"ok")
+        finally:
+            os.close(child)
 
 
 if __name__ == "__main__":

@@ -167,7 +167,13 @@ preflight and never runs for `doctor`, `scan` or `import --dry-run`. If the
 mount is absent or replaced, or its identity changes during a run, affected
 operations are not confirmed and require reconciliation; mdma never reopens a
 missing mountpoint as a plain local directory and never writes below an
-unmounted mountpoint.
+unmounted mountpoint. The mount binding is re-checked before server-side
+synchronization, hashing, publication and receipt creation, so a mount that is
+replaced mid-run stops the confirmation instead of letting the SSH-side commit
+succeed. Every relative open also verifies the opened descriptor's filesystem
+device against the pinned mount, so a nested mount below the archive (for
+example one mounted over `.mdma/staging`) is rejected instead of receiving
+writes that belong to the bound archive.
 
 Media bytes are written and closed through the NFS mount, then synchronized,
 fully hashed and published without replacement through the authoritative SSH
@@ -180,8 +186,11 @@ shares the same target UUID as an SSH profile that addresses the same server
 root, so one archive reached through both routes is not counted as two
 independent target copies.
 
-Because a hard mount can block in the kernel, blocking NFS I/O runs in
-supervised worker processes that hold their own source claim. A cancellation
+Every potentially blocking NFS operation — opening the mount, opening relative
+paths, reading, writing and file or directory `fsync` — runs in supervised
+worker processes that inherit the pinned mount descriptors and the source
+claim; the controller itself issues no NFS syscall, so a hard-mount outage
+cannot stall it without reporting `cancellation pending`. A cancellation
 request or worker timeout is not a confirmed termination: while a worker may
 still hold its handles, the interface stays responsive, the cancellation
 remains pending, source ownership is retained and no force-unmount or
@@ -196,7 +205,8 @@ NFS kernel module). An unprivileged development container cannot mount NFS,
 and the integration fixture reports the missing privileges and tooling and
 skips rather than substituting a mock for kernel acceptance. The dedicated
 environment uses a disposable loopback export and never reconfigures a
-production export.
+production export; a partially applied setup is rolled back completely so a
+failed mount leaves no export entry behind.
 
 ## Copy and verification phases
 
