@@ -24,6 +24,8 @@ from mdma.ssh_target import (
     _find_pairs,
     _op_hash,
     _op_list,
+    _op_publish,
+    _op_sync_existing,
     _op_write,
     _operation_script,
     _stat_identity,
@@ -85,8 +87,24 @@ class FrameParsingCase(BaseCase):
 
     def test_error_status_raises_remote_error_with_message(self) -> None:
         raw = frame("stat", status="err", fields=[b"message\0", b"missing capability\0"])
-        with self.assertRaisesRegex(SshRemoteError, "missing capability"):
+        with self.assertRaisesRegex(SshRemoteError, "missing capability") as caught:
             parse_response(raw, "stat", 0, "")
+        self.assertEqual(caught.exception.code, "")
+
+    def test_error_frames_carry_an_optional_machine_readable_code(self) -> None:
+        raw = frame(
+            "publish",
+            status="err",
+            fields=[
+                b"code\0",
+                b"exists\0",
+                b"message\0",
+                b"destination already exists\0",
+            ],
+        )
+        with self.assertRaises(SshRemoteError) as caught:
+            parse_response(raw, "publish", 0, "")
+        self.assertEqual(caught.exception.code, "exists")
 
     def test_ok_frame_with_nonzero_exit_is_a_connection_error(self) -> None:
         with self.assertRaises(SshConnectionError):
@@ -111,6 +129,42 @@ class FrameParsingCase(BaseCase):
             self.assertEqual(exc.errno, errno.ETIMEDOUT)
         else:  # pragma: no cover - defensive
             self.fail("expected SshConnectionError")
+
+
+class PublishScriptCase(BaseCase):
+    """Reviewed script content for synchronization, hashing and publication."""
+
+    def test_sync_existing_synchronizes_the_ancestor_chain(self) -> None:
+        _op_id, script = _op_sync_existing(b"/srv/archive", b"2026/01/photo.jpg")
+        for expected in (
+            b"sync -- '/srv/archive/2026/01/photo.jpg'",
+            b"sync -- '/srv/archive/2026/01'",
+            b"sync -- '/srv/archive/2026'",
+            b"sync -- '/srv/archive'",
+        ):
+            self.assertIn(expected, script)
+
+    def test_hash_reads_the_file_without_a_cat_pipe(self) -> None:
+        _op_id, script = _op_hash(b"/srv/archive", b"dir/name with spaces.bin")
+        self.assertIn(
+            b"digest=$(sha256sum -- '/srv/archive/dir/name with spaces.bin')", script
+        )
+        self.assertNotIn(b"| sha256sum", script)
+
+    def test_publish_collision_uses_the_exists_code(self) -> None:
+        _op_id, script = _op_publish(
+            b"/srv/archive", b".mdma/staging/j/a/data", b"2026/x.jpg"
+        )
+        self.assertIn(b"_fail_exists 'destination already exists'", script)
+
+    def test_identity_scratch_name_is_caller_supplied(self) -> None:
+        from mdma.ssh_target import _op_identity_write
+
+        first = _op_identity_write(b"/srv/archive", "{}", b".a1.target.json.new")[1]
+        second = _op_identity_write(b"/srv/archive", "{}", b".b2.target.json.new")[1]
+        self.assertIn(b".a1.target.json.new", first)
+        self.assertIn(b".b2.target.json.new", second)
+        self.assertNotIn(b".a1.target.json.new", second)
 
 
 class StatParsingCase(BaseCase):

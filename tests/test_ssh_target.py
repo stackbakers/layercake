@@ -25,7 +25,6 @@ from mdma.sourceio import hash_source
 from mdma.ssh_target import (
     SshConnectionError,
     SshProtocolError,
-    SshRemoteError,
     SshTargetBackend,
     SshTargetProfile,
     diagnose_ssh_target,
@@ -124,6 +123,43 @@ class SshLifecycleCase(SshServerCase):
         self.assertFalse(diagnosis.initialized)
         self.assertIsNone(diagnosis.target_uuid)
         self.assertFalse(os.path.exists(os.path.join(self.target_root, ".mdma")))
+
+    def test_concurrent_initialization_never_corrupts_the_identity(self) -> None:
+        import threading
+
+        results: list[str] = []
+        errors: list[BaseException] = []
+        barrier = threading.Barrier(3)
+
+        def initialize() -> None:
+            try:
+                barrier.wait(timeout=10)
+                results.append(self.initialize().target_uuid or "")
+            except BaseException as exc:  # pragma: no cover - surfaced below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=initialize) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        barrier.wait(timeout=10)
+        for thread in threads:
+            thread.join(timeout=30)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 2)
+        # Both initializers must observe the same, still valid identity.
+        self.assertEqual(results[0], results[1])
+        with open(
+            os.path.join(self.target_root, ".mdma", "target.json"), encoding="utf-8"
+        ) as stream:
+            record = json.load(stream)
+        self.assertEqual(record["target_uuid"], results[0])
+        self.assertTrue(all(record["capabilities"].values()))
+        # No scratch file may survive.
+        leftovers = [
+            name for name in os.listdir(os.path.join(self.target_root, ".mdma"))
+            if name.endswith(".new")
+        ]
+        self.assertEqual(leftovers, [])
 
     def test_missing_root_is_a_defined_target_error(self) -> None:
         missing = os.path.join(self.target_root, "absent-root")
@@ -302,7 +338,7 @@ class SshBackendContractCase(SshServerCase):
     def test_occupied_destination_is_preserved_without_overwrite(self) -> None:
         write(self.remote_path("2026/01/kept.jpg").encode(), b"existing content")
         staging, _info = self._stage(b"new content")
-        with self.assertRaisesRegex(SshRemoteError, "already exists"):
+        with self.assertRaises(FileExistsError):
             self.backend_instance.publish_no_replace(staging, b"2026/01/kept.jpg")
         digest, _size, _b, _a = self.backend_instance.hash(b"2026/01/kept.jpg")
         self.assertEqual(digest, hashlib.sha256(b"existing content").hexdigest())
@@ -310,10 +346,33 @@ class SshBackendContractCase(SshServerCase):
     def test_concurrent_destination_creation_is_detected(self) -> None:
         write(self.remote_path("2026/race.jpg").encode(), b"competitor bytes")
         staging, _info = self._stage(b"planned bytes")
-        with self.assertRaisesRegex(SshRemoteError, "already exists"):
+        with self.assertRaises(FileExistsError):
             self.backend_instance.publish_no_replace(staging, b"2026/race.jpg")
         digest, _size, _b, _a = self.backend_instance.hash(b"2026/race.jpg")
         self.assertEqual(digest, hashlib.sha256(b"competitor bytes").hexdigest())
+
+    def test_publication_collision_reaches_the_shared_conflict_handling(self) -> None:
+        """A collision must look like the local no-replace failure."""
+        source = os.path.join(self.root, "collision-source.bin")
+        write(source.encode(), b"different bytes")
+        write(self.remote_path("2026/01/taken.jpg").encode(), b"occupant")
+        from mdma.transfer import DestinationConflictError, verify_existing_candidate
+
+        try:
+            verify_existing_candidate(self.backend_instance, source.encode(), b"2026/01/taken.jpg")
+        except DestinationConflictError:
+            pass
+        else:  # pragma: no cover - the occupied bytes differ
+            self.fail("expected a destination conflict for different bytes")
+
+        payload = os.path.join(self.root, "payload.bin")
+        write(payload.encode(), b"payload")
+        snapshot = hash_source(payload)
+        staging = self.backend_instance.create_staging(self.job_id, str(uuid.uuid4()))
+        self.backend_instance.stage_from_source(staging, payload.encode(), snapshot)
+        self.backend_instance.flush(staging)
+        with self.assertRaises(FileExistsError):
+            self.backend_instance.publish_no_replace(staging, b"2026/01/taken.jpg")
 
     def test_receipts_are_durable_and_readable(self) -> None:
         job_id = str(uuid.uuid4())
@@ -327,6 +386,39 @@ class SshBackendContractCase(SshServerCase):
         self.assertEqual(self.backend_instance.read_receipt(path), payload)
         self.assertIn(path, self.backend_instance.receipt_paths(job_id))
         self.assertEqual(self.backend_instance.read_receipts(job_id), [payload])
+
+    def test_receipt_paths_include_every_group(self) -> None:
+        job_id = str(uuid.uuid4())
+        payloads = []
+        for index in range(3):
+            payload = json.dumps(
+                {"schema": "mdma.group-receipt", "job_id": job_id, "group": index},
+                ensure_ascii=False,
+            ).encode()
+            payloads.append(payload)
+            self.backend_instance.write_receipt(
+                job_id, f"group-{index}", str(uuid.uuid4()), payload
+            )
+        found = self.backend_instance.receipt_paths(job_id)
+        self.assertEqual(len(found), 3)
+        self.assertEqual(sorted(self.backend_instance.read_receipts(job_id)), sorted(payloads))
+        # A second job's receipts stay separate.
+        other = str(uuid.uuid4())
+        self.backend_instance.write_receipt(
+            other, "group", str(uuid.uuid4()), b'{"schema": "mdma.group-receipt"}'
+        )
+        self.assertEqual(len(self.backend_instance.receipt_paths(other)), 1)
+        self.assertEqual(len(self.backend_instance.receipt_paths(job_id)), 3)
+
+    def test_hash_surfaces_read_errors_instead_of_partial_streams(self) -> None:
+        if os.geteuid() == 0:  # pragma: no cover - root ignores file modes
+            self.skipTest("file permissions cannot block root")
+        target = self.remote_path("unreadable.bin")
+        write(target.encode(), b"0123456789")
+        os.chmod(target, 0o000)
+        self.addCleanup(os.chmod, target, 0o600)
+        with self.assertRaises((TargetError, SshConnectionError)):
+            self.backend_instance.hash(b"unreadable.bin")
 
     def test_receipt_attempt_cannot_be_reused(self) -> None:
         job_id = str(uuid.uuid4())

@@ -82,7 +82,17 @@ class SshProtocolError(TargetError):
 
 
 class SshRemoteError(TargetError):
-    """A remote operation reported a defined failure."""
+    """A remote operation reported a defined failure.
+
+    ``code`` carries the optional machine-readable error code from the err
+    frame (for example ``exists`` for a no-replace collision), so callers can
+    map a defined remote failure onto the same exception the local backend
+    raises.
+    """
+
+    def __init__(self, message: str, code: str = "") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class SshConnectionError(TargetError, OSError):
@@ -182,6 +192,11 @@ def _operation_script(op_id: str, body: str) -> bytes:
         f"op={op_id}\n"
         "_fail() {\n"
         "  printf 'mdma-ssh/1\\0%s\\0err\\0message\\0%s\\0end\\0' \"$op\" \"$1\"\n"
+        "  exit 0\n"
+        "}\n"
+        "_fail_exists() {\n"
+        "  printf 'mdma-ssh/1\\0%s\\0err\\0code\\0exists\\0message\\0%s\\0end\\0' "
+        "\"$op\" \"$1\"\n"
         "  exit 0\n"
         "}\n"
     )
@@ -317,7 +332,8 @@ def parse_response(
 
     if status == b"err":
         message = fields.get(b"message", b"remote operation failed").decode("utf-8", "replace")
-        raise SshRemoteError(message)
+        code = fields.get(b"code", b"").decode("utf-8", "replace")
+        raise SshRemoteError(message, code)
     if returncode != 0:
         raise SshConnectionError(
             f"remote operation reported success but exited with status {returncode}"
@@ -789,16 +805,23 @@ def _op_flush(absolute_root: bytes, relative: bytes) -> tuple[str, bytes]:
     return "flush", _operation_script("flush", "\n".join(lines))
 
 
-def _op_sync_existing(absolute_path: bytes) -> tuple[str, bytes]:
-    body = (
-        _require_regular_file(absolute_path)
-        + "before=$(" + _stat_tokens(absolute_path) + ")\n"
-        + "sync -- " + _text(posix_quote(absolute_path)) + "\n"
-        + "after=$(" + _stat_tokens(absolute_path) + ")\n"
-        + _ok_frame("sync")
-        + "printf 'before\\0%s\\0after\\0%s\\0end\\0' \"$before\" \"$after\"\n"
+def _op_sync_existing(absolute_root: bytes, relative: bytes) -> tuple[str, bytes]:
+    absolute = _absolute_for(absolute_root, relative)
+    lines = [
+        _require_regular_file(absolute),
+        "before=$(" + _stat_tokens(absolute) + ")\n",
+        _sync_line(absolute),
+        # The file name may have become visible before its directory entry was
+        # synchronized, so the whole ancestor chain is synchronized as well.
+    ]
+    for ancestor in _deep_to_root(relative):
+        lines.append(_sync_line(_absolute_for(absolute_root, ancestor)))
+    lines.append("after=$(" + _stat_tokens(absolute) + ")\n")
+    lines.append(_ok_frame("sync"))
+    lines.append(
+        "printf 'before\\0%s\\0after\\0%s\\0end\\0' \"$before\" \"$after\"\n"
     )
-    return "sync", _operation_script("sync", body)
+    return "sync", _operation_script("sync", "\n".join(lines))
 
 
 def _op_hash(absolute_root: bytes, relative: bytes) -> tuple[str, bytes]:
@@ -809,9 +832,9 @@ def _op_hash(absolute_root: bytes, relative: bytes) -> tuple[str, bytes]:
     ]
     lines.append(_require_regular_file(absolute))
     lines.append("before=$(" + _stat_tokens(absolute) + ")\n")
-    lines.append(
-        "digest=$(cat -- " + _text(posix_quote(absolute)) + " | sha256sum)\n"
-    )
+    # ``sha256sum`` reads the file itself: a read error makes the command fail
+    # and the frame is never completed, instead of a masked partial stream.
+    lines.append("digest=$(sha256sum -- " + _text(posix_quote(absolute)) + ")\n")
     lines.append("after=$(" + _stat_tokens(absolute) + ")\n")
     lines.append(_ok_frame("hash"))
     lines.append(
@@ -846,12 +869,14 @@ def _op_publish(
         lines.append(_sync_line(parent))
     quoted_dest = _text(posix_quote(dest_abs))
     lines.append(
-        f"if [ -e {quoted_dest} ]; then"
-        " _fail 'destination already exists'; fi\n"
+        f"if [ -e {quoted_dest} ] || [ -L {quoted_dest} ]; then"
+        " _fail_exists 'destination already exists'; fi\n"
     )
     lines.append(
         "ln -T -- " + _text(posix_quote(staging_abs)) + " " + quoted_dest
-        + " || _fail 'publication failed; destination may have been created concurrently'\n"
+        + " || { if [ -e " + quoted_dest + " ] || [ -L " + quoted_dest + " ]; then"
+        " _fail_exists 'destination already exists';"
+        " else _fail 'publication failed'; fi; }\n"
     )
     lines.append(f"[ -f {quoted_dest} ] || _fail 'published entry is not a regular file'\n")
     for ancestor in _deep_to_root(destination_rel):
@@ -893,12 +918,19 @@ def _op_cleanup(attempt_abs: bytes, job_abs: bytes, file_names: list[bytes]) -> 
     return "cleanup", _operation_script("cleanup", body)
 
 
-def _op_identity_write(absolute_root: bytes, identity_json: str) -> tuple[str, bytes]:
+def _op_identity_write(
+    absolute_root: bytes, identity_json: str, scratch_name: bytes
+) -> tuple[str, bytes]:
     metadata_abs = os.path.join(absolute_root, METADATA_DIR)
     identity_abs = os.path.join(metadata_abs, IDENTITY_NAME)
-    scratch_abs = os.path.join(metadata_abs, b".target.json.new")
+    scratch_abs = os.path.join(metadata_abs, scratch_name)
     body = (
         _require_real_directory(metadata_abs)
+        + f"if [ -e {_text(posix_quote(scratch_abs))} ]; then"
+        " _fail 'identity scratch file already exists'; fi\n"
+        # The scratch file is unique to this call, so no concurrent
+        # initializer can rewrite the inode that becomes ``target.json``.
+        + "trap 'rm -- " + _text(posix_quote(scratch_abs)) + " 2>/dev/null || :' EXIT\n"
         + f"printf %s {_ascii(posix_quote(identity_json))}"
         f" > {_text(posix_quote(scratch_abs))}\n"
         + _sync_line(scratch_abs)
@@ -1202,7 +1234,9 @@ class SshTargetBackend:
                     return index
                 name = path.rsplit(b"/", 1)[-1]
                 if entry_type == b"d":
-                    index = walk(index + 1, path) + 1
+                    # The recursive call returns the first pair outside the
+                    # subtree, which is exactly where this loop continues.
+                    index = walk(index + 1, path)
                 elif entry_type == b"f":
                     if not name.endswith(b".json"):
                         raise TargetError("receipt tree contains an unsupported entry")
@@ -1385,8 +1419,13 @@ class SshTargetBackend:
                 f"indeterminate: {exc.strerror or exc}"
             ) from exc
         digest_text = response.fields.get(b"digest", b"")
+        # ``sha256sum`` prefixes the whole line with a backslash when the file
+        # name needs escaping; the digest is still the first whitespace-separated
+        # field after an optional leading backslash.
+        if digest_text.startswith(b"\\"):
+            digest_text = digest_text[1:]
         digest_parts = digest_text.split()
-        if len(digest_parts) != 2 or digest_parts[1] != b"-" or len(digest_parts[0]) != 64:
+        if not digest_parts or len(digest_parts[0]) != 64:
             raise SshProtocolError("remote hash response does not contain a valid digest")
         digest = digest_parts[0].decode("ascii", "replace").lower()
         if any(char not in "0123456789abcdef" for char in digest):
@@ -1406,7 +1445,7 @@ class SshTargetBackend:
             raise TargetError("existing target candidate parent does not exist")
         if stat.S_ISLNK(entry.st_mode) or not stat.S_ISREG(entry.st_mode):
             raise TargetError("existing target candidate is not a regular file")
-        op_id, script = _op_sync_existing(self._absolute(relative_path))
+        op_id, script = _op_sync_existing(self.root, relative_path)
         response = self._run_op(op_id, script)
         before = parse_stat_record(response.fields[b"before"])
         after = parse_stat_record(response.fields[b"after"])
@@ -1426,8 +1465,15 @@ class SshTargetBackend:
         except SshConnectionError:
             state.ambiguous = True
             raise
-        except SshRemoteError:
+        except SshRemoteError as exc:
             state.write_observed = True
+            if exc.code == "exists":
+                # The local backend raises FileExistsError from its no-replace
+                # link; the import classifies collisions by that exception, so
+                # the same signal is produced here.
+                raise FileExistsError(
+                    f"destination already exists: {os.fsdecode(destination)}"
+                ) from exc
             raise
         state.published = True
         state.write_observed = True
@@ -1598,16 +1644,26 @@ def initialize_ssh_target(
             },
         }
         identity_json = json.dumps(record, sort_keys=True, separators=(",", ":"))
-        op_id, script = _op_identity_write(backend.root, identity_json)
+        scratch_name = b"." + uuid.uuid4().hex.encode("ascii") + b".target.json.new"
+        op_id, script = _op_identity_write(backend.root, identity_json, scratch_name)
         try:
             backend._run_op(op_id, script)
-            identity = record
         except SshRemoteError as exc:
             if "target identity already exists" not in str(exc):
                 raise
             identity = backend._read_identity()
             if identity is None:
                 raise TargetError("target identity appeared but could not be read") from None
+        else:
+            # Read the published identity back: a concurrent initializer must
+            # never leave a foreign identity behind this call.
+            published = backend._read_identity()
+            if published is None or published["target_uuid"] != record["target_uuid"]:
+                raise TargetError(
+                    "published target identity does not match the one this "
+                    "initialization created"
+                )
+            identity = published
     return TargetDiagnosis(
         root=backend.root,
         filesystem_type=identity["filesystem_type"],
