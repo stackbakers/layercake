@@ -180,12 +180,21 @@ def find_mount(records: list[MountRecord], path: bytes) -> MountRecord | None:
     controller must not resolve symlinks (which would ``lstat`` the NFS path
     and could block on a hard mount), so a mount path is required to be the
     real mount point rather than a symlink to it.
+
+    When a path is mounted over (stacked), several entries share the most
+    specific mount point. ``mountinfo`` lists mounts in creation order and
+    mount IDs increase monotonically, so the entry with the highest mount ID is
+    the actually visible mount; the older, now hidden entry is never selected.
+    Should the selection nevertheless disagree with the pinned descriptor, the
+    mount-ID check on the opened path fails closed.
     """
     resolved = os.path.normpath(path)
     matches = [record for record in records if _is_within(record.mount_point, resolved)]
     if not matches:
         return None
-    return max(matches, key=lambda record: len(record.mount_point))
+    most_specific = max(len(record.mount_point) for record in matches)
+    stacked = [record for record in matches if len(record.mount_point) == most_specific]
+    return max(stacked, key=lambda record: record.mount_id)
 
 
 @dataclass(frozen=True)

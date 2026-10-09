@@ -422,6 +422,39 @@ class NfsReconciliationCase(NfsCompositeCase):
             self.assertEqual(stream.read(), payload)
 
 
+    def test_over_mounting_the_same_path_is_detected(self) -> None:
+        from mdma.nfs_target import NfsMountSession
+
+        client = self.path("client")
+        os.makedirs(client)
+        reader = MutableReader(synthetic_mount(client)()[0])
+        session = NfsMountSession(
+            self.profile(mount_path=client, server_root=client), reader
+        )
+        session.open()
+        try:
+            visible = reader.record
+            # The same path is mounted over again: a newer mount now covers the
+            # bound archive. Same export, different mount ID, so the export
+            # check passes and the mount identity must reject it.
+            over = MountRecord(
+                mount_id=visible.mount_id + 1,
+                parent_id=visible.parent_id,
+                device=visible.device,
+                root=b"/",
+                mount_point=visible.mount_point,
+                mount_options=visible.mount_options,
+                filesystem_type=visible.filesystem_type,
+                source=visible.source,
+                super_options=visible.super_options,
+            )
+            reader.record = over
+            with self.assertRaisesRegex(TargetError, "identity changed"):
+                session.revalidate()
+        finally:
+            session.close()
+
+
 class NfsTransferCase(NfsCompositeCase):
     def test_verified_copy_writes_through_mount_and_verifies_over_ssh(self) -> None:
         reader = synthetic_mount(self.target_root)

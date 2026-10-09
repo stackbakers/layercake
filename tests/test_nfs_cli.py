@@ -212,6 +212,34 @@ class NfsCliCase(BaseCase):
         with patch.dict(os.environ, self.environment):
             claim_source(os.fsencode(self.source)).acquire().release()
 
+    def test_eligible_pending_worker_keeps_the_source_claim(self) -> None:
+        code, _out, err = self._run_with(
+            {"MDMA_NFS_WORKER_STALL": "5", "MDMA_NFS_WORKER_LIVENESS": "0.3"},
+            "eligible",
+            self.source,
+            "--profile",
+            "nfs",
+            "--config",
+            self.config,
+            "--json",
+        )
+        self.assertEqual(code, 3)
+        self.assertIn("cancellation pending", err)
+        match = re.search(r"pid (\d+)", err)
+        self.assertIsNotNone(match, err)
+        pid = int(match.group(1))
+        try:
+            with patch.dict(os.environ, self.environment):
+                # Even the read-only audit must not release the inherited lock
+                # while the supervised worker may still hold the medium.
+                with self.assertRaises(SourceBusyError):
+                    claim_source(os.fsencode(self.source)).acquire()
+        finally:
+            force_stop(pid)
+            self.assertTrue(wait_for_exit(pid, 3.0))
+        with patch.dict(os.environ, self.environment):
+            claim_source(os.fsencode(self.source)).acquire().release()
+
 
 if __name__ == "__main__":
     unittest.main()

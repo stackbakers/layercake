@@ -78,6 +78,9 @@ class DocsTargetCase(BaseCase):
             "kernel mount identity (its mount ID) against the pinned mount",
             "rejected even when it shares the filesystem device",
             "must name the real mount point rather than a symlink to it",
+            "resolves it to the actually visible mount",
+            "an over-mount that appears during a run changes the mount identity",
+            "read-only `eligible` audit behaves the same way",
             "replaced mid-run stops the confirmation",
             "rolled back completely so a failed mount leaves no export entry",
         ):

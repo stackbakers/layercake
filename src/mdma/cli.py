@@ -525,15 +525,26 @@ def _run(args: argparse.Namespace) -> int:
 
     if args.command == "eligible":
         source_root = args.source.encode("utf-8", "surrogateescape")
+        claim = claim_source(source_root)
         try:
             cfg = load_config(args.profile, args.config, _cli_overrides(args))
             if cfg.target.kind not in ("local", "ssh", "nfs") or not cfg.target.root:
                 raise ConfigError("eligible requires a configured target root")
             backend = _backend_from_cfg(cfg)
-            with claim_source(source_root):
-                result = eligible_source(StateStore(), backend, source_root, cfg)
+            with claim:
+                try:
+                    result = eligible_source(StateStore(), backend, source_root, cfg)
+                except NfsWorkerPendingError:
+                    # Even this read-only audit may leave a supervised NFS
+                    # worker running; keep the source claim instead of
+                    # releasing the inherited lock on unwind.
+                    claim.detach()
+                    raise
         except SourceBusyError as exc:
             print(f"source busy: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        except NfsWorkerPendingError as exc:
+            print(f"eligibility error: {exc}", file=sys.stderr)
             return EXIT_ERROR
         except (ConfigError, AuditError, StateError, TargetError, OSError, ValueError) as exc:
             print(f"eligibility error: {exc}", file=sys.stderr)

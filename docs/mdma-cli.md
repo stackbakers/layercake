@@ -177,7 +177,10 @@ a nested or bind mount below the archive (for example one mounted over
 instead of receiving writes that belong to the bound archive. Because mdma
 never resolves the NFS path in the controller (resolving would `lstat` the NFS
 path and could block on a hard mount), the mount path must name the real mount
-point rather than a symlink to it.
+point rather than a symlink to it. When a path is mounted over (stacked),
+mdma resolves it to the actually visible mount — the newest entry in
+`mountinfo`, never the hidden older one — so an over-mount that appears during
+a run changes the mount identity and stops confirmation.
 
 Media bytes are written and closed through the NFS mount, then synchronized,
 fully hashed and published without replacement through the authoritative SSH
@@ -198,9 +201,11 @@ cannot stall it without reporting `cancellation pending`. A cancellation
 request or worker timeout is not a confirmed termination: while a worker may
 still hold its handles, the interface stays responsive, the cancellation
 remains pending, source ownership is retained and no force-unmount or
-kill-success is invented. Recovery inspects server state through SSH before
-retrying an ambiguous attempt and never reuses or removes staging a worker
-might still be writing.
+kill-success is invented. The read-only `eligible` audit behaves the same way:
+it keeps the source claim instead of releasing it while a worker may still
+hold the medium. Recovery inspects server state through SSH before retrying an
+ambiguous attempt and never reuses or removes staging a worker might still be
+writing.
 
 Real NFS acceptance requires a Linux host or VM with a controlled export and
 the privileges to mount it: root or `CAP_SYS_ADMIN` plus the client and server

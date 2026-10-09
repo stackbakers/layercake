@@ -71,6 +71,48 @@ class MountParseCase(unittest.TestCase):
         self.assertIsNone(find_mount(self.records, b"/no/such/path"))
 
 
+STACKED = b"\n".join(
+    [
+        b"36 28 0:31 / / rw,relatime shared:1 - overlay overlay rw,lowerdir=/x",
+        b"110 36 0:52 / /mnt rw,relatime shared:1 - ext4 /dev/sda1 rw",
+        b"200 36 0:64 / /mnt/archive rw,relatime - nfs4 nfs-server:/srv/archive rw",
+        # The same path mounted over again: the older entry is hidden and must
+        # never be selected over the actually visible one.
+        b"300 36 0:70 / /mnt/archive rw,relatime - nfs4 old-server:/srv/hidden rw",
+        b"301 36 0:71 / /mnt/archive rw,relatime - nfs4 nfs-server:/srv/visible rw",
+    ]
+)
+
+
+class StackedMountCase(unittest.TestCase):
+    """An over-mounted path must resolve to the visible, newest mount."""
+
+    def records(self) -> list:
+        return parse_mountinfo(STACKED)
+
+    def test_the_visible_mount_wins_over_the_hidden_entry(self) -> None:
+        chosen = find_mount(self.records(), b"/mnt/archive/photo.bin")
+        self.assertIsNotNone(chosen)
+        self.assertEqual(chosen.mount_id, 301)
+        self.assertEqual(chosen.source, b"nfs-server:/srv/visible")
+
+    def test_hidden_and_older_entries_are_never_selected(self) -> None:
+        chosen = find_mount(self.records(), b"/mnt/archive")
+        self.assertEqual(chosen.mount_id, 301)
+        self.assertNotEqual(chosen.mount_id, 200)
+        self.assertNotEqual(chosen.mount_id, 300)
+
+    def test_the_visible_mount_validates_against_its_own_export(self) -> None:
+        record = find_mount(self.records(), b"/mnt/archive/photo.bin")
+        NfsMountBinding(
+            record=record, expected_export="nfs-server:/srv/visible"
+        ).require_supported()
+        with self.assertRaisesRegex(TargetError, "does not match"):
+            NfsMountBinding(
+                record=record, expected_export="old-server:/srv/hidden"
+            ).require_supported()
+
+
 class BindingCase(unittest.TestCase):
     def setUp(self) -> None:
         self.records = parse_mountinfo(MOUNTINFO)
