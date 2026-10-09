@@ -10,11 +10,49 @@ from mdma.sourceio import (
     SourceChangedError,
     copy_source_and_hash,
     hash_source,
+    iterate_source_chunks,
 )
 from tests.helpers import BaseCase
 
 
 class SourceIoCase(BaseCase):
+    def test_iterate_source_chunks_streams_stable_content(self) -> None:
+        source = self.path("source.bin")
+        payload = bytes(range(251)) * 40
+        with open(source, "wb") as stream:
+            stream.write(payload)
+        snapshot = hash_source(source)
+        chunks = list(iterate_source_chunks(source, snapshot, buffer_size=97))
+        self.assertTrue(all(len(chunk) <= 97 for chunk in chunks))
+        self.assertEqual(b"".join(chunks), payload)
+
+    def test_iterate_source_chunks_rejects_a_replaced_file(self) -> None:
+        source = self.path("source.bin")
+        with open(source, "wb") as stream:
+            stream.write(b"identical bytes")
+        snapshot = hash_source(source)
+        replacement = self.path("replacement.bin")
+        with open(replacement, "wb") as stream:
+            stream.write(b"identical bytes")
+        os.utime(replacement, ns=(snapshot.mtime_ns, snapshot.mtime_ns))
+        os.replace(replacement, source)
+        with self.assertRaises(SourceChangedError):
+            list(iterate_source_chunks(source, snapshot))
+
+    def test_iterate_source_chunks_does_not_follow_a_symlink(self) -> None:
+        target = self.path("real.bin")
+        with open(target, "wb") as stream:
+            stream.write(b"payload")
+        snapshot = hash_source(target)
+        link = self.path("link.bin")
+        os.symlink(target, link)
+        with self.assertRaises(OSError) as caught:
+            list(iterate_source_chunks(link, snapshot))
+        self.assertNotIsInstance(caught.exception, SourceChangedError)
+
+    def test_iterate_source_chunks_validates_the_buffer_size(self) -> None:
+        with self.assertRaises(ValueError):
+            list(iterate_source_chunks(self.path("missing.bin"), None, buffer_size=0))
     def test_snapshot_and_copy_rehash_complete_content(self) -> None:
         source = self.path("source.bin")
         payload = bytes(range(251)) * 100

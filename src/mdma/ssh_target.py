@@ -45,7 +45,7 @@ from mdma.local_target import (
     TargetDiagnosis,
     parse_target_identity,
 )
-from mdma.sourceio import SourceSnapshot
+from mdma.sourceio import SourceChangedError, SourceSnapshot, iterate_source_chunks
 from mdma.targets import (
     TargetCapabilities,
     TargetError,
@@ -440,11 +440,29 @@ def _spawn(
             proc.stderr.close()
         except OSError:
             pass
-    if stdin_error and returncode == 0:  # pragma: no cover - defensive
-        raise SshConnectionError(
-            f"failed to stream data to the remote operation: {stdin_error[0]}"
-        )
+    if stdin_error:
+        error = stdin_error[0]
+        if not _is_pipe_failure(error):
+            # The producer failed for its own reason (for example a changed
+            # source). That cause must reach the caller instead of being
+            # reported as a lost connection.
+            raise error
+        if returncode == 0:  # pragma: no cover - defensive
+            raise SshConnectionError(
+                f"failed to stream data to the remote operation: {error}"
+            )
     return _InvocationResult(bytes(stdout), stderr_tail, returncode, overflow)
+
+
+def _is_pipe_failure(error: BaseException) -> bool:
+    """Whether a stdin write failed because the peer stopped reading."""
+    if isinstance(error, BrokenPipeError):
+        return True
+    return isinstance(error, OSError) and error.errno in (
+        errno.EPIPE,
+        errno.EINVAL,
+        errno.ECONNRESET,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1367,9 +1385,12 @@ class SshTargetBackend:
         Returns ``(sha256_hex, byte_count)`` of the bytes handed to the remote
         writer. Remote content is verified separately by a complete
         server-side read; the local send digest or the SSH exit status alone
-        never constitutes verification. The expected snapshot validates the
-        source before streaming; ``mode`` is accepted for parity with the
-        local backend because ``chmod`` is not a mandatory remote utility.
+        never constitutes verification. The shared source checks apply here
+        too: the path is opened without following a symlink and its complete
+        snapshot is re-checked before and after the stream, so a replaced or
+        modified source raises ``SourceChangedError`` instead of transferring
+        different files. ``mode`` is accepted for parity with the local
+        backend because ``chmod`` is not a mandatory remote utility.
         """
         del mode
         state = self._attempt_for_staging(staging_path)
@@ -1379,13 +1400,9 @@ class SshTargetBackend:
         digest = _StreamingHash()
 
         def chunks() -> Iterator[bytes]:
-            with open(source_path, "rb", buffering=0) as stream:
-                while True:
-                    block = stream.read(CHUNK_SIZE)
-                    if not block:
-                        break
-                    digest.update(block)
-                    yield block
+            for block in iterate_source_chunks(source_path, expected, CHUNK_SIZE):
+                digest.update(block)
+                yield block
 
         try:
             self._run_op(op_id, script, stdin_source=chunks())
@@ -1395,11 +1412,8 @@ class SshTargetBackend:
         state.written = True
         state.write_observed = True
         actual = digest.hexdigest()
-        if (
-            actual != expected.sha256
-            or digest.byte_count != expected.size
-        ):
-            raise TargetError("transferred stream differs from the complete source hash")
+        if actual != expected.sha256 or digest.byte_count != expected.size:
+            raise SourceChangedError("source bytes differ from the initial full-file hash")
         return actual, digest.byte_count
 
     def flush(self, staging_path: bytes) -> None:

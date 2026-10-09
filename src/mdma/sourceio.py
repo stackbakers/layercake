@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 DEFAULT_BUFFER_SIZE = 8 * 1024 * 1024
@@ -141,22 +142,42 @@ def copy_source_and_hash(
     """Copy a stable source to an open staging file while hashing its stream."""
     if buffer_size < 1:
         raise ValueError("buffer_size must be positive")
+    digest = hashlib.sha256()
+    byte_count = 0
+    for block in iterate_source_chunks(path, expected, buffer_size):
+        digest.update(block)
+        byte_count += len(block)
+        _write_all(destination_fd, block)
+    actual_digest = digest.hexdigest()
+    if byte_count != expected.size or actual_digest != expected.sha256:
+        raise SourceChangedError("source bytes differ from the initial full-file hash")
+    return actual_digest, byte_count
+
+
+def iterate_source_chunks(
+    path: str | bytes,
+    expected: SourceSnapshot,
+    buffer_size: int = DEFAULT_BUFFER_SIZE,
+) -> Iterator[bytes]:
+    """Yield the bytes of a stable source with bounded memory.
+
+    The shared source-safety checks apply to every consumer, including remote
+    transfers: the path is opened without following a symlink, must be a
+    regular file, and its complete snapshot (device, inode, mode, size,
+    modification and change time, path identity) is re-checked before and
+    after the stream. Any observable change raises :class:`SourceChangedError`
+    instead of silently transferring different files.
+    """
+    if buffer_size < 1:
+        raise ValueError("buffer_size must be positive")
     source_fd = _open_source(path)
     try:
         _check_source_snapshot(path, source_fd, expected)
-        digest = hashlib.sha256()
-        byte_count = 0
         while True:
             block = os.read(source_fd, buffer_size)
             if not block:
                 break
-            digest.update(block)
-            byte_count += len(block)
-            _write_all(destination_fd, block)
+            yield block
         _check_source_snapshot(path, source_fd, expected)
-        actual_digest = digest.hexdigest()
-        if byte_count != expected.size or actual_digest != expected.sha256:
-            raise SourceChangedError("source bytes differ from the initial full-file hash")
-        return actual_digest, byte_count
     finally:
         os.close(source_fd)

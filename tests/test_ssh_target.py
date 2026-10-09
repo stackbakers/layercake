@@ -21,7 +21,7 @@ import unittest
 import uuid
 from unittest.mock import patch
 
-from mdma.sourceio import hash_source
+from mdma.sourceio import SourceChangedError, hash_source
 from mdma.ssh_target import (
     SshConnectionError,
     SshProtocolError,
@@ -538,6 +538,86 @@ class SshBackendContractCase(SshServerCase):
         with patch.dict(os.environ, {"MDMA_SSH_STUB_MODE": "garbage"}):
             with self.assertRaises((SshProtocolError, SshConnectionError)):
                 backend.stat_entry(b"anything")
+
+
+class SshSourceSafetyCase(SshServerCase):
+    """SSH transfers must reject observable source changes like the local one."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.target_root = self.path("target-root")
+        os.makedirs(self.target_root)
+        self.initialize()
+        self.backend_instance = self.backend()
+        self.job_id = str(uuid.uuid4())
+
+    def _replace_with_identical_bytes(self, source: str, payload: bytes, snapshot) -> None:
+        """Swap the source for a different inode with identical bytes."""
+        replacement = self.path("replacement.bin")
+        write(replacement.encode(), payload)
+        os.utime(replacement, ns=(snapshot.mtime_ns, snapshot.mtime_ns))
+        os.replace(replacement, source)
+
+    def test_replaced_source_is_rejected_like_the_local_backend(self) -> None:
+        payload = b"identical bytes"
+        source = self.path("source.bin")
+        write(source.encode(), payload)
+        snapshot = hash_source(source)
+        self._replace_with_identical_bytes(source, payload, snapshot)
+
+        staging = self.backend_instance.create_staging(self.job_id, str(uuid.uuid4()))
+        with self.assertRaises(SourceChangedError):
+            self.backend_instance.stage_from_source(staging, source.encode(), snapshot)
+
+        # The local backend rejects the very same change, so both backends
+        # agree on observable source mutations.
+        from mdma.local_target import initialize_local_target
+        from mdma.targets import LocalTargetBackend
+
+        local_root = self.path("local-target")
+        os.makedirs(local_root)
+        initialize_local_target(local_root)
+        local = LocalTargetBackend(local_root)
+        local_staging = local.create_staging(self.job_id, str(uuid.uuid4()))
+        try:
+            with self.assertRaises(SourceChangedError):
+                local.stage_from_source(local_staging, source.encode(), snapshot)
+        finally:
+            local.release_staging(local_staging)
+
+    def test_symlinked_source_is_not_followed(self) -> None:
+        target = self.path("real.bin")
+        write(target.encode(), b"payload bytes")
+        snapshot = hash_source(target)
+        link = self.path("link.bin")
+        os.symlink(target, link)
+        staging = self.backend_instance.create_staging(self.job_id, str(uuid.uuid4()))
+        with self.assertRaises(OSError) as caught:
+            self.backend_instance.stage_from_source(staging, link.encode(), snapshot)
+        self.assertNotIsInstance(caught.exception, SourceChangedError)
+        self.assertEqual(self.backend_instance.hash(
+            os.path.relpath(staging, self.backend_instance.root)
+        )[1], 0)
+
+    def test_changed_source_is_not_reported_as_a_connection_problem(self) -> None:
+        payload = b"payload bytes"
+        source = self.path("source.bin")
+        write(source.encode(), payload)
+        snapshot = hash_source(source)
+        self._replace_with_identical_bytes(source, payload, snapshot)
+        staging = self.backend_instance.create_staging(self.job_id, str(uuid.uuid4()))
+        try:
+            self.backend_instance.stage_from_source(staging, source.encode(), snapshot)
+        except SourceChangedError as exc:
+            # A changed source is a definite failure, never a retryable
+            # transport loss that would silently re-read different bytes.
+            self.assertNotIsInstance(exc, SshConnectionError)
+            self.assertIsNone(exc.errno)
+            from mdma.jobs import _is_retryable
+
+            self.assertFalse(_is_retryable(exc))
+        else:  # pragma: no cover - the replaced inode must be detected
+            self.fail("expected SourceChangedError")
 
 
 class SshCommandIntegrationCase(SshServerCase):
