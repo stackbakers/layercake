@@ -57,11 +57,15 @@ def daemon_host_path(controller_path: str, workspace_host_path: str | None = Non
     return os.path.join(host_workspace, relative)
 
 
-def verify_host_path(host_path: str) -> None:
-    """Prove the mapped path exists on the daemon host before writing data.
+def verify_host_path(host_path: str, *, require_probe: bool = False) -> None:
+    """Prove the bind source exists ON THE DAEMON HOST before writing data.
 
-    With a local daemon the check runs on this host; a remote context must
-    provide a verification command via MDMA_HOST_PROBE_CMD ({path} placeholder).
+    ``os.path.exists`` inside the controller proves nothing about the
+    daemon host: a valid host path such as ``/srv/work/mdma`` need not
+    exist here, and a remote context is invisible to a local check. When a
+    probe command is configured (``MDMA_HOST_PROBE_CMD`` with a ``{path}``
+    placeholder) it is authoritative; otherwise a local check is only
+    allowed for a local daemon and non-mapped paths.
     """
     probe = os.environ.get("MDMA_HOST_PROBE_CMD")
     if probe:
@@ -76,6 +80,12 @@ def verify_host_path(host_path: str) -> None:
                 f"the daemon host cannot verify {host_path}: {result.stderr.strip()[-200:]}"
             )
         return
+    if require_probe or _daemon_is_remote():
+        raise ControllerProvisioningError(
+            f"{host_path} must be verified on the daemon host; set "
+            "MDMA_HOST_PROBE_CMD (with a {path} placeholder) - a local check "
+            "inside the controller proves nothing about that host"
+        )
     if not os.path.exists(host_path):
         raise ControllerProvisioningError(
             f"{host_path} does not exist on this host; the configured daemon may be "
@@ -84,29 +94,38 @@ def verify_host_path(host_path: str) -> None:
 
 
 def _daemon_is_remote() -> bool:
+    """Detect a remote daemon via DOCKER_HOST or an explicit Docker context."""
     context = os.environ.get("DOCKER_HOST", "")
-    return bool(context) and "unix://" not in context
+    if context and "unix://" not in context:
+        return True
+    cli = os.environ.get("DOCKER_CMD", "docker")
+    try:
+        result = subprocess.run(
+            [cli, "context", "show"], capture_output=True, text=True, check=False, timeout=10
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False  # no usable CLI here; other checks report that failure
+    name = (result.stdout or "").strip()
+    if result.returncode == 0 and name and name != "default":
+        return True
+    return False
 
 
 def resolve_bind_source(controller_path: str, controller_mode: str = "host") -> str:
     """Resolve and VERIFY the daemon-host bind source for a controller path.
 
     Container controller: the controller-side path is mapped onto the
-    daemon-host workspace path first. Host controller: the path already
-    lives on the host. With a remote daemon a plain local existence check
-    proves nothing, so an explicit probe command is required.
+    daemon-host workspace path and MUST be verified with a probe (the
+    mapped path legitimately does not exist inside the controller). Host
+    controller: the path already lives on the host, so a local check is
+    allowed unless the daemon is remote or a probe is configured.
     """
     if controller_mode == "container":
         host_path = daemon_host_path(controller_path)
-    else:
-        host_path = controller_path
-    if _daemon_is_remote() and not os.environ.get("MDMA_HOST_PROBE_CMD"):
-        raise ControllerProvisioningError(
-            "the configured daemon is remote; bind sources cannot be verified "
-            "locally - set MDMA_HOST_PROBE_CMD (with a {path} placeholder)"
-        )
-    verify_host_path(host_path)
-    return host_path
+        verify_host_path(host_path, require_probe=True)
+        return host_path
+    verify_host_path(controller_path)
+    return controller_path
 
 
 def endpoint_for_service(

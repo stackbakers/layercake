@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from unittest.mock import patch
 
@@ -115,6 +116,44 @@ class ResolveBindSourceCase(BaseCase):
         self.assertEqual(
             resolved, os.path.join("/srv/work/mdma", ".run/ssh-test/run-1")
         )
+
+    def test_container_mode_requires_a_probe_even_when_the_path_exists_here(self) -> None:
+        # The reviewer's case: a VALID host path such as /srv/work/mdma must
+        # not be "verified" by checking the controller's own filesystem.
+        with patch.dict(
+            os.environ,
+            {
+                "MDMA_HOST_WORKSPACE": "/srv/work/mdma",
+                "DOCKER_HOST": "",
+                "MDMA_HOST_PROBE_CMD": "",
+            },
+        ):
+            with self.assertRaises(dockerctl.ControllerProvisioningError) as ctx:
+                dockerctl.resolve_bind_source(
+                    "/workspace/.run/ssh-test/probe-check", "container"
+                )
+        self.assertIn("MDMA_HOST_PROBE_CMD", str(ctx.exception))
+
+    def test_non_default_docker_context_counts_as_remote(self) -> None:
+        existing = self.path("run-dir")
+        os.makedirs(existing)
+        context = subprocess.CompletedProcess([], 0, stdout="remote-ctx\n", stderr="")
+        with patch.dict(
+            os.environ, {"DOCKER_HOST": "", "MDMA_HOST_PROBE_CMD": ""}
+        ), patch.object(dockerctl.subprocess, "run", return_value=context):
+            with self.assertRaises(dockerctl.ControllerProvisioningError) as ctx:
+                dockerctl.resolve_bind_source(existing, "host")
+        self.assertIn("MDMA_HOST_PROBE_CMD", str(ctx.exception))
+
+    def test_default_context_keeps_the_local_check(self) -> None:
+        existing = self.path("run-dir")
+        os.makedirs(existing)
+        context = subprocess.CompletedProcess([], 0, stdout="default\n", stderr="")
+        with patch.dict(
+            os.environ, {"DOCKER_HOST": "", "MDMA_HOST_PROBE_CMD": ""}
+        ), patch.object(dockerctl.subprocess, "run", return_value=context):
+            resolved = dockerctl.resolve_bind_source(existing, "host")
+        self.assertEqual(resolved, existing)
 
     def test_remote_daemon_requires_an_explicit_probe_command(self) -> None:
         existing = self.path("run-dir")

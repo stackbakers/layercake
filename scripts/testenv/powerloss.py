@@ -37,6 +37,7 @@ def layout(state_root: str, name: str = "powerloss") -> dict:
     """Persistent disk/source/state layout for one procedure run."""
     base = os.path.join(state_root, name)
     return {
+        "base": base,
         "destination_disk": os.path.join(base, "destination.qcow2"),
         "state_disk": os.path.join(base, "state.qcow2"),
         "source_dir": os.path.join(base, "source"),
@@ -131,19 +132,157 @@ def snapshot_existing_files(base_dir: str) -> dict[str, str]:
     return hashes
 
 
-def run_procedure(environment: vmenv.VmEnvironment, guest: qemu.GuestRecord, boundary: str) -> dict:
-    """One abrupt-restart run at the requested boundary.
+def _default_ssh(environment: vmenv.VmEnvironment):
+    """Build the client-guest SSH runner used by the procedure."""
+    import subprocess
 
-    Requires the in-guest harness to (a) run the import in the background,
-    (b) write the boundary marker on the persistent disk, and (c) expose
-    SSH for the controller. The controller does the stop/restart/verify.
+    client = environment.client
+
+    def run(command: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
+        argv = [
+            "ssh",
+            "-p",
+            str(client.port),
+            "-i",
+            client.key,
+        ]
+        if getattr(client, "known_hosts", ""):
+            argv += ["-o", f"UserKnownHostsFile={client.known_hosts}"]
+        argv += [
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "BatchMode=yes",
+            f"{client.user}@{client.host}",
+            "--",
+            command,
+        ]
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+
+    return run
+
+
+def _remote_sha256(ssh, base_dir: str) -> dict[str, str]:
+    """Hashes of every file under a guest path (independent verification)."""
+    from mdma.ssh_target import posix_quote
+
+    quoted = posix_quote(base_dir).decode()
+    result = ssh(
+        f"cd {quoted} 2>/dev/null && find . -type f -print0 | sort -z | xargs -0 sha256sum"
+    )
+    hashes: dict[str, str] = {}
+    for line in (result.stdout or "").splitlines():
+        digest, _, name = line.partition("  ")
+        if name:
+            hashes[name.removeprefix("./")] = digest
+    return hashes
+
+
+def _remote_job_id(ssh, import_log: str) -> str | None:
+    from mdma.ssh_target import posix_quote
+
+    quoted = posix_quote(import_log).decode()
+    result = ssh(f"grep -o '\"job_id\": *\"[^\"]*\"' {quoted} 2>/dev/null | tail -n 1")
+    line = (result.stdout or "").strip()
+    if not line:
+        return None
+    return line.rsplit('"', 2)[1]
+
+
+def run_procedure(
+    environment: vmenv.VmEnvironment,
+    handle: qemu.GuestHandle,
+    boundary: str,
+    *,
+    start_command: str,
+    import_log: str,
+    source_dir: str,
+    target_dir: str,
+    marker_dir: str,
+    relaunch,
+    ssh=None,
+    poll_timeout: float = 600.0,
+    poll_interval: float = 1.0,
+    clock=time.monotonic,
+) -> dict:
+    """One abrupt-restart run at the requested boundary, with recovery.
+
+    Takes over the ACTUALLY STARTED guest (``handle``), starts the import
+    inside the guest, waits for the real boundary marker written by the
+    in-guest harness, abruptly stops the guest without shutdown, restarts
+    the SAME persistent disks and verifies recovery independently. Nothing
+    here claims an observation it did not make: an unobserved marker or an
+    unproven exit ends the procedure with retained ownership.
     """
     if boundary not in BOUNDARIES:
         raise PowerlossEnvironmentError(
             f"unknown boundary {boundary!r}; expected one of {', '.join(BOUNDARIES)}"
         )
-    results: list[dict] = [scenario(f"powerloss.boundary:{boundary}", "passed", "marker observed")]
-    stop = qemu.abrupt_stop(guest.pid)
+    ssh = ssh or _default_ssh(environment)
+    results: list[dict] = []
+
+    # 1. The guest must actually be running.
+    if not handle.pid or not qemu._pid_alive(handle.pid):
+        results.append(
+            scenario(
+                f"powerloss.guest-live:{boundary}",
+                "failed",
+                f"guest pid {handle.pid!r} is not running; start the guest first",
+            )
+        )
+        return _procedure_result(boundary, handle, results, "guest not running")
+
+    results.append(
+        scenario(
+            f"powerloss.guest-live:{boundary}",
+            "passed",
+            f"guest pid {handle.pid} is running",
+        )
+    )
+
+    # 2. Independent pre-state: source hashes and the existing target files.
+    source_before = _remote_sha256(ssh, source_dir)
+    target_before = _remote_sha256(ssh, target_dir)
+
+    # 3. Start the import in the background inside the guest.
+    started = ssh(start_command, timeout=60.0)
+    if started.returncode != 0:
+        results.append(
+            scenario(
+                f"powerloss.import-start:{boundary}",
+                "failed",
+                f"cannot start the import: {(started.stderr or '').strip()[-200:]}",
+            )
+        )
+        return _procedure_result(boundary, handle, results, "import start failed")
+
+    # 4. Observe the REAL boundary marker; never assert it blindly.
+    marker = marker_path(marker_dir, boundary)
+    deadline = clock() + poll_timeout
+    observed = False
+    while clock() < deadline:
+        if ssh(f"test -f {marker}").returncode == 0:
+            observed = True
+            break
+        time.sleep(poll_interval)
+    results.append(
+        scenario(
+            f"powerloss.boundary:{boundary}",
+            "passed" if observed else "failed",
+            f"marker {marker} observed on the persistent disk"
+            if observed
+            else f"marker {marker} was never observed",
+        )
+    )
+    if not observed:
+        # No fabricated progress: stop the guest, keep ambiguity documented.
+        stop = qemu.abrupt_stop(handle.pid)
+        if stop["exit_observed"]:
+            handle.release_locks()
+        return _procedure_result(boundary, handle, results, "boundary not observed")
+
+    # 5. Abrupt stop WITHOUT guest shutdown; exit must be proven.
+    stop = qemu.abrupt_stop(handle.pid)
     results.append(
         scenario(
             f"powerloss.abrupt-stop:{boundary}",
@@ -151,6 +290,94 @@ def run_procedure(environment: vmenv.VmEnvironment, guest: qemu.GuestRecord, bou
             stop["detail"],
         )
     )
+    if not stop["exit_observed"]:
+        return _procedure_result(
+            boundary, handle, results, "guest exit unproven; locks retained"
+        )
+    handle.release_locks()
+
+    # 6. Restart the SAME persistent disks and wait for the guest again.
+    restarted = relaunch()
+    reachable = False
+    deadline = clock() + poll_timeout
+    while clock() < deadline:
+        if ssh("true").returncode == 0:
+            reachable = True
+            break
+        time.sleep(poll_interval)
+    results.append(
+        scenario(
+            f"powerloss.restart:{boundary}",
+            "passed" if reachable else "failed",
+            "same disks restarted and guest reachable"
+            if reachable
+            else "restarted guest did not become reachable",
+        )
+    )
+    if not reachable:
+        return _procedure_result(boundary, restarted, results, "restart unreachable")
+
+    # 7. Independent recovery verification after the restart.
+    source_after = _remote_sha256(ssh, source_dir)
+    results.append(
+        scenario(
+            "powerloss.recovery:source-unchanged",
+            "passed" if source_after == source_before else "failed",
+            "source hashes unchanged" if source_after == source_before else "source changed",
+        )
+    )
+    target_after = _remote_sha256(ssh, target_dir)
+    overwritten = [
+        name
+        for name, digest in target_before.items()
+        if name in target_after and target_after[name] != digest
+    ]
+    results.append(
+        scenario(
+            "powerloss.recovery:no-overwrite",
+            "passed" if not overwritten else "failed",
+            "no existing file was overwritten"
+            if not overwritten
+            else "overwritten files: " + ", ".join(sorted(overwritten)),
+        )
+    )
+
+    job_id = _remote_job_id(ssh, import_log)
+    if not job_id:
+        results.append(
+            scenario(
+                "powerloss.recovery:fresh-verification",
+                "failed",
+                "no job id found in the import log; verification impossible",
+            )
+        )
+    else:
+        verify = ssh(f"~/venv/bin/mdma verify {job_id} --json")
+        results.append(
+            scenario(
+                "powerloss.recovery:fresh-verification",
+                "passed" if verify.returncode == 0 else "failed",
+                f"fresh verification of {job_id} "
+                + ("passed" if verify.returncode == 0 else "failed"),
+            )
+        )
+        resume = ssh(f"~/venv/bin/mdma resume {job_id} --json")
+        results.append(
+            scenario(
+                "powerloss.recovery:receipt-reconciliation",
+                "passed" if resume.returncode == 0 else "failed",
+                f"receipt/journal reconciliation for {job_id} "
+                + ("completed" if resume.returncode == 0 else "reported pending work"),
+            )
+        )
+    return _procedure_result(boundary, restarted or handle, results, "recovery verified")
+
+
+def _procedure_result(
+    boundary: str, handle: qemu.GuestHandle, results: list[dict], detail: str
+) -> dict:
+    guest = getattr(handle, "guest", None)
+    statuses = [item["status"] for item in results]
     results.append(
         scenario(
             "powerloss.report-scope",
@@ -161,5 +388,14 @@ def run_procedure(environment: vmenv.VmEnvironment, guest: qemu.GuestRecord, bou
     return {
         "boundary": boundary,
         "scenarios": results,
-        "recovery": "operator or harness reruns fresh verification before confirmation",
+        "status": "passed" if all(s == "passed" for s in statuses) else "incomplete",
+        "detail": detail,
+        "storage_stack": {
+            "accelerator": getattr(guest, "accelerator", ""),
+            "cache_mode": getattr(guest, "cache_mode", ""),
+        },
+        "recovery": (
+            "verification performed after restart; physical power-loss proof is "
+            "out of scope for a VM stop"
+        ),
     }

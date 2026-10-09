@@ -63,7 +63,9 @@ class ExternalServiceCase(BaseCase):
 
     # -- CLI plumbing (mirrors the localhost remote CLI case) --------------
 
-    def _ssh_config(self, user: str, host: str, port: int) -> str:
+    def _ssh_config(
+        self, user: str, host: str, port: int, known_hosts: str | None = None
+    ) -> str:
         directory = self.path("ssh")
         os.makedirs(directory, mode=0o700, exist_ok=True)
         body = (
@@ -73,19 +75,44 @@ class ExternalServiceCase(BaseCase):
             f"    User {user}\n"
             f"    IdentityFile {self.external.users[user]['key']}\n"
             "    IdentitiesOnly yes\n"
-            f"    UserKnownHostsFile {self.external.known_hosts}\n"
+            f"    UserKnownHostsFile {known_hosts or self.external.known_hosts}\n"
             "    GlobalKnownHostsFile /dev/null\n"
             "    StrictHostKeyChecking yes\n"
         )
-        path = os.path.join(directory, "config")
+        path = os.path.join(directory, f"config-{user}-{port}")
         write(path.encode(), body.encode())
         os.chmod(path, 0o600)
         return path
 
+    def _proxy_known_hosts(self, host: str, port: int) -> str:
+        """Trust the GENERATED server host key for the proxy endpoint too.
+
+        The proxy terminates nothing: it forwards the same server host key,
+        so the same public key must be pinned for the proxy's endpoint or
+        strict host-key checking would reject a legitimate connection.
+        """
+        public_key_path = self.external.manifest.get("host_key_public") or os.path.join(
+            self.external.manifest["run_dir"], "keys", "ssh_host_ed25519_key.pub"
+        )
+        with open(public_key_path, encoding="ascii") as stream:
+            public = stream.read().strip()
+        path = self.path("proxy_known_hosts")
+        entry = f"[{host}]:{port} {public}\n"
+        with open(path, "w", encoding="ascii") as stream:
+            stream.write(entry)
+        os.chmod(path, 0o600)
+        return path
+
     def _cli_environment(
-        self, user: str, host: str, port: int, remote_root: str, timeout: float = 30.0
+        self,
+        user: str,
+        host: str,
+        port: int,
+        remote_root: str,
+        timeout: float = 30.0,
+        known_hosts: str | None = None,
     ):
-        config_path = self._ssh_config(user, host, port)
+        config_path = self._ssh_config(user, host, port, known_hosts=known_hosts)
         wrapper_dir = self.path("ssh-wrapper")
         os.makedirs(wrapper_dir, exist_ok=True)
         wrapper = os.path.join(wrapper_dir, "ssh")
@@ -246,8 +273,13 @@ class RealConnectionLossCase(ExternalServiceCase):
                 return probe.returncode == 0 and bool(probe.stdout.strip())
 
             proxy.cut_when(barrier)
+            proxy_known_hosts = self._proxy_known_hosts(proxy.bind, proxy.listen_port)
             environment, config = self._cli_environment(
-                "testbash", proxy.bind, proxy.listen_port, root
+                "testbash",
+                proxy.bind,
+                proxy.listen_port,
+                root,
+                known_hosts=proxy_known_hosts,
             )
             code, out, err = self._run_cli(
                 environment,

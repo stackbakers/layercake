@@ -102,9 +102,9 @@ The ssh-test service (`infra/Dockerfile.ssh-test`, dedicated compose file
 bash and zsh only - deliberately without mdma, Python or rsync (verified
 remotely). Normal `make up`, `make build` and `make config` never see
 this file; it is loaded only by the provisioning tooling, which runs the
-service in the ISOLATED compose project `<project>-ssh-test` so its
-teardown can structurally never reach the developer container or the home
-volume:
+service in a RUN-SCOPED compose project `<project>-ssh-test-<run>` so
+parallel runs never replace each other's service or keys, and teardown
+can structurally never reach the developer container or the home volume:
 
 * all host/user keys are generated per run under `.run/ssh-test/<run>/`
   (mode 0700); `known_hosts` is built from the **generated** public host
@@ -137,12 +137,15 @@ PYTHONPATH=scripts python -m testenv.ssh_service probe .run/ssh-test/<run>/manif
 discovers the endpoint (host controller: published daemon-host loopback
 port; container controller: owned test network + service DNS name),
 waits for the SSH banner, writes the manifest and probes the accounts and
-helper absence. Teardown removes only the owned resources by EXACT name -
-the ssh-test containers (`compose rm -sf ssh-test`), the named test
-network and the named archive volume of the isolated test project plus
-the run directory. It never runs `compose down -v`, never uses
-`--remove-orphans`, and reports anything retained instead of claiming
-success.
+helper absence. Every compose invocation (up, port, rm) receives the same
+required run configuration (`MDMA_SSH_TEST_RUN_DIR`), and a failure after
+a successful start unwinds the run resources. Teardown removes only the
+owned resources by EXACT name - the ssh-test containers
+(`compose rm -sf ssh-test`), the controller's own network attachment
+(`docker network disconnect`), the named test network and the named
+archive volume of the run-scoped project plus the run directory. It never
+runs `compose down -v`, never uses `--remove-orphans`, and reports
+anything retained instead of claiming success.
 
 The remote suite (`tests/test_ssh_remote_flows.py`) exercises shared
 import/index/verify/eligible flows for both account shells, real
@@ -201,15 +204,18 @@ retention reporting).
 1. Persistent layout on real disks (destination qcow2, state qcow2,
    unchanged source fixture, marker and result directories under
    `MDMA_VM_STATE`) - shared folders and ephemeral storage are rejected.
-2. The in-guest harness runs the import in the background and writes a
-   boundary marker on the persistent disk after **publication**, after
-   the **target receipt** and after the **local commit**.
-3. The controller waits for the marker, abruptly kills the guest QEMU
-   process (no guest shutdown), observes its exit and restarts the same
-   persistent disks.
-4. After each restart it verifies independently: unchanged source hashes,
-   no overwritten existing files, receipt/journal reconciliation and a
-   fresh verification before confirmation.
+2. The controller takes over the ACTUALLY STARTED guest (the documented
+   QEMU tooling launches it; the suite reattaches via
+   `MDMA_POWERLOSS_GUEST`, default `powerloss`), starts the import in the
+   background inside the guest and waits for the REAL boundary marker
+   written by the in-guest harness on the persistent disk - an
+   unobserved marker is reported as failed, never assumed.
+3. The controller abruptly kills the guest QEMU process (no guest
+   shutdown), observes its exit and restarts the SAME persistent disks
+   from the recorded command line.
+4. After the restart it verifies independently: unchanged source hashes,
+   no overwritten existing files, fresh `mdma verify` and receipt/journal
+   reconciliation (`mdma resume`) before confirmation.
 
 `make test-powerloss` requires the VM environment manifest
 (`MDMA_VM_ENVIRONMENT`). The report records the storage stack (filesystem,

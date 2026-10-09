@@ -181,6 +181,9 @@ class GuestRecord:
     private_endpoint: str = ""  # guest-to-guest socket netdev endpoint
     accelerator: str = "kvm"
     cache_mode: str = "none"
+    #: Exact QEMU command line used at launch, so an abrupt-restart
+    #: procedure can restart the SAME guest with the SAME persistent disks.
+    argv: list[str] = field(default_factory=list)
 
 
 def state_path(name: str, state_root: str = STATE_ROOT) -> str:
@@ -201,6 +204,7 @@ def write_manifest(guest: GuestRecord, state_root: str = STATE_ROOT) -> str:
         "private_endpoint": guest.private_endpoint,
         "accelerator": guest.accelerator,
         "cache_mode": guest.cache_mode,
+        "argv": guest.argv,
         "owner_tag": PROCESS_TAG,
     }
     with open(path, "w", encoding="utf-8") as stream:
@@ -226,6 +230,7 @@ def load_manifest(name: str, state_root: str = STATE_ROOT) -> GuestRecord | None
         private_endpoint=payload.get("private_endpoint", ""),
         accelerator=payload.get("accelerator", "kvm"),
         cache_mode=payload.get("cache_mode", "none"),
+        argv=list(payload.get("argv", [])),
     )
 
 
@@ -409,8 +414,11 @@ def launch(
     """Start a guest and RETURN A HANDLE HOLDING THE DISK LOCKS.
 
     The locks stay held until the guest exit is proven (see
-    :func:`stop_guest`); a failure during startup releases them. Duplicate
-    startup against a live guest is refused.
+    :func:`stop_guest`). On failure the started process is stopped and its
+    exit PROVEN before the locks are released; if the exit cannot be
+    proven, the locks are RETAINED and the error says so - a running guest
+    is never left behind without its disk protection. Duplicate startup
+    against a live guest is refused.
     """
     if not guest.disks:
         raise VmError("refusing to start a guest without explicit test disks")
@@ -422,12 +430,14 @@ def launch(
         )
     locks: list[DiskLock] = []
     process: subprocess.Popen | None = None
+    argv: list[str] = []
     try:
         for disk in guest.disks:
             lock = DiskLock(disk)
             lock.acquire()
             locks.append(lock)
         argv = qemu_argv or build_qemu_argv(guest)
+        guest.argv = list(argv)
         os.makedirs(os.path.dirname(guest.qmp_socket), exist_ok=True)
         log_path = os.path.join(os.path.dirname(guest.qmp_socket), f"{guest.name}.qemu.log")
         with open(log_path, "ab") as log:
@@ -451,9 +461,18 @@ def launch(
             except (OSError, VmError) as exc:
                 last = str(exc)
             time.sleep(0.2)
-        abrupt_stop(guest.pid)
         raise VmError(f"guest {guest.name} did not reach the running state: {last}")
-    except BaseException:
+    except BaseException as exc:
+        # Never release the disk locks while a started guest might still be
+        # running: stop it first and require a PROVEN exit.
+        if process is not None and guest.pid is not None:
+            stop = abrupt_stop(guest.pid)
+            if not stop["exit_observed"]:
+                raise VmError(
+                    f"guest {guest.name} failed to start and its exit could not be "
+                    f"proven ({stop['detail']}); disk locks are RETAINED - "
+                    "reconcile before the next attempt"
+                ) from exc
         for lock in locks:
             lock.release()
         raise
@@ -496,6 +515,33 @@ def reattach(name: str, *, state_root: str = STATE_ROOT) -> GuestHandle:
             lock.release()
         raise
     return GuestHandle(guest=guest, locks=locks)
+
+
+def relaunch(name: str, *, state_root: str = STATE_ROOT, timeout: float = 120.0) -> GuestHandle:
+    """Restart the SAME persistent disks after an abrupt guest stop.
+
+    Uses the exact command line recorded in the manifest, so abrupt-restart
+    acceptance restarts the interrupted guest instead of substituting a
+    fresh machine. A still-live guest is refused.
+    """
+    guest = load_manifest(name, state_root)
+    if guest is None:
+        raise VmError(f"no run manifest for guest {name!r}")
+    if not guest.argv:
+        raise VmError(f"guest {name!r} has no recorded command line to restart with")
+    if guest.pid and _pid_alive(guest.pid) and _process_is_ours(guest.pid):
+        raise DiskBusy(f"guest {name!r} is still running; stop it first")
+    fresh = GuestRecord(
+        name=guest.name,
+        qmp_socket=guest.qmp_socket,
+        disks=list(guest.disks),
+        management_forward=guest.management_forward,
+        private_endpoint=guest.private_endpoint,
+        accelerator=guest.accelerator,
+        cache_mode=guest.cache_mode,
+        argv=list(guest.argv),
+    )
+    return launch(fresh, state_root=state_root, timeout=timeout, qemu_argv=list(guest.argv))
 
 
 def query_status(qmp_socket: str) -> dict:

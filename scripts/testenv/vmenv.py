@@ -35,6 +35,9 @@ class Guest:
     archive: str = ""
     mount: str = ""
     known_hosts: str = ""
+    #: Optional QMP socket of a guest the controller may suspend/resume
+    #: (server guests for the hard-mount outage scenario).
+    qmp_socket: str = ""
 
 
 @dataclass(frozen=True)
@@ -166,6 +169,8 @@ def write_environment_manifest(
             "uid": server.uid,
             "gid": server.gid,
             "archive": server.archive,
+            "known_hosts": server.known_hosts,
+            "qmp_socket": server.qmp_socket,
         },
         "client": {
             "host": client.host,

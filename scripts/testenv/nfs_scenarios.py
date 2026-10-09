@@ -21,46 +21,45 @@ class ScenarioError(RuntimeError):
     """A scenario could not set up its preconditions."""
 
 
-def _client_command(environment: vmenv.VmEnvironment, command: str, timeout: float = 30.0):
-    import subprocess
-
-    client = environment.client
-    argv = [
-        "ssh",
-        "-p",
-        str(client.port),
-        "-i",
-        client.key,
+def _ssh_argv(guest, command: str) -> list[str]:
+    argv = ["ssh", "-p", str(guest.port), "-i", guest.key]
+    known_hosts = getattr(guest, "known_hosts", "")
+    if known_hosts:
+        argv += ["-o", f"UserKnownHostsFile={known_hosts}"]
+    argv += [
         "-o",
         "StrictHostKeyChecking=yes",
         "-o",
         "BatchMode=yes",
-        f"{client.user}@{client.host}",
+        f"{guest.user}@{guest.host}",
         "--",
         command,
     ]
-    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+    return argv
+
+
+def _client_command(environment: vmenv.VmEnvironment, command: str, timeout: float = 30.0):
+    import subprocess
+
+    return subprocess.run(
+        _ssh_argv(environment.client, command),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
 
 
 def _server_command(environment: vmenv.VmEnvironment, command: str, timeout: float = 30.0):
     import subprocess
 
-    server = environment.server
-    argv = [
-        "ssh",
-        "-p",
-        str(server.port),
-        "-i",
-        server.key,
-        "-o",
-        "StrictHostKeyChecking=yes",
-        "-o",
-        "BatchMode=yes",
-        f"{server.user}@{server.host}",
-        "--",
-        command,
-    ]
-    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+    return subprocess.run(
+        _ssh_argv(environment.server, command),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
 
 
 def parse_findmnt(output: str) -> dict | None:

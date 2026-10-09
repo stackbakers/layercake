@@ -1,8 +1,8 @@
 """Provisioning and lifecycle for the minimal helper-free SSH test service.
 
 The controller (host operator or developer container with a supplied
-daemon) owns exactly the labelled resources it created, in an ISOLATED
-compose project (``<dev-project>-ssh-test``) that never contains the
+daemon) owns exactly the labelled resources it created, in a RUN-SCOPED
+compose project (``<dev-project>-ssh-test-<run>``) that never contains the
 developer container or the home volume:
 
 * the ``ssh-test`` service of the dedicated
@@ -76,21 +76,36 @@ def _run(
         return subprocess.CompletedProcess(argv, 127, stdout="", stderr=str(exc))
 
 
-def _compose(compose_file: str, project: str, profile: bool = True) -> list[str]:
-    argv = [os.environ.get("DOCKER_CMD", "docker"), "compose", "-f", compose_file, "-p", project]
-    if profile:
-        argv += ["--profile", "ssh-test"]
-    return argv
+def _compose(
+    compose_file: str,
+    project: str,
+    run_env: dict[str, str] | None = None,
+) -> list[str]:
+    return [os.environ.get("DOCKER_CMD", "docker"), "compose", "-f", compose_file, "-p", project]
 
 
-def test_project(dev_project: str) -> str:
-    """Isolated compose project name for test resources.
+def _run_env(project: str, bind_source: str) -> dict[str, str]:
+    """The run configuration EVERY compose invocation needs.
 
-    Deliberately distinct from the development project: teardown of test
-    resources can then never select the developer container, the home
-    volume or any other development resource.
+    The dedicated compose file interpolates MDMA_SSH_TEST_RUN_DIR on every
+    call (up, port, rm) - omitting it breaks everything after the start.
     """
-    return f"{dev_project}-ssh-test"
+    return {
+        "MDMA_SSH_TEST_RUN_DIR": bind_source,
+        "COMPOSE_PROJECT_NAME": project,
+    }
+
+
+def test_project(dev_project: str, run_suffix: str) -> str:
+    """Run-scoped, isolated compose project name for test resources.
+
+    Every provision run gets its OWN project (<dev>-ssh-test-<run>), so
+    parallel runs never replace each other's service or keys, and the
+    cleanup of an older manifest can never remove a newer run.
+    """
+    if not run_suffix:
+        raise ValueError("a run suffix is required to scope test resources")
+    return f"{dev_project}-ssh-test-{run_suffix}"
 
 
 def _generate_key(path: str, comment: str) -> None:
@@ -103,9 +118,12 @@ def _free_port() -> int:
         return probe.getsockname()[1]
 
 
-def _compose_port(compose_file: str, project: str) -> Endpoint:
+def _compose_port(
+    compose_file: str, project: str, run_env: dict[str, str] | None = None
+) -> Endpoint:
     result = _run(
-        _compose(compose_file, project, profile=False) + ["port", SERVICE, "22"],
+        _compose(compose_file, project, run_env=run_env) + ["port", SERVICE, "22"],
+        env=run_env,
         check=False,
     )
     if result.returncode != 0 or not result.stdout.strip():
@@ -156,9 +174,10 @@ def provision(
     owned test network and the service DNS name is used as endpoint.
     """
     dev_project = project or os.environ.get("COMPOSE_PROJECT_NAME") or "mdma"
-    project = test_project(dev_project)
     controller_mode = controller_mode or os.environ.get("TEST_CONTROLLER", "host")
     run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(4)
+    run_suffix = secrets.token_hex(4)
+    project = test_project(dev_project, run_suffix)
     run_dir = os.path.join(run_root, run_id)
     keys_dir = os.path.join(run_dir, "keys")
     os.makedirs(keys_dir, mode=0o700, exist_ok=True)
@@ -176,43 +195,44 @@ def provision(
         os.path.abspath(run_dir), controller_mode
     )
 
-    compose_env = {
-        "MDMA_SSH_TEST_RUN_DIR": bind_source,
-        "COMPOSE_PROJECT_NAME": project,
-    }
+    compose_env = _run_env(project, bind_source)
     result = _run(
-        _compose(compose_file, project, profile=False) + ["up", "-d", "--build", SERVICE],
+        _compose(compose_file, project) + ["up", "-d", "--build", SERVICE],
         env=compose_env,
         check=False,
     )
     if result.returncode != 0:
-        _teardown_resources(project)
+        _teardown_resources(project, bind_source)
         raise SshServiceError(
             f"starting the ssh-test service failed: {result.stderr.strip()[-500:]}"
         )
 
+    # Everything after a successful start must unwind the run resources on
+    # failure - a half-provisioned run never escapes.
     network = f"{project}-mdma-test"
-    if controller_mode == "container":
-        endpoint = Endpoint(SERVICE, 22)
-        container = (
-            own_container
-            or os.environ.get("MDMA_CONTROLLER_CONTAINER")
-            or socket.gethostname()
-        )
-        joined = _run(["docker", "network", "connect", network, container], check=False)
-        if joined.returncode != 0 and "already exists in network" not in joined.stderr:
-            _teardown_resources(project)
-            raise SshServiceError(
-                f"cannot join the developer container to the test network {network}: "
-                f"{joined.stderr.strip()[-300:]}"
-            )
-    else:
-        endpoint = _compose_port(compose_file, project)
-
+    controller_container: str | None = None
     try:
+        if controller_mode == "container":
+            endpoint = Endpoint(SERVICE, 22)
+            controller_container = (
+                own_container
+                or os.environ.get("MDMA_CONTROLLER_CONTAINER")
+                or socket.gethostname()
+            )
+            joined = _run(
+                ["docker", "network", "connect", network, controller_container],
+                check=False,
+            )
+            if joined.returncode != 0 and "already exists in network" not in joined.stderr:
+                raise SshServiceError(
+                    f"cannot join the developer container to the test network {network}: "
+                    f"{joined.stderr.strip()[-300:]}"
+                )
+        else:
+            endpoint = _compose_port(compose_file, project, compose_env)
         _await_banner(endpoint)
     except SshServiceError:
-        _teardown_resources(project)
+        _teardown_resources(project, bind_source)
         raise
 
     with open(host_key + ".pub", encoding="ascii") as stream:
@@ -238,11 +258,14 @@ def provision(
         },
         "known_hosts": os.path.abspath(known_hosts),
         "run_dir": os.path.abspath(run_dir),
+        "bind_source": bind_source,
+        "host_key_public": os.path.abspath(host_key + ".pub"),
         "resources": {
             "service": SERVICE,
             "project": project,
-            "network": f"{project}-mdma-test",
+            "network": network,
             "volume": f"{project}-ssh-test-archive",
+            "controller_container": controller_container,
             "labels": {"mdma.test.role": SERVICE},
         },
     }
@@ -329,11 +352,30 @@ def probe_server(manifest: dict) -> dict:
     return results
 
 
-def _remove_service_containers(project: str) -> subprocess.CompletedProcess:
+def _remove_service_containers(
+    project: str, run_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
     """Stop and remove ONLY the ssh-test service containers of the project."""
     return _run(
-        _compose(COMPOSE_FILE, project, profile=False) + ["rm", "-sf", SERVICE],
-        env={"COMPOSE_PROJECT_NAME": project},
+        _compose(COMPOSE_FILE, project) + ["rm", "-sf", SERVICE],
+        env=run_env or {"COMPOSE_PROJECT_NAME": project},
+        check=False,
+    )
+
+
+def _disconnect_controller(
+    network: str, controller_container: str | None
+) -> subprocess.CompletedProcess | None:
+    """Detach the controller's own endpoint before removing the network.
+
+    Docker refuses to remove a network with active endpoints; the
+    container join performed during provisioning is recorded in the
+    manifest and undone here explicitly.
+    """
+    if not controller_container:
+        return None
+    return _run(
+        ["docker", "network", "disconnect", network, controller_container],
         check=False,
     )
 
@@ -346,25 +388,36 @@ def _remove_owned_volume(volume: str) -> subprocess.CompletedProcess:
     return _run(["docker", "volume", "rm", volume], check=False)
 
 
-def _teardown_resources(project: str) -> dict:
+def _teardown_resources(
+    project: str,
+    bind_source: str = "",
+    controller_container: str | None = None,
+) -> dict:
     """Targeted removal of the owned test resources, by exact name.
 
     Never ``compose down -v`` and never ``--remove-orphans``: the test
-    project is isolated from the development project, and each resource is
-    removed individually so the developer container and the home volume
-    are structurally out of reach.
+    project is run-scoped and isolated from the development project, and
+    each resource is removed individually so the developer container and
+    the home volume are structurally out of reach.
     """
     from .report import utc_now
 
     network = f"{project}-mdma-test"
     volume = f"{project}-ssh-test-archive"
+    run_env = _run_env(project, bind_source) if bind_source else None
     retained: list[str] = []
     actions: list[str] = []
 
-    service_result = _remove_service_containers(project)
+    service_result = _remove_service_containers(project, run_env)
     actions.append(f"compose rm -sf {SERVICE} (project {project})")
     if service_result.returncode != 0 and "not found" not in service_result.stderr.lower():
         retained.append(f"service containers of project {project} (rm failed)")
+
+    disconnected = _disconnect_controller(network, controller_container)
+    if disconnected is not None:
+        actions.append(f"docker network disconnect {network} {controller_container}")
+        if disconnected.returncode != 0 and "not found" not in disconnected.stderr.lower():
+            retained.append(f"controller attachment to {network} (disconnect failed)")
 
     network_result = _remove_owned_network(network)
     actions.append(f"docker network rm {network}")
@@ -388,7 +441,12 @@ def teardown(manifest_path: str) -> dict:
     """Remove owned run resources; retain and report anything uncertain."""
     manifest = load_manifest(manifest_path)
     project = manifest["project"]
-    record = _teardown_resources(project)
+    resources = manifest.get("resources", {})
+    record = _teardown_resources(
+        project,
+        manifest.get("bind_source", ""),
+        resources.get("controller_container"),
+    )
     retained = list(record["retained"])
     # Only the owned per-run directory is removed; the run root stays.
     if not retained:

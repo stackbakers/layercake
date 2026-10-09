@@ -409,6 +409,149 @@ class NfsScenarioHelperCase(BaseCase):
         self.assertEqual(result["status"], "failed")
 
 
+class PowerlossProcedureCase(BaseCase):
+    """The procedure observes real markers and verifies recovery."""
+
+    def _fake_ssh(self, marker_seen: bool = True, verify_rc: int = 0):
+        def ssh(command: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
+            if command.startswith("test -f "):
+                return subprocess.CompletedProcess([], 0 if marker_seen else 1, "", "")
+            if "sha256sum" in command:
+                return subprocess.CompletedProcess(
+                    [], 0, "abcd1234  ./DCIM/DSC0001.ARW\n", ""
+                )
+            if "grep -o" in command:
+                return subprocess.CompletedProcess(
+                    [], 0, '"job_id": "job-1"', ""
+                )
+            if command.startswith("~/venv/bin/mdma verify"):
+                return subprocess.CompletedProcess([], verify_rc, "{}", "")
+            if command.startswith("~/venv/bin/mdma resume"):
+                return subprocess.CompletedProcess([], 0, "{}", "")
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        return ssh
+
+    def _running_handle(self) -> tuple[qemu.GuestHandle, subprocess.Popen]:
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        guest = qemu.GuestRecord(
+            name="powerloss-vm",
+            pid=child.pid,
+            qmp_socket=self.path("pl.qmp"),
+            disks=[self.path("dest.qcow2")],
+        )
+        return qemu.GuestHandle(guest=guest, locks=[]), child
+
+    def _procedure(self, handle, ssh, relaunch):
+        return powerloss.run_procedure(
+            environment=ObjectEnvironment(),
+            handle=handle,
+            boundary="publication",
+            start_command="start-import",
+            import_log="/tmp/import.log",
+            source_dir="/src",
+            target_dir="/dest",
+            marker_dir="/markers",
+            relaunch=relaunch,
+            ssh=ssh,
+            poll_timeout=5.0,
+            poll_interval=0.01,
+        )
+
+    def test_happy_path_observes_marker_stops_and_verifies_recovery(self) -> None:
+        handle, child = self._running_handle()
+        try:
+            result = self._procedure(
+                handle, self._fake_ssh(), lambda: handle
+            )
+        finally:
+            qemu.abrupt_stop(child.pid)
+            child.wait(timeout=10)
+        statuses = {s["id"]: s["status"] for s in result["scenarios"]}
+        self.assertEqual(result["status"], "passed", result["scenarios"])
+        self.assertEqual(statuses["powerloss.guest-live:publication"], "passed")
+        self.assertEqual(statuses["powerloss.boundary:publication"], "passed")
+        self.assertEqual(statuses["powerloss.abrupt-stop:publication"], "passed")
+        self.assertEqual(statuses["powerloss.restart:publication"], "passed")
+        self.assertEqual(statuses["powerloss.recovery:source-unchanged"], "passed")
+        self.assertEqual(statuses["powerloss.recovery:no-overwrite"], "passed")
+        self.assertEqual(
+            statuses["powerloss.recovery:fresh-verification"], "passed"
+        )
+        self.assertEqual(
+            statuses["powerloss.recovery:receipt-reconciliation"], "passed"
+        )
+        self.assertEqual(statuses["powerloss.report-scope"], "passed")
+
+    def test_missing_marker_never_reports_a_fabricated_observation(self) -> None:
+        handle, child = self._running_handle()
+        try:
+            result = self._procedure(
+                handle, self._fake_ssh(marker_seen=False), lambda: handle
+            )
+        finally:
+            child.wait(timeout=10)
+        statuses = {s["id"]: s["status"] for s in result["scenarios"]}
+        self.assertEqual(statuses["powerloss.boundary:publication"], "failed")
+        self.assertEqual(result["status"], "incomplete")
+        # No recovery was claimed without an observed boundary.
+        self.assertNotIn("powerloss.recovery:source-unchanged", statuses)
+        # The guest was stopped to avoid leaking it.
+        self.assertFalse(qemu._pid_alive(child.pid))
+
+    def test_unproven_exit_aborts_and_keeps_the_locks_with_the_handle(self) -> None:
+        handle, child = self._running_handle()
+        try:
+            with patch.object(
+                qemu,
+                "abrupt_stop",
+                return_value={"stopped": True, "exit_observed": False, "detail": "no exit"},
+            ):
+                result = self._procedure(handle, self._fake_ssh(), lambda: handle)
+        finally:
+            # The real stop is restored here: never leak the child.
+            qemu.abrupt_stop(child.pid)
+            child.wait(timeout=10)
+        statuses = {s["id"]: s["status"] for s in result["scenarios"]}
+        self.assertEqual(statuses["powerloss.abrupt-stop:publication"], "failed")
+        self.assertEqual(result["status"], "incomplete")
+        self.assertIn("unproven", result["detail"])
+        self.assertNotIn("powerloss.restart:publication", statuses)
+
+    def test_verify_failure_is_reported_after_the_restart(self) -> None:
+        handle, child = self._running_handle()
+        try:
+            result = self._procedure(
+                handle, self._fake_ssh(verify_rc=1), lambda: handle
+            )
+        finally:
+            qemu.abrupt_stop(child.pid)
+            child.wait(timeout=10)
+        statuses = {s["id"]: s["status"] for s in result["scenarios"]}
+        self.assertEqual(
+            statuses["powerloss.recovery:fresh-verification"], "failed"
+        )
+        self.assertEqual(result["status"], "incomplete")
+
+    def test_guest_that_is_not_running_is_refused_up_front(self) -> None:
+        guest = qemu.GuestRecord(name="dead-vm", pid=None, disks=[self.path("d.qcow2")])
+        handle = qemu.GuestHandle(guest=guest, locks=[])
+        result = self._procedure(handle, self._fake_ssh(), lambda: handle)
+        statuses = {s["id"]: s["status"] for s in result["scenarios"]}
+        self.assertEqual(statuses["powerloss.guest-live:publication"], "failed")
+        self.assertEqual(result["status"], "incomplete")
+
+
+class ObjectEnvironment:
+    """Minimal environment stand-in; the procedure only uses the ssh runner."""
+
+    client = type("Client", (), {"host": "guest", "port": 22, "user": "t", "key": "k"})()
+
+
 class PowerlossHelperCase(BaseCase):
     def test_layout_rejects_ephemeral_storage(self) -> None:
         paths = powerloss.layout("/tmp", "ephemeral")

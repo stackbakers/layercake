@@ -39,7 +39,8 @@ def _manifest(**overrides) -> dict:
         "controller_mode": "host",
         "compose_file": "docker-compose.ssh-test.yml",
         "dev_project": "mdma",
-        "project": "mdma-ssh-test",
+        "project": "mdma-ssh-test-abcd1234",
+        "bind_source": "/host/run",
         "endpoint": {"host": "127.0.0.1", "port": 2222},
         "users": {
             "testbash": {"key": "/keys/bash", "shell": "/bin/bash"},
@@ -47,7 +48,11 @@ def _manifest(**overrides) -> dict:
         },
         "known_hosts": "/run/known_hosts",
         "run_dir": "/run/unit",
-        "resources": {"service": "ssh-test", "project": "mdma-ssh-test"},
+        "resources": {
+            "service": "ssh-test",
+            "project": "mdma-ssh-test-abcd1234",
+            "controller_container": "mdma-devcontainer",
+        },
     }
     manifest.update(overrides)
     return manifest
@@ -83,9 +88,15 @@ class ManifestCase(BaseCase):
 class EndpointDiscoveryCase(BaseCase):
     def test_host_mode_parses_the_published_port(self) -> None:
         result = subprocess.CompletedProcess([], 0, stdout="127.0.0.1:34567\n", stderr="")
-        with patch.object(ssh_service, "_run", return_value=result):
-            endpoint = ssh_service._compose_port("docker-compose.yml", "mdma")
+        with patch.object(ssh_service, "_run", return_value=result) as run:
+            endpoint = ssh_service._compose_port(
+                "docker-compose.yml",
+                "mdma",
+                {"MDMA_SSH_TEST_RUN_DIR": "/host/run", "COMPOSE_PROJECT_NAME": "mdma"},
+            )
         self.assertEqual((endpoint.host, endpoint.port), ("127.0.0.1", 34567))
+        # The port lookup needs the SAME required run variable as `up`.
+        self.assertIn("MDMA_SSH_TEST_RUN_DIR", run.call_args.kwargs["env"])
 
     def test_unresolvable_port_names_the_operation(self) -> None:
         result = subprocess.CompletedProcess([], 1, stdout="", stderr="no such service")
@@ -125,6 +136,8 @@ class TeardownCase(BaseCase):
         with patch.object(
             ssh_service, "_remove_service_containers", return_value=success
         ) as remove_containers, patch.object(
+            ssh_service, "_disconnect_controller", return_value=success
+        ) as disconnect, patch.object(
             ssh_service, "_remove_owned_network", return_value=success
         ) as remove_network, patch.object(
             ssh_service, "_remove_owned_volume", return_value=success
@@ -132,10 +145,20 @@ class TeardownCase(BaseCase):
             cleanup = ssh_service.teardown(path)
         self.assertEqual(cleanup["status"], "complete")
         self.assertFalse(os.path.exists(run_dir))
-        # Only the ISOLATED test project's exact resources are addressed.
-        self.assertEqual(remove_containers.call_args.args[0], "mdma-ssh-test")
-        self.assertEqual(remove_network.call_args.args[0], "mdma-ssh-test-mdma-test")
-        self.assertEqual(remove_volume.call_args.args[0], "mdma-ssh-test-ssh-test-archive")
+        # The controller's own network attachment is undone BEFORE the
+        # network removal; otherwise Docker refuses to remove the network.
+        self.assertEqual(
+            disconnect.call_args.args,
+            ("mdma-ssh-test-abcd1234-mdma-test", "mdma-devcontainer"),
+        )
+        # Only the run-scoped test project's exact resources are addressed.
+        self.assertEqual(remove_containers.call_args.args[0], "mdma-ssh-test-abcd1234")
+        self.assertEqual(
+            remove_network.call_args.args[0], "mdma-ssh-test-abcd1234-mdma-test"
+        )
+        self.assertEqual(
+            remove_volume.call_args.args[0], "mdma-ssh-test-abcd1234-ssh-test-archive"
+        )
         joined_actions = " ".join(cleanup["actions"])
         self.assertNotIn("down -v", joined_actions)
         self.assertNotIn("--remove-orphans", joined_actions)
@@ -149,6 +172,8 @@ class TeardownCase(BaseCase):
         failure = subprocess.CompletedProcess([], 1, stdout="", stderr="daemon unreachable")
         with patch.object(
             ssh_service, "_remove_service_containers", return_value=failure
+        ), patch.object(
+            ssh_service, "_disconnect_controller", return_value=failure
         ), patch.object(
             ssh_service, "_remove_owned_network", return_value=failure
         ), patch.object(
@@ -170,6 +195,8 @@ class TeardownCase(BaseCase):
         with patch.object(
             ssh_service, "_remove_service_containers", return_value=missing
         ), patch.object(
+            ssh_service, "_disconnect_controller", return_value=missing
+        ), patch.object(
             ssh_service, "_remove_owned_network", return_value=missing
         ), patch.object(
             ssh_service, "_remove_owned_volume", return_value=missing
@@ -180,8 +207,15 @@ class TeardownCase(BaseCase):
 
 class TestProjectIsolationCase(BaseCase):
     def test_test_project_is_distinct_from_the_development_project(self) -> None:
-        self.assertEqual(ssh_service.test_project("mdma"), "mdma-ssh-test")
-        self.assertNotEqual(ssh_service.test_project("mdma"), "mdma")
+        self.assertEqual(
+            ssh_service.test_project("mdma", "abcd1234"), "mdma-ssh-test-abcd1234"
+        )
+        self.assertNotEqual(
+            ssh_service.test_project("mdma", "aaaa"),
+            ssh_service.test_project("mdma", "bbbb"),
+        )
+        with self.assertRaises(ValueError):
+            ssh_service.test_project("mdma", "")
 
     def test_provision_refuses_unverifiable_binds_before_any_compose_call(self) -> None:
         with patch.object(
@@ -197,6 +231,53 @@ class TestProjectIsolationCase(BaseCase):
         for call in compose_run.call_args_list:
             argv = call.args[0]
             self.assertNotIn("up", argv)
+
+    def test_every_compose_call_carries_the_required_run_configuration(self) -> None:
+        success = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        port = subprocess.CompletedProcess([], 0, stdout="127.0.0.1:2222\n", stderr="")
+        original_run = ssh_service._run
+
+        def fake_run(argv, env=None, check=True):
+            if argv[:2] == ["docker", "compose"]:
+                return port if argv[-1] == "22" else success
+            # Real key generation still needs to run.
+            return original_run(argv, env=env, check=check)
+
+        with patch.object(
+            ssh_service.dockerctl, "resolve_bind_source", return_value="/host/run"
+        ), patch.object(
+            ssh_service, "_await_banner", return_value=None
+        ), patch.object(
+            ssh_service, "_run", side_effect=fake_run
+        ) as run:
+            manifest = ssh_service.provision(run_root=self.path("runs"))
+        compose_envs = [
+            call.kwargs.get("env") or {}
+            for call in run.call_args_list
+            if call.args[0][:2] == ["docker", "compose"]
+        ]
+        self.assertTrue(compose_envs, "provisioning must call compose")
+        for env in compose_envs:
+            self.assertIn("MDMA_SSH_TEST_RUN_DIR", env)
+        self.assertEqual(manifest["bind_source"], "/host/run")
+        self.assertTrue(manifest["project"].startswith("mdma-ssh-test-"))
+
+    def test_failure_after_the_start_unwinds_the_run_resources(self) -> None:
+        with patch.object(
+            ssh_service.dockerctl, "resolve_bind_source", return_value="/host/run"
+        ), patch.object(
+            ssh_service,
+            "_compose_port",
+            side_effect=ssh_service.SshServiceError("cannot resolve port"),
+        ), patch.object(
+            ssh_service, "_run", return_value=subprocess.CompletedProcess([], 0)
+        ), patch.object(
+            ssh_service, "_teardown_resources", return_value={"retained": []}
+        ) as teardown:
+            with self.assertRaises(ssh_service.SshServiceError):
+                ssh_service.provision(run_root=self.path("runs"))
+        # A successful start followed by a failure must not leak resources.
+        teardown.assert_called_once()
 
 
 class CliCase(BaseCase):
@@ -214,6 +295,8 @@ class CliCase(BaseCase):
         failure = subprocess.CompletedProcess([], 1, stdout="", stderr="daemon unreachable")
         with patch.object(
             ssh_service, "_remove_service_containers", return_value=failure
+        ), patch.object(
+            ssh_service, "_disconnect_controller", return_value=failure
         ), patch.object(
             ssh_service, "_remove_owned_network", return_value=failure
         ), patch.object(
