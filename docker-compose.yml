@@ -23,5 +23,31 @@ services:
     init: true
     command: ["sleep", "infinity"]
 
+  # Optional helper-free SSH test server (profile "ssh-test"). Normal
+  # startup never builds or starts it; scripts/testenv/ssh_service.py sets
+  # MDMA_SSH_TEST_RUN_DIR, generates the per-run keys and owns cleanup.
+  ssh-test:
+    container_name: ${COMPOSE_PROJECT_NAME}-ssh-test
+    build:
+      context: ./infra
+      dockerfile: Dockerfile.ssh-test
+    image: ${COMPOSE_PROJECT_NAME}-ssh-test
+    profiles: ["ssh-test"]
+    init: true
+    volumes:
+      - ${MDMA_SSH_TEST_RUN_DIR:?set by scripts/testenv ssh_service provisioning}:/run/mdma-ssh-test:ro
+      - ssh-test-archive:/archive
+    ports:
+      # Host controller uses the published daemon-host loopback port;
+      # the container controller joins the test network and uses the
+      # service endpoint instead.
+      - "127.0.0.1::22"
+    networks: [mdma-test]
+
+networks:
+  mdma-test:
+    name: ${COMPOSE_PROJECT_NAME}-mdma-test
+
 volumes:
   home:
+  ssh-test-archive:

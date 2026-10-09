@@ -1,0 +1,289 @@
+# Test environments and acceptance evidence
+
+This document describes the reproducible test environments for mdma, the
+commands that run each suite and how to read the resulting evidence. It
+distinguishes strictly between:
+
+* **Readiness** - prerequisites are available (never a feature result),
+* **Synthetic regression** - deterministic tests that stand in for real
+  environments (NFS loopback, stubs) and are labelled as such,
+* **Acceptance** - required scenarios executed in the required environment
+  with recorded evidence.
+
+Existing task checkboxes never substitute for evidence, and infrastructure
+readiness never marks another change's features accepted.
+
+## 1. Development container (host-side build, in-container work)
+
+### Host steps
+
+1. Provide the base image named by `.env` (`BASE_IMAGE`, default
+   `env/base:latest`) with a matching non-root account (`USER_NAME`,
+   `USER_HOME`). The image is **supplied by the base repository**; this
+   project does not build it. Record the resolved image ID/digest when you
+   need reproducible evidence.
+2. `make init` - creates `.env` from the secret-free `.env.example` only
+   when absent; existing files are never rewritten. Docker Compose
+   validates required values and reports invalid ones (`make config`).
+3. `make build` - builds the development image
+   (`infra/Dockerfile`) with OpenSSH client/server, bash/zsh, GNU
+   utilities, D-Bus session tooling, `python3-gi`/`gir1.2-glib-2.0`
+   (Gio), GJS, zip/unzip, ExifTool and build tools, plus the
+   `/run/sshd` privilege-separation directory for the non-root SSH
+   fixture.
+4. `make up` - starts the unprivileged container. No added privileges,
+   no Docker socket, no `/dev/kvm`, no host bus passthrough.
+
+### In-container steps
+
+5. `make bootstrap` - idempotent `.venv` with the editable package and the
+   existing `dev` extras (pytest, ruff, build).
+6. `make bootstrap-desktop` - idempotent `.venv-desktop` on the
+   distribution Python with `--system-site-packages`, so Gio is importable
+   there. Core imports stay independent of Gio; desktop dependencies are
+   never installed into the core environment.
+7. `make smoke-ssh` - non-root localhost SSH authentication smoke test
+   against the isolated sshd fixture (no root, no added privileges).
+
+A devcontainer `postCreateCommand` (`make init bootstrap`) performs steps 2
+and 5 automatically on creation. Generated paths (`.venv/`,
+`.venv-desktop/`, `test-results/`, `.run/`) are git-ignored.
+
+The devcontainer for the opt-in controller variant lives in
+`.devcontainer/controller/devcontainer.json` (see section 8).
+
+## 2. Suites, strict runner and evidence
+
+`PYTHONPATH=scripts` plus the venv interpreter drive the runner; every
+command below is available as a Make target.
+
+| Command | Purpose | Outcome behavior |
+| --- | --- | --- |
+| `make test` / `make test-plain` | General development runs (opportunistic) | Skips are reported, never hidden |
+| `make test-core` | Deterministic core + synthetic regression selection (includes the synthetic NFS regression suite; optional private-camera runs remain labelled separately) | Success requires executed cases; skips are reported |
+| `make test-ssh` | Required real localhost SSH acceptance (target/protocol/quoting) | Missing/hidden sshd fails with exit 2 |
+| `make test-ssh-remote` | Required helper-free remote SSH acceptance against the minimal ssh-test service | Missing service/manifest fails with exit 2 |
+| `make test-nfs` | Required real NFS acceptance in the disposable VM environment | Missing environment fails with exit 2 |
+| `make test-powerloss` | Required abrupt-restart acceptance on persistent test disks | Missing environment fails with exit 2 |
+| `make test-dbus` | Private-bus readiness + D-Bus feature contracts | Missing tools exit 2; missing contract tests exit 3 |
+| `make test-desktop` | Supported-session readiness + feature-indexed checklist | Unsupported session exits 2; missing feature implementations exit 3; incomplete checklist exits 4 |
+| `make test-env SUITE=<suite>` | Read-only prerequisite report | Exit 0; **never** a feature acceptance pass |
+
+Exit codes of the strict runner:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | success - every required scenario executed and passed |
+| 1 | test failure - at least one executed case failed |
+| 2 | environment unavailable - missing tool, server, controller capability |
+| 3 | feature unavailable - required feature implementation absent |
+| 4 | incomplete - mandatory skip, empty selection or incomplete checklist |
+
+### Reports
+
+Every run writes `test-results/<run-id>-<suite>/report.json` and
+`summary.txt`. The JSON schema (`mdma.testenv.report`, version 1) records
+run id, suite, mode (`acceptance`/`readiness`), outcome kind and code,
+revision (commit, dirty state), controller mode, **allowlisted**
+environment details (tool versions, kernel; no raw environment dumps),
+per-scenario results, counts, cleanup status and timestamps. Secrets are
+redacted: private-key blocks and `TOKEN`/`PASSWORD`/... assignments never
+reach a report (enforced by unit tests with synthetic credentials).
+
+A **prerequisite-only run** (`test-env`) states so explicitly in the
+report and the summary. An incomplete manual checklist can never complete
+a suite pass; a labelled optional exclusion never contributes to
+acceptance.
+
+## 3. Minimal remote SSH acceptance (optional service)
+
+The ssh-test service (`infra/Dockerfile.ssh-test`, compose profile
+`ssh-test`) is a minimal Debian with OpenSSH server, bash and zsh only -
+deliberately without mdma, Python or rsync (verified remotely). Normal
+`make up` never builds or starts it; it is provisioned per run by the
+controller:
+
+* all host/user keys are generated per run under `.run/ssh-test/<run>/`
+  (mode 0700); `known_hosts` is built from the **generated** public host
+  key, never from unchecked network discovery;
+* accounts `testbash` (`/bin/bash`) and `testzsh` (`/bin/zsh`) cover the
+  account-shell matrix; the archive volume is isolated from `/workspace`
+  and the developer home;
+* password login is disabled; authentication uses the generated keys.
+
+Setup (host controller, inside the repository):
+
+```sh
+PYTHONPATH=scripts python -m testenv.ssh_service   # helper module
+# or drive it through the runner: it requires the manifest
+export MDMA_SSH_TEST_MANIFEST=.run/ssh-test/<run>/manifest.json
+make test-ssh-remote
+```
+
+`scripts/testenv/ssh_service.py` builds the image, starts the service,
+discovers the endpoint (host controller: published daemon-host loopback
+port; container controller: owned test network + service DNS name),
+waits for the SSH banner, writes the manifest and probes the accounts and
+helper absence. Teardown removes only the labelled owned resources (the
+compose project, network, archive volume and the run directory) and
+reports anything retained instead of claiming success.
+
+The remote suite (`tests/test_ssh_remote_flows.py`) exercises shared
+import/index/verify/eligible flows for both account shells, real
+mid-write connection loss through a deterministic cutting proxy with a
+server-side staging barrier (writer exit stays unproven; confirmation is
+withheld; the ambiguous attempt is retained), fresh recovery, unknown and
+changed host keys and unavailable credentials. The fast localhost
+fixture suite is unchanged and remains the daily-driver path.
+
+## 4. Disposable NFS environment (disposable VMs)
+
+The real NFS acceptance needs a genuine hard mount between two disposable
+VMs; mocks and synthetic mounts cannot establish it and are excluded from
+real acceptance counts.
+
+* `infra/vm/provision-server.sh` - run **inside the server VM as root**:
+  designated-disposable check (`/etc/mdma-test-disposable` marker),
+  nfs-kernel-server + OpenSSH, dedicated archive, owned
+  `/etc/exports.d/mdma-test-server.exports` entry, test user with a UID/GID
+  matching the client.
+* `infra/vm/provision-client.sh` - run **inside the client VM as root**:
+  nfs-common, hard mount (`vers=4.2,hard`), test user, optional mdma
+  installation into `~/venv`. mdma never runs as root.
+* Run manifest: the operator or controller writes an environment manifest
+  (`mdma.vmenv.manifest`) with both guests' SSH endpoints, the matching
+  test identity and `designated_disposable: true`; point
+  `MDMA_NFS_ENVIRONMENT` at it. Undeclared machines are refused; uid/gid
+  mismatches and `root` test users are rejected.
+
+Suites then run real scenarios from the controller (outside the guests):
+missing/replaced mounts, wrong route mapping, rejected soft mounts,
+same-size server corruption, SSH loss and a **real hard-mount outage**
+(server vCPUs frozen via QMP while a worker is on the mount). The
+controller stays responsive, source claims are retained, and confirmation
+is withheld until the worker exit is proven; a blocked worker is never
+assumed to have stopped, and connectivity is always restored before
+cleanup.
+
+Host prerequisites: any Linux virtualization on the operator's host -
+default examples use QEMU/KVM, manual setup for libvirt or equivalent
+hypervisors is documented in the provisioning scripts. The default
+development container requires no `/dev/kvm`; the opt-in controller
+variant (section 8) runs QEMU inside the container with the operator's
+KVM access.
+
+Manual VM equivalent: create two VMs on a private network, run the two
+provisioning scripts inside them, write the manifest. Recovery after an
+outage: restore server connectivity (QMP `cont`), wait for the client
+worker, then unmount and remove the owned export entry (see the fixture's
+retention reporting).
+
+## 5. Abrupt-restart storage acceptance (disposable client VM)
+
+`scripts/testenv/powerloss.py` drives the operator-controlled procedure:
+
+1. Persistent layout on real disks (destination qcow2, state qcow2,
+   unchanged source fixture, marker and result directories under
+   `MDMA_VM_STATE`) - shared folders and ephemeral storage are rejected.
+2. The in-guest harness runs the import in the background and writes a
+   boundary marker on the persistent disk after **publication**, after
+   the **target receipt** and after the **local commit**.
+3. The controller waits for the marker, abruptly kills the guest QEMU
+   process (no guest shutdown), observes its exit and restarts the same
+   persistent disks.
+4. After each restart it verifies independently: unchanged source hashes,
+   no overwritten existing files, receipt/journal reconciliation and a
+   fresh verification before confirmation.
+
+`make test-powerloss` requires the VM environment manifest
+(`MDMA_VM_ENVIRONMENT`). The report records the storage stack (filesystem,
+disk format, hypervisor and cache settings) and the interruption boundary,
+and states explicitly that **a VM stop is not physical-device power-loss
+proof**. Process-kill tests on the host are not a substitute and are never
+reported as this acceptance.
+
+## 6. Private D-Bus and Ubuntu desktop preparation
+
+* `make test-dbus` launches an isolated session test bus
+  (`dbus-run-session`) and proves through the Gio venv (`.venv-desktop`)
+  that a private service and a subprocess can connect and that teardown is
+  clean - without host bus passthrough. Missing D-Bus feature contract
+  tests (`tests/test_dbus_contracts.py`) fail the suite with exit 3.
+* `make test-desktop` checks the designated environment (Ubuntu 26.04.1,
+  GNOME Shell 50, Wayland session) and evaluates the feature-indexed
+  checklist (`infra/desktop/checklist.json`) for UDisks, user-service and
+  extension sections. Feature implementations are probed first
+  (`feature_unavailable`); operator results are recorded with
+  `python -m testenv.cli checklist <scenario-id> passed|failed|operator_skipped`.
+  No service or extension is ever enabled automatically - those remain
+  explicit user choices in their feature acceptance procedures.
+* Reader passthrough, disposable cards (multi-partition/multi-slot are
+  optional checklist entries) and the optional read-only private-camera
+  fixtures (`MDMA_PRIVATE_FIXTURES`) are **operator setup steps**.
+  Simulated-bus and static GJS results remain distinct from actual
+  UDisks, user-service and extension acceptance.
+
+Validating desktop readiness inside the designated session requires the
+session itself (task left open until that host/hardware is available);
+the readiness command to run there is `make test-env SUITE=desktop`.
+
+## 7. Optional developer-container controller
+
+`TEST_CONTROLLER=host` (default) or `TEST_CONTROLLER=container` selects
+where suites orchestrate their resources. Docker and KVM are separate
+prerequisites: the remote SSH service needs a reachable daemon; VM suites
+need working KVM. Readiness checks only require the selected suite's
+capabilities, and an unavailable selected mode fails explicitly - there is
+no silent switch and no TCG/emulation fallback.
+
+Enable (once, from the host):
+
+1. Provide nested-or-better KVM (`/dev/kvm` usable by the configured
+   user), a reachable Docker daemon and a persistent host directory for
+   VM state.
+2. Build and recreate with the override:
+
+   ```sh
+   export KVM_GID=$(getent group kvm | cut -d: -f3)
+   export DOCKER_GID=$(stat -c %g /var/run/docker.sock)
+   export VM_STATE_DIR=/var/lib/mdma-vm-state
+   docker compose -f docker-compose.yml -f docker-compose.controller.yml up -d --build mdma
+   ```
+
+   or open `.devcontainer/controller/devcontainer.json` in VS Code. The
+   override adds only: the tools image (Docker CLI/Compose, QEMU), the
+   numeric KVM/daemon-socket groups, `/dev/kvm`, the operator-supplied
+   daemon socket and the persistent VM-state bind. No `privileged: true`,
+   no blanket devices. Daemon access carries the **authority of that
+   daemon** - the operator accepts this by enabling the override.
+3. Inside the container: `export TEST_CONTROLLER=container` (set by the
+   override) and run suite readiness (`make test-env SUITE=...`) before
+   acceptance.
+
+Controller behavior implemented in `scripts/testenv/dockerctl.py` and
+`qemu.py`: daemon-host path mapping with verified binds (unmappable paths
+are refused before any test data is written; named volumes and explicit
+transfer are preferred), endpoint discovery via the owned test network
+(service DNS for a local daemon, explicit `MDMA_REMOTE_SERVICE_ENDPOINT`
+for a remote daemon), labelled run-owned resources only (no global prune),
+QEMU lifecycle through QMP with mandatory KVM, distinct loopback
+management forwards plus a private socket network for guest-to-guest NFS
+traffic, per-disk writer locks, persistent run manifests and
+controller-restart reconciliation (live/stale/unknown; unknown ownership
+prevents destructive cleanup). The graphical console of the desktop guest
+is exposed via a documented loopback forward; physical USB reader
+passthrough is a separate operator step and is **not** granted by `/dev/kvm`
+or Docker access.
+
+Disable after safe teardown: stop owned guests/services, then recreate the
+container without the override. Disks, manifests and evidence under
+`VM_STATE_DIR` survive and are reused or cleaned explicitly.
+
+## 8. Verification status and operator actions
+
+Some verifications require host/hardware resources this development
+container does not have (no Docker daemon, no sshd, no Gio, no KVM).
+Those acceptance tasks remain explicitly open; the tooling above reports
+each missing prerequisite with an operator action instead of passing a
+mock result. Run `make test-env SUITE=<suite>` to see the current
+readiness, including the exact action for every unavailable condition.

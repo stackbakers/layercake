@@ -1,0 +1,100 @@
+{
+  "schema": "mdma.desktop.checklist",
+  "schema_version": 1,
+  "target_environment": {
+    "os": "Ubuntu 26.04.1",
+    "gnome_shell": "50",
+    "session": "wayland"
+  },
+  "rules": {
+    "feature_unavailable_prevents_section_pass": true,
+    "manual_pending_prevents_complete_pass": true,
+    "readiness_never_counts_as_acceptance": true
+  },
+  "sections": [
+    {
+      "id": "udisks",
+      "feature": "udisks_service",
+      "title": "Real UDisks/Polkit device acceptance (manage-removable-media)",
+      "requires_reader_passthrough": true,
+      "scenarios": [
+        {
+          "id": "udisks.insert.single-partition",
+          "title": "Single-partition card is discovered and planned read-only",
+          "required": true,
+          "disposable_media": true
+        },
+        {
+          "id": "udisks.insert.multi-partition",
+          "title": "Multi-partition card selects the expected partition",
+          "required": false,
+          "disposable_media": true
+        },
+        {
+          "id": "udisks.insert.multi-slot",
+          "title": "Multi-slot reader selects the expected slot",
+          "required": false,
+          "disposable_media": true
+        },
+        {
+          "id": "udisks.card.swap",
+          "title": "Physical card replacement is observed between imports",
+          "required": true,
+          "disposable_media": true
+        },
+        {
+          "id": "udisks.readonly.enforced",
+          "title": "No write reaches the media during discovery/planning",
+          "required": true,
+          "disposable_media": true
+        }
+      ]
+    },
+    {
+      "id": "user_service",
+      "feature": "user_service",
+      "title": "systemd user-service acceptance (automate-media-imports)",
+      "requires_reader_passthrough": false,
+      "scenarios": [
+        {
+          "id": "user_service.unit.installed",
+          "title": "User unit installs and starts without enabling system services",
+          "required": true,
+          "disposable_media": false
+        },
+        {
+          "id": "user_service.import.triggered",
+          "title": "Inserted media triggers a real import through the user service",
+          "required": true,
+          "disposable_media": true
+        }
+      ]
+    },
+    {
+      "id": "gnome_extension",
+      "feature": "gnome_extension",
+      "title": "GNOME Shell import-status extension acceptance (show-gnome-import-status)",
+      "requires_reader_passthrough": false,
+      "scenarios": [
+        {
+          "id": "gnome.extension.installed",
+          "title": "Extension installs and is enabled explicitly by the operator",
+          "required": true,
+          "disposable_media": false
+        },
+        {
+          "id": "gnome.progress.shown",
+          "title": "Import progress notification is shown during a real import",
+          "required": true,
+          "disposable_media": true
+        },
+        {
+          "id": "gnome.completion.shown",
+          "title": "Completion state is shown after a real import",
+          "required": true,
+          "disposable_media": true
+        }
+      ]
+    }
+  ]
+}

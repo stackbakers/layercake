@@ -1,0 +1,134 @@
+"""Unit tests for controller tooling: path mapping, OS checks, dbus probe."""
+
+from __future__ import annotations
+
+import os
+import sys
+from unittest.mock import patch
+
+WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS = os.path.join(WORKSPACE, "scripts")
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+
+from testenv import (  # noqa: E402
+    checks,
+    dbusenv,
+    dockerctl,
+)
+
+from tests.helpers import BaseCase  # noqa: E402
+
+
+class HostPathMappingCase(BaseCase):
+    def test_workspace_paths_map_to_the_daemon_host(self) -> None:
+        with patch.dict(os.environ, {"MDMA_HOST_WORKSPACE": "/srv/work/mdma"}):
+            mapped = dockerctl.daemon_host_path("/workspace/tests/data")
+        self.assertEqual(mapped, os.path.join("/srv/work/mdma", "tests", "data"))
+
+    def test_missing_host_workspace_is_refused_before_writing(self) -> None:
+        with patch.dict(os.environ, {"MDMA_HOST_WORKSPACE": ""}):
+            with self.assertRaises(dockerctl.ControllerProvisioningError) as ctx:
+                dockerctl.daemon_host_path("/workspace/tests/data")
+        self.assertIn("MDMA_HOST_WORKSPACE", str(ctx.exception))
+
+    def test_paths_outside_the_workspace_are_refused(self) -> None:
+        with patch.dict(os.environ, {"MDMA_HOST_WORKSPACE": "/srv/work/mdma"}):
+            with self.assertRaises(dockerctl.ControllerProvisioningError) as ctx:
+                dockerctl.daemon_host_path("/etc/exports.d")
+        self.assertIn("named volume", str(ctx.exception))
+
+    def test_unverifiable_host_paths_are_refused_before_test_data(self) -> None:
+        with patch.dict(os.environ, {"MDMA_HOST_PROBE_CMD": ""}):
+            with self.assertRaises(dockerctl.ControllerProvisioningError) as ctx:
+                dockerctl.verify_host_path("/definitely/not/here")
+        self.assertIn("remote", str(ctx.exception))
+
+    def test_remote_probe_verifies_the_mapping(self) -> None:
+        with patch.dict(
+            os.environ,
+            {"MDMA_HOST_PROBE_CMD": "test -d {path}"},
+        ), patch.object(
+            dockerctl.subprocess,
+            "run",
+            return_value=dockerctl.subprocess.CompletedProcess([], 0),
+        ) as run:
+            dockerctl.verify_host_path("/srv/work")
+        self.assertIn("test -d /srv/work", run.call_args.args[0][2])
+
+    def test_local_daemon_uses_the_service_endpoint_not_localhost(self) -> None:
+        host, port = dockerctl.endpoint_for_service(
+            "ssh-test", 22, dockerctl.Controller("container"), "mdma"
+        )
+        self.assertEqual((host, port), ("ssh-test", 22))
+
+    def test_remote_daemon_requires_an_explicit_endpoint(self) -> None:
+        with patch.dict(os.environ, {"DOCKER_HOST": "tcp://daemon:2375"}):
+            with self.assertRaises(dockerctl.ControllerProvisioningError) as ctx:
+                dockerctl.endpoint_for_service(
+                    "ssh-test", 22, dockerctl.Controller("container"), "mdma"
+                )
+            self.assertIn("MDMA_REMOTE_SERVICE_ENDPOINT", str(ctx.exception))
+        with patch.dict(
+            os.environ,
+            {
+                "DOCKER_HOST": "tcp://daemon:2375",
+                "MDMA_REMOTE_SERVICE_ENDPOINT": "gateway:2222",
+            },
+        ):
+            host, port = dockerctl.endpoint_for_service(
+                "ssh-test", 22, dockerctl.Controller("container"), "mdma"
+            )
+        self.assertEqual((host, port), ("gateway", 2222))
+
+    def test_cleanup_filters_are_restricted_to_owned_resources(self) -> None:
+        filters = dockerctl.owned_resource_filter("mdma")
+        self.assertIn("label=mdma.test.owned=true", filters)
+        self.assertIn("label=com.docker.compose.project=mdma", filters)
+
+
+class OsReleaseCase(BaseCase):
+    def test_designated_environment_is_accepted(self) -> None:
+        path = self.path("os-release")
+        with open(path, "w", encoding="utf-8") as stream:
+            stream.write('ID=ubuntu\nVERSION_ID="26.04"\nPRETTY_NAME="Ubuntu 26.04.1 LTS"\n')
+        result = checks.os_release_check(path)
+        self.assertTrue(result.available)
+        self.assertEqual(result.detail, "Ubuntu 26.04")
+        self.assertEqual(result.version, "26.04")
+
+    def test_unsupported_versions_are_rejected(self) -> None:
+        path = self.path("os-release")
+        with open(path, "w", encoding="utf-8") as stream:
+            stream.write("ID=ubuntu\nVERSION_ID=24.04\n")
+        result = checks.os_release_check(path)
+        self.assertFalse(result.available)
+        self.assertIn("unsupported", result.detail)
+
+    def test_parse_handles_quoted_values(self) -> None:
+        release = checks.parse_os_release('ID="ubuntu"\nVERSION_ID=26.04\n\nNAME=U\n')
+        self.assertEqual(release, {"ID": "ubuntu", "VERSION_ID": "26.04", "NAME": "U"})
+
+
+class DbusProbeCase(BaseCase):
+    def test_probe_command_uses_dbus_run_session_without_host_bus(self) -> None:
+        argv = dbusenv.bus_probe_command(python=".venv-desktop/bin/python")
+        self.assertEqual(argv[0], "dbus-run-session")
+        self.assertIn("--", argv)
+        self.assertIn(".venv-desktop/bin/python", argv)
+        self.assertIn("Gio", dbusenv.PROBE_SCRIPT)
+
+    def test_probe_script_requires_isolation_and_teardown_evidence(self) -> None:
+        for token in (
+            "DBUS_SESSION_BUS_ADDRESS",
+            "service_connect",
+            "subprocess_connect",
+            "name_released",
+        ):
+            self.assertIn(token, dbusenv.PROBE_SCRIPT)
+
+
+if __name__ == "__main__":
+    import unittest
+
+    unittest.main()

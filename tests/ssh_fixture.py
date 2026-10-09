@@ -40,6 +40,56 @@ class SshServerUnavailable(RuntimeError):
     """No runnable sshd is available in this environment."""
 
 
+class LocalRootAccess:
+    """Remote-root interface realized locally (server root == local path).
+
+    The external-server fixture (``tests.remote_ssh_fixture``) implements
+    the same methods over real SSH so assertions can stay transport-
+    agnostic instead of reading server paths as local paths.
+    """
+
+    base: str
+
+    def create_root(self, prefix: str = "root") -> str:
+        import uuid
+
+        path = os.path.join(self.base, "roots", f"{prefix}-{uuid.uuid4().hex[:12]}")
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def remove_root(self, path: str) -> None:
+        import shutil
+
+        if os.path.isdir(path):
+            shutil.rmtree(path)
+
+    def exists(self, path: str) -> bool:
+        return os.path.exists(path)
+
+    def read_bytes(self, path: str) -> bytes:
+        with open(path, "rb") as stream:
+            return stream.read()
+
+    def write_bytes(self, path: str, data: bytes) -> None:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as stream:
+            stream.write(data)
+
+    def listdir(self, path: str) -> list[str]:
+        return sorted(os.listdir(path))
+
+    def walk(self, path: str) -> list[tuple[str, bool]]:
+        """Return (relative_path, is_dir) tuples, excluding the root itself."""
+        entries: list[tuple[str, bool]] = []
+        for directory, subdirs, names in os.walk(path):
+            rel = os.path.relpath(directory, path)
+            for name in subdirs:
+                entries.append((os.path.join(rel, name) if rel != "." else name, True))
+            for name in names:
+                entries.append((os.path.join(rel, name) if rel != "." else name, False))
+        return entries
+
+
 def find_sshd() -> str | None:
     for candidate in SSHD_CANDIDATES:
         if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
@@ -53,7 +103,7 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-class SshServer:
+class SshServer(LocalRootAccess):
     """A real OpenSSH server plus everything a client needs to trust it."""
 
     def __init__(self, base: str, extra_config: str = "", server_env: dict[str, str] | None = None):

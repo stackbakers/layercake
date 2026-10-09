@@ -12,6 +12,7 @@
     "up"
   ],
   "postStartCommand": ["python3", "/opt/agent-tools/runtime-check.py"],
+  "postCreateCommand": "make init bootstrap",
   "updateRemoteUserUID": false,
   "workspaceFolder": "/workspace",
   "customizations": {

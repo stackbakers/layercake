@@ -1,0 +1,22 @@
+# vim: set ft=dockerfile
+# Opt-in tools image for the developer-container test controller.
+#
+# Extends the development image with Docker CLI/Compose and QEMU tools so
+# the container can orchestrate its OWN labelled test resources through an
+# operator-supplied daemon and run QEMU with operator-provided /dev/kvm.
+# The default image deliberately excludes all of this.
+ARG BASE_IMAGE=mdma-dev:latest
+FROM ${BASE_IMAGE}
+
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+    docker.io \
+    docker-compose-v2 \
+    qemu-system-x86 \
+    qemu-utils \
+    ipxe-qemu \
+    && rm -rf /var/lib/apt/lists/*
+
+USER vscode
+WORKDIR /workspace

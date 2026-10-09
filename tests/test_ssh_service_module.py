@@ -1,0 +1,248 @@
+"""Unit tests for the ssh-test service tooling and the interruption proxy.
+
+These tests need no docker and no external server: manifests and command
+construction are pure, the external-server interface runs against the
+local ``ssh`` stub, and the cutting proxy is exercised with real local
+sockets.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from unittest.mock import patch
+
+WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS = os.path.join(WORKSPACE, "scripts")
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+
+from testenv import ssh_service  # noqa: E402
+
+from tests.helpers import BaseCase  # noqa: E402
+from tests.remote_ssh_fixture import CuttingProxy  # noqa: E402
+
+
+def _manifest(**overrides) -> dict:
+    manifest = {
+        "schema": ssh_service.MANIFEST_SCHEMA,
+        "schema_version": ssh_service.MANIFEST_VERSION,
+        "run_id": "unit",
+        "controller_mode": "host",
+        "compose_file": "docker-compose.yml",
+        "project": "mdma",
+        "endpoint": {"host": "127.0.0.1", "port": 2222},
+        "users": {
+            "testbash": {"key": "/keys/bash", "shell": "/bin/bash"},
+            "testzsh": {"key": "/keys/zsh", "shell": "/bin/zsh"},
+        },
+        "known_hosts": "/run/known_hosts",
+        "run_dir": "/run/unit",
+        "resources": {"service": "ssh-test", "project": "mdma"},
+    }
+    manifest.update(overrides)
+    return manifest
+
+
+class ManifestCase(BaseCase):
+    def test_load_rejects_foreign_documents(self) -> None:
+        path = self.path("foreign.json")
+        with open(path, "w", encoding="utf-8") as stream:
+            json.dump({"schema": "something.else"}, stream)
+        with self.assertRaises(ssh_service.SshServiceError):
+            ssh_service.load_manifest(path)
+
+    def test_manifest_round_trip_keeps_secret_material_out(self) -> None:
+        manifest = _manifest()
+        path = self.path("manifest.json")
+        with open(path, "w", encoding="utf-8") as stream:
+            json.dump(manifest, stream)
+        loaded = ssh_service.load_manifest(path)
+        self.assertEqual(loaded["endpoint"]["port"], 2222)
+        # The manifest references key paths but never embeds key material.
+        self.assertNotIn("PRIVATE KEY", json.dumps(loaded))
+        self.assertTrue(
+            all(isinstance(user["key"], str) for user in loaded["users"].values())
+        )
+
+    def test_helper_absence_commands_cover_the_prohibited_tools(self) -> None:
+        commands = " ".join(ssh_service.helper_absence_commands())
+        for helper in ("python3", "rsync", "mdma"):
+            self.assertIn(helper, commands)
+
+
+class EndpointDiscoveryCase(BaseCase):
+    def test_host_mode_parses_the_published_port(self) -> None:
+        result = subprocess.CompletedProcess([], 0, stdout="127.0.0.1:34567\n", stderr="")
+        with patch.object(ssh_service, "_run", return_value=result):
+            endpoint = ssh_service._compose_port("docker-compose.yml", "mdma")
+        self.assertEqual((endpoint.host, endpoint.port), ("127.0.0.1", 34567))
+
+    def test_unresolvable_port_names_the_operation(self) -> None:
+        result = subprocess.CompletedProcess([], 1, stdout="", stderr="no such service")
+        with patch.object(ssh_service, "_run", return_value=result):
+            with self.assertRaises(ssh_service.SshServiceError) as ctx:
+                ssh_service._compose_port("docker-compose.yml", "mdma")
+        self.assertIn("port", str(ctx.exception))
+
+    def test_known_hosts_entry_pins_the_generated_host_key(self) -> None:
+        entry = ssh_service._known_hosts_entry(
+            ssh_service.Endpoint("127.0.0.1", 2222), "AAAA...pub"
+        )
+        self.assertEqual(entry, "[127.0.0.1]:2222 AAAA...pub\n")
+
+
+class AccountCommandCase(BaseCase):
+    def test_account_commands_use_strict_host_keys_and_identites(self) -> None:
+        argv = ssh_service._account_argv(_manifest(), "testzsh")
+        joined = " ".join(argv)
+        self.assertIn("StrictHostKeyChecking=yes", joined)
+        self.assertIn("IdentitiesOnly=yes", joined)
+        self.assertIn("BatchMode=yes", joined)
+        self.assertIn("/keys/zsh", joined)
+        self.assertIn("testzsh@127.0.0.1", joined)
+
+
+class TeardownCase(BaseCase):
+    def test_teardown_reports_retained_resources_when_compose_fails(self) -> None:
+        path = self.path("manifest.json")
+        with open(path, "w", encoding="utf-8") as stream:
+            json.dump(_manifest(run_dir=self.path("run")), stream)
+        os.makedirs(self.path("run"))
+        failure = subprocess.CompletedProcess([], 1, stdout="", stderr="daemon unreachable")
+        with patch.object(ssh_service, "_teardown_compose", return_value=failure):
+            cleanup = ssh_service.teardown(path)
+        self.assertEqual(cleanup["status"], "retained")
+        self.assertTrue(cleanup["retained"])
+        # Nothing owned was destroyed while the outcome was uncertain.
+        self.assertTrue(os.path.exists(self.path("run")))
+
+    def test_successful_teardown_removes_only_the_owned_run_directory(self) -> None:
+        path = self.path("manifest.json")
+        run_dir = self.path("run")
+        with open(path, "w", encoding="utf-8") as stream:
+            json.dump(_manifest(run_dir=run_dir), stream)
+        os.makedirs(run_dir)
+        success = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with patch.object(ssh_service, "_teardown_compose", return_value=success):
+            cleanup = ssh_service.teardown(path)
+        self.assertEqual(cleanup["status"], "complete")
+        self.assertFalse(os.path.exists(run_dir))
+
+
+class CuttingProxyCase(BaseCase):
+    def _echo_server(self) -> tuple[socket.socket, int]:
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", 0))
+        server.listen(4)
+        accepted: list[socket.socket] = []
+
+        def serve() -> None:
+            while True:
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    return
+                accepted.append(conn)
+
+                def echo(conn=conn) -> None:
+                    try:
+                        while True:
+                            data = conn.recv(65536)
+                            if not data:
+                                break
+                            conn.sendall(data)
+                    except OSError:
+                        pass
+
+                threading.Thread(target=echo, daemon=True).start()
+
+        threading.Thread(target=serve, daemon=True).start()
+        return server, server.getsockname()[1]
+
+    def test_proxy_forwards_until_the_barrier_cuts_the_connection(self) -> None:
+        server, port = self._echo_server()
+        proxy = CuttingProxy("127.0.0.1", port)
+        bind_host, bind_port = proxy.start()
+        proxy.cut_when(lambda up, down: up >= len(b"hello-forwarded"))
+        try:
+            client = socket.create_connection((bind_host, bind_port), timeout=10)
+            client.settimeout(10)
+            client.sendall(b"hello-forwarded")
+            time.sleep(0.2)
+            # The relay closes both directions once the condition fires.
+            self.assertTrue(proxy.wait_for_cut(timeout=10))
+        finally:
+            proxy.stop()
+            server.close()
+
+
+class ExternalInterfaceStubCase(BaseCase):
+    """The external interface executes real commands through the ssh stub."""
+
+    def _stub_server(self, remote_base: str):
+        from tests.remote_ssh_fixture import ExternalSshServer
+
+        manifest = _manifest()
+        server = ExternalSshServer(manifest)
+        server.remote_base = remote_base
+        # The stub executes commands through local sh -c, so "remote" paths
+        # resolve against this test's temporary directory.
+
+        def fake_exec(argv, input=None, timeout=60.0):
+            command = argv[-1]
+            if input is not None:
+                return subprocess.run(
+                    ["sh", "-c", command], input=input, capture_output=True, check=False
+                )
+            return subprocess.run(
+                ["sh", "-c", command], capture_output=True, text=True, check=False
+            )
+
+        server._exec = fake_exec
+        return server
+
+    def test_remote_root_operations_execute_real_commands(self) -> None:
+        archive = self.path("archive")
+        os.makedirs(archive)
+        server = self._stub_server(archive)
+        root = server.create_root("flow")
+        self.assertTrue(os.path.isdir(root))
+        payload_path = os.path.join(root, "media/file.bin")
+        server.write_bytes(payload_path, b"payload")
+        self.assertTrue(server.exists(payload_path))
+        self.assertEqual(server.read_bytes(payload_path), b"payload")
+        self.assertEqual(server.listdir(root), ["media"])
+        entries = dict(server.walk(root))
+        self.assertTrue(entries.get("media"))
+        self.assertFalse(entries.get("media/file.bin", True))
+        server.remove_root(root)
+        self.assertFalse(os.path.exists(root))
+
+    def test_interface_rejects_missing_files(self) -> None:
+        archive = self.path("archive")
+        os.makedirs(archive)
+        server = self._stub_server(archive)
+        with self.assertRaises(FileNotFoundError):
+            server.read_bytes(os.path.join(archive, "absent.bin"))
+
+    def test_posix_quoting_protects_hostile_remote_paths(self) -> None:
+        from mdma.ssh_target import posix_quote
+
+        hostile = "/archive/$(touch /tmp/mdma-pwned) 'quoted'"
+        quoted = posix_quote(hostile).decode()
+        executed = subprocess.run(["sh", "-c", f"printf %s {quoted}"], capture_output=True)
+        self.assertEqual(executed.stdout.decode(), hostile)
+        self.assertFalse(os.path.exists("/tmp/mdma-pwned"))
+
+
+if __name__ == "__main__":
+    import unittest
+
+    unittest.main()

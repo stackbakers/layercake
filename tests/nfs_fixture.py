@@ -8,19 +8,27 @@ either sets up a real loopback export and mount or raises
 privileges or tooling. Tests that use it skip with that reason instead of
 pretending NFS was exercised.
 
-The environment never reconfigures a production export: it uses a private
-temporary directory, its own ``/etc/exports`` entry (restored afterwards) and
-a private mount point.
+The environment never reconfigures a production export: it writes a uniquely
+named owned entry under ``/etc/exports.d/`` (never touching ``/etc/exports``
+itself), keeps a manifest of the resources it created, unwinds partial
+startup, and retains backing directories whenever a regular unmount fails or
+a worker exit is unproven.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import tempfile
+import uuid
 
 CAP_SYS_ADMIN = 21
+
+#: Owned export entries live here and never modify /etc/exports itself.
+EXPORTS_D = "/etc/exports.d"
+OWNED_ENTRY_PREFIX = "mdma-test-"
 
 #: Tools a real mount needs, mapped to the operation they provide.
 REQUIRED_TOOLS = {
@@ -73,21 +81,32 @@ class NfsIntegrationUnavailable(RuntimeError):
 
 
 class NfsExport:
-    """A disposable loopback NFS export plus its client mount point."""
+    """A disposable loopback NFS export plus its client mount point.
+
+    Lifecycle is transactional: the owned ``/etc/exports.d/`` entry is
+    removed again on teardown, partial startup is unwound, and any
+    uncertain state (busy mount, unproven worker) is retained and
+    reported instead of destroyed or claimed as removed.
+    """
 
     def __init__(self, base: str, client: str = "127.0.0.1") -> None:
         self.base = base
         self.client = client
         self.export_dir = os.path.join(base, "export")
         self.mount_dir = os.path.join(base, "mount")
-        self._exports_backup: bytes | None = None
         self._mounted = False
+        self._entry_path: str | None = None
+        self.cleanup_status = "not_started"
+        self.retained: list[str] = []
+        self.actions: list[str] = []
 
     def __enter__(self) -> NfsExport:
         return self.start()
 
     def __exit__(self, *exc_info: object) -> None:
         self.stop()
+
+    # -- lifecycle ---------------------------------------------------------
 
     def start(self) -> NfsExport:
         reason = unavailable_reason()
@@ -96,9 +115,9 @@ class NfsExport:
         os.makedirs(self.export_dir, exist_ok=True)
         os.makedirs(self.mount_dir, exist_ok=True)
         # Any failure after the first change to the host configuration must
-        # roll back completely, so a partial export never escapes.
+        # unwind completely, so a partial export never escapes.
         try:
-            self._write_exports()
+            self._write_owned_entry()
             self._run(["exportfs", "-ra"])
             self._run(
                 [
@@ -115,35 +134,87 @@ class NfsExport:
             self.stop()
             raise
         self._mounted = True
+        self.cleanup_status = "active"
         return self
 
-    def _write_exports(self) -> None:
+    def _write_owned_entry(self) -> None:
         # The export is rw/sync; mdma rejects soft/softerr mounts, so the
         # integration environment advertises the policy it supports.
         entry = f"{self.export_dir} {self.client}(rw,sync,no_subtree_check,no_root_squash)\n"
-        try:
-            if os.path.exists("/etc/exports"):
-                with open("/etc/exports", "rb") as stream:
-                    self._exports_backup = stream.read()
-            else:
-                self._exports_backup = b""
-        except OSError:  # pragma: no cover - defensive
-            self._exports_backup = b""
-        with open("/etc/exports", "a", encoding="utf-8") as stream:
+        os.makedirs(EXPORTS_D, exist_ok=True)
+        entry_path = os.path.join(EXPORTS_D, f"{OWNED_ENTRY_PREFIX}{uuid.uuid4().hex[:12]}.exports")
+        with open(entry_path, "w", encoding="utf-8") as stream:
             stream.write(entry)
+        self._entry_path = entry_path
+        self._write_manifest()
 
-    def stop(self) -> None:
+    def _write_manifest(self) -> str | None:
+        if self._entry_path is None:
+            return None
+        manifest = {
+            "schema": "mdma.nfs-fixture.manifest",
+            "entry": self._entry_path,
+            "export_dir": self.export_dir,
+            "mount_dir": self.mount_dir,
+            "base": self.base,
+        }
+        path = os.path.join(self.base, "nfs-fixture-manifest.json")
+        try:
+            with open(path, "w", encoding="utf-8") as stream:
+                json.dump(manifest, stream, indent=2, sort_keys=True)
+        except OSError:  # pragma: no cover - manifest is best effort
+            return None
+        return path
+
+    def stop(self, worker_exit_proven: bool = True) -> dict:
+        """Unmount, remove the owned entry and re-export.
+
+        Returns a cleanup record. When the regular unmount fails or the
+        worker exit is unproven, backing directories and the entry are
+        retained and a recovery action is reported; nothing unrelated is
+        ever removed or restored.
+        """
+        retained: list[str] = []
+        actions: list[str] = []
         if self._mounted:
-            subprocess.run(["umount", self.mount_dir], check=False)
-            self._mounted = False
-        # Restore the original exports exactly (an empty backup restores an
-        # originally absent file) and re-export, so a failed setup leaves no
-        # trace of the temporary entry.
-        if self._exports_backup is not None:
-            with open("/etc/exports", "wb") as stream:
-                stream.write(self._exports_backup)
-            self._exports_backup = None
-        subprocess.run(["exportfs", "-ra"], check=False)
+            unmount = subprocess.run(["umount", self.mount_dir], check=False)
+            actions.append(f"umount {self.mount_dir}")
+            if unmount.returncode == 0:
+                self._mounted = False
+            else:
+                retained.append(f"mounted export {self.mount_dir} (regular unmount failed)")
+        if self._mounted or not worker_exit_proven:
+            if self._entry_path is not None:
+                retained.append(f"owned export entry {self._entry_path}")
+            retained.append(f"backing directory {self.base} (worker exit unproven or mount busy)")
+            self.retained = retained
+            self.actions = actions
+            self.cleanup_status = "retained"
+            return {
+                "status": "retained",
+                "retained": retained,
+                "actions": actions
+                + [
+                    "recovery: resolve the busy mount or confirm the worker exit, "
+                    "then unmount and remove the retained entry and directory"
+                ],
+            }
+        if self._entry_path is not None and os.path.exists(self._entry_path):
+            try:
+                os.unlink(self._entry_path)
+            except OSError:  # pragma: no cover - defensive
+                retained.append(f"owned export entry {self._entry_path}")
+            self._entry_path = None
+            subprocess.run(["exportfs", "-ra"], check=False)
+            actions.append("exportfs -ra after removing the owned entry")
+        self.retained = retained
+        self.actions = actions
+        self.cleanup_status = "complete" if not retained else "retained"
+        return {
+            "status": self.cleanup_status,
+            "retained": retained,
+            "actions": actions,
+        }
 
     def _run(self, argv: list[str]) -> None:
         subprocess.run(argv, check=True)
@@ -158,29 +229,37 @@ class NfsExport:
 
 
 class TemporaryNfsExport:
-    """Context manager creating a temporary base directory per export."""
+    """Context manager creating a temporary base directory per export.
+
+    The temporary base is only removed after a proven clean teardown; a
+    retained fixture keeps its backing directory for recovery.
+    """
 
     def __init__(self, **kwargs: object) -> None:
         self._kwargs = kwargs
-        self._tmp: tempfile.TemporaryDirectory | None = None
+        self._base: str | None = None
         self._export: NfsExport | None = None
 
     def __enter__(self) -> NfsExport:
-        self._tmp = tempfile.TemporaryDirectory(prefix="mdma-nfs-")
-        export = NfsExport(self._tmp.name, **self._kwargs)  # type: ignore[arg-type]
+        self._base = tempfile.mkdtemp(prefix="mdma-nfs-")
+        export = NfsExport(self._base, **self._kwargs)  # type: ignore[arg-type]
         try:
             export.start()
         except NfsIntegrationUnavailable:
-            self._tmp.cleanup()
-            self._tmp = None
+            shutil.rmtree(self._base, ignore_errors=True)
+            self._base = None
             raise
         self._export = export
         return export
 
     def __exit__(self, *exc_info: object) -> None:
+        record: dict = {"status": "complete"}
         if self._export is not None:
-            self._export.stop()
+            record = self._export.stop()
             self._export = None
-        if self._tmp is not None:
-            self._tmp.cleanup()
-            self._tmp = None
+        if self._base is not None:
+            if record["status"] == "complete":
+                shutil.rmtree(self._base, ignore_errors=True)
+            # Otherwise the backing directory stays for recovery; deleting
+            # storage whose worker exit or unmount is unproven is forbidden.
+            self._base = None
