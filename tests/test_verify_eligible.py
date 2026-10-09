@@ -745,6 +745,76 @@ class AuditCase(BaseCase):
         self.assertEqual(third["counts"], {"verified": 2})
         self.assertEqual(third["recover_rejections"], [])
 
+    def test_source_filter_does_not_lift_rejection_without_restoration(self) -> None:
+        """A parsed but source-filtered receipt never deletes its rejection."""
+        job_id, src, target = self.setup_import(
+            {
+                "card/a/DSC0001.ARW": b"first image bytes",
+                "card/b/DSC0001.ARW": b"second image bytes",
+            }
+        )
+        other_root = self.path("other-source")
+        write(os.path.join(other_root.encode(), b"other/IMG_0001.ARW"), b"unrelated media")
+        receipt_root = os.path.join(target, ".mdma", "receipts", job_id)
+        receipts = []
+        for directory, _subdirs, names in os.walk(receipt_root):
+            for name in sorted(names):
+                receipts.append(os.path.join(directory, name))
+        self.assertEqual(len(receipts), 2)
+        with open(receipts[1], "rb") as stream:
+            original = stream.read()
+        with open(receipts[1], "r+b") as stream:
+            stream.write(b"{corrupted receipt payload")
+        os.unlink(self.state_db())
+        recover_args = (
+            "verify", job_id, "--profile", "test", "--config", self.config(target),
+            "--recover-state", "--json",
+        )
+
+        # Partial recovery records the rejection durably.
+        code, first, err = self.run_json(*recover_args)
+        self.assertEqual(err, "")
+        self.assertEqual(code, 3)
+        self.assertFalse(first["current"])
+
+        # The receipt is repaired, but an eligible run for a DIFFERENT
+        # source parses it without importing its mappings: the recorded
+        # rejection must survive because the mappings stay absent.
+        with open(receipts[1], "wb") as stream:
+            stream.write(original)
+        code, _result, err = self.run_json(
+            "eligible", other_root, "--profile", "test",
+            "--config", self.config(target), "--json",
+        )
+        self.assertEqual(err, "")
+        self.assertEqual(code, 3)
+        connection = self.store().connect()
+        try:
+            open_rejections = connection.execute(
+                "SELECT count(*) FROM recovery_rejections WHERE job_id=?", (job_id,)
+            ).fetchone()[0]
+            status = connection.execute(
+                "SELECT status FROM jobs WHERE job_id=?", (job_id,)
+            ).fetchone()[0]
+            entries = connection.execute(
+                "SELECT count(*) FROM inventory_entries WHERE job_id=?", (job_id,)
+            ).fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(open_rejections, 1)
+        self.assertEqual(status, "recovered-incomplete")
+        self.assertEqual(entries, 1)
+
+        # Removing the repaired receipt again must not yield current success
+        # over the still-missing mappings.
+        os.unlink(receipts[1])
+        code, third, err = self.run_json(*recover_args)
+        self.assertEqual(err, "")
+        self.assertEqual(code, 3)
+        self.assertFalse(third["current"])
+        self.assertTrue(third["recover_rejections"])
+        self.assertEqual(third["counts"], {"verified": 1})
+
     def corrupt_one_receipt(self, target: str, job_id: str) -> None:
         receipt_root = os.path.join(target, ".mdma", "receipts", job_id)
         receipts = []

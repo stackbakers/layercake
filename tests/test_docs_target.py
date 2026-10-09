@@ -74,6 +74,8 @@ class DocsTargetCase(BaseCase):
             "the automatic one performed by `eligible`",
             "durably recorded in the local journal",
             "lifted only when the same receipt parses successfully again",
+            "and its mappings are confirmed present in",
+            "A receipt that merely parses while a source-key filter skips importing it keeps the",
             "removing a damaged receipt keeps the job restricted",
             "the final source inventory taken at the end of the audit",
             "`inventory_changed_during_audit` reports a change",

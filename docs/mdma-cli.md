@@ -215,10 +215,12 @@ persistently marks every affected job with status `recovered-incomplete` —
 whether the recovery was the explicit `--recover-state` or the automatic one
 performed by `eligible` — so later runs keep reporting it. Open rejections
 are durably recorded in the local journal and lifted only when the same
-receipt parses successfully again: removing a damaged receipt keeps the job
-restricted with `current: false`, while restoring a valid receipt at that
-path recovers the missing mappings and clears the marker. Recovered records
-stay
+receipt parses successfully again and its mappings are confirmed present in
+local state — imported by that scan or already recorded. A receipt that
+merely parses while a source-key filter skips importing it keeps the
+rejection open, and removing a damaged receipt keeps the job restricted with
+`current: false`; only a restoration that actually recovers the mappings
+clears the marker. Recovered records stay
 historical
 candidates: they require fresh verification like any other evidence.
 Recovered configuration is historical data — it is never executed and its

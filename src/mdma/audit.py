@@ -580,7 +580,9 @@ def recover_receipts(
     # eligible) records it: a partially recovered job must never resurface
     # as fully observed evidence on a later call. The restriction is lifted
     # only when no open rejection remains for the job — that is, when every
-    # previously rejected receipt has been restored and parsed successfully.
+    # previously rejected receipt has been restored AND its mappings are
+    # confirmed present in local state. A receipt that merely parses again
+    # while a source-key filter skips importing it never lifts its rejection.
     with store.transaction() as connection:
         for rejected_path, rejected_job, detail in report.rejection_records:
             if rejected_job is None:
@@ -600,6 +602,14 @@ def recover_receipts(
                 (rejected_path, rejected_job, _now(), detail),
             )
         for parsed_path in report.parsed_paths:
+            # A rejection is lifted only once this receipt's mappings are
+            # confirmed present in local state: either this scan imported
+            # them or an earlier recovery already recorded them.
+            present = connection.execute(
+                "SELECT 1 FROM receipts WHERE receipt_path=?", (parsed_path,)
+            ).fetchone()
+            if present is None:
+                continue
             connection.execute(
                 "DELETE FROM recovery_rejections WHERE receipt_path=?",
                 (parsed_path,),
