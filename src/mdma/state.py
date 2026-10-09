@@ -11,7 +11,7 @@ from pathlib import Path
 
 from mdma.targets import NETWORK_FILESYSTEMS, TargetError, filesystem_type
 
-STATE_SCHEMA_VERSION = 2
+STATE_SCHEMA_VERSION = 3
 
 
 class StateError(Exception):
@@ -109,7 +109,7 @@ class StateStore:
         try:
             connection.execute("PRAGMA foreign_keys=ON")
             current_version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if current_version not in (0, 1, STATE_SCHEMA_VERSION):
+            if current_version not in (0, 1, 2, STATE_SCHEMA_VERSION):
                 raise StateError(
                     f"unsupported journal schema version {current_version}; "
                     f"this mdma supports up to {STATE_SCHEMA_VERSION}"
@@ -127,13 +127,16 @@ class StateStore:
     def _migrate(self, connection: sqlite3.Connection, version: int) -> None:
         if version == STATE_SCHEMA_VERSION:
             return
-        if version not in (0, 1):
+        if version not in (0, 1, 2):
             raise StateError(f"no migration path from journal schema version {version}")
         try:
             connection.execute("BEGIN EXCLUSIVE")
             if version == 0:
                 self._apply_v1(connection)
-            self._apply_v2(connection)
+            if version <= 1:
+                self._apply_v2(connection)
+            if version <= 2:
+                self._apply_v3(connection)
             connection.execute(f"PRAGMA user_version={STATE_SCHEMA_VERSION}")
             connection.commit()
         except BaseException:
@@ -240,6 +243,24 @@ class StateStore:
                 path BLOB NOT NULL,
                 indexed_at TEXT NOT NULL,
                 PRIMARY KEY (target_uuid, sha256, size, path)
+            )
+            """
+        )
+
+    def _apply_v3(self, connection: sqlite3.Connection) -> None:
+        """Durably record open receipt-recovery rejections per job.
+
+        An open rejection is only lifted when the same receipt path parses
+        successfully again; removing the damaged file never restores the
+        missing mapping.
+        """
+        connection.execute(
+            """
+            CREATE TABLE recovery_rejections (
+                receipt_path BLOB PRIMARY KEY,
+                job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+                rejected_at TEXT NOT NULL,
+                detail TEXT NOT NULL
             )
             """
         )

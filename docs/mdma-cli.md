@@ -213,8 +213,12 @@ reported as unrestricted success: rejected receipts appear as
 could not be recovered was never observed, and the shared recovery path
 persistently marks every affected job with status `recovered-incomplete` —
 whether the recovery was the explicit `--recover-state` or the automatic one
-performed by `eligible` — so later runs keep reporting it until a complete
-recovery clears the marker. Recovered records stay
+performed by `eligible` — so later runs keep reporting it. Open rejections
+are durably recorded in the local journal and lifted only when the same
+receipt parses successfully again: removing a damaged receipt keeps the job
+restricted with `current: false`, while restoring a valid receipt at that
+path recovers the missing mappings and clears the marker. Recovered records
+stay
 historical
 candidates: they require fresh verification like any other evidence.
 Recovered configuration is historical data — it is never executed and its

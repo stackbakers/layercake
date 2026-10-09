@@ -77,8 +77,20 @@ class StateStoreCase(BaseCase):
         with self.assertRaisesRegex(StateError, "unsupported journal schema version 999"):
             store.connect()
 
-    def test_v1_state_migrates_transactionally_to_content_index(self) -> None:
-        """Old local state migrates to schema 2 without losing committed rows."""
+    def downgrade_to(self, version: int) -> None:
+        """Rewind a fully migrated store to an older schema, table by table."""
+        tables_by_version = {2: ("content_index",), 3: ("recovery_rejections",)}
+        store = self.store()
+        connection = sqlite3.connect(store.path)
+        for schema_version in range(STATE_SCHEMA_VERSION, version, -1):
+            for table in tables_by_version[schema_version]:
+                connection.execute(f"DROP TABLE IF EXISTS {table}")
+        connection.execute(f"PRAGMA user_version={version}")
+        connection.commit()
+        connection.close()
+
+    def test_v1_state_migrates_transactionally_to_current_schema(self) -> None:
+        """Old local state migrates fully without losing committed rows."""
         store = self.store()
         with store.transaction() as connection:
             connection.execute(
@@ -90,13 +102,9 @@ class StateStoreCase(BaseCase):
                 " effective_config, status, created_at, updated_at)"
                 " VALUES ('job-1', 'uuid-1', '{}', '{}', '{}', 'completed', 'now', 'now')"
             )
-        # Force the database back to the previous schema version as an older
-        # binary would have left it.
-        connection = sqlite3.connect(store.path)
-        connection.execute("DROP TABLE content_index")
-        connection.execute(f"PRAGMA user_version={STATE_SCHEMA_VERSION - 1}")
-        connection.commit()
-        connection.close()
+        # Force the database back to the v1 schema as an older binary
+        # would have left it.
+        self.downgrade_to(1)
 
         reopened = store.connect()
         try:
@@ -116,6 +124,12 @@ class StateStoreCase(BaseCase):
             self.assertEqual(
                 columns, {"target_uuid", "sha256", "size", "path", "indexed_at"}
             )
+            rejection_columns = {
+                row[1] for row in reopened.execute("PRAGMA table_info(recovery_rejections)")
+            }
+            self.assertEqual(
+                rejection_columns, {"receipt_path", "job_id", "rejected_at", "detail"}
+            )
         finally:
             reopened.close()
 
@@ -126,11 +140,7 @@ class StateStoreCase(BaseCase):
                 "INSERT INTO targets VALUES (?, ?, ?, ?)",
                 ("uuid-1", b"/tmp/archive", "ext4", "2026-01-01T00:00:00+00:00"),
             )
-        connection = sqlite3.connect(store.path)
-        connection.execute("DROP TABLE content_index")
-        connection.execute(f"PRAGMA user_version={STATE_SCHEMA_VERSION - 1}")
-        connection.commit()
-        connection.close()
+        self.downgrade_to(1)
 
         def fail_v2(connection: sqlite3.Connection) -> None:
             raise RuntimeError("injected v2 migration failure")
@@ -145,6 +155,36 @@ class StateStoreCase(BaseCase):
             self.assertEqual(
                 connection.execute("SELECT count(*) FROM targets").fetchone()[0], 1
             )
+        finally:
+            connection.close()
+
+    def test_v3_migration_rolls_back_on_failure(self) -> None:
+        store = self.store()
+        with store.transaction() as connection:
+            connection.execute(
+                "INSERT INTO targets VALUES (?, ?, ?, ?)",
+                ("uuid-1", b"/tmp/archive", "ext4", "2026-01-01T00:00:00+00:00"),
+            )
+        self.downgrade_to(2)
+
+        def fail_v3(connection: sqlite3.Connection) -> None:
+            raise RuntimeError("injected v3 migration failure")
+
+        with patch.object(store, "_apply_v3", side_effect=fail_v3):
+            with self.assertRaisesRegex(RuntimeError, "injected v3 migration failure"):
+                store.connect()
+
+        connection = sqlite3.connect(store.path)
+        try:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            tables = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            self.assertNotIn("recovery_rejections", tables)
+            self.assertIn("content_index", tables)
         finally:
             connection.close()
 

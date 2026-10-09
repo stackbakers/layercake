@@ -383,6 +383,10 @@ class RecoveryReport:
     rejections: list[str] = field(default_factory=list)
     job_ids: set[str] = field(default_factory=set)
     rejected_jobs: set[str] = field(default_factory=set)
+    # (receipt_path, job_id or None, detail) for durably recorded rejections
+    # and every receipt path that parsed successfully in this scan.
+    rejection_records: list[tuple[bytes, str | None, str]] = field(default_factory=list)
+    parsed_paths: list[bytes] = field(default_factory=list)
 
     def to_json(self) -> dict:
         return {
@@ -390,6 +394,7 @@ class RecoveryReport:
             "rejections": list(self.rejections),
             "job_ids": sorted(self.job_ids),
             "rejected_jobs": sorted(self.rejected_jobs),
+            "parsed_receipts": len(self.parsed_paths),
         }
 
 
@@ -528,7 +533,10 @@ def recover_receipts(
     """Scan, validate and transactionally import supported target receipts.
 
     Receipts are always historical candidates: recovery never marks anything
-    currently verified and never executes recorded configuration.
+    currently verified and never executes recorded configuration. Open
+    rejections are recorded durably in the local journal and only lifted when
+    the same receipt path parses successfully again — removing a damaged
+    receipt never restores the missing mapping.
     """
     report = RecoveryReport()
     diagnosis = diagnose_local_target(backend.root)
@@ -541,19 +549,24 @@ def recover_receipts(
             receipt = parse_group_receipt(
                 data, expected_target_uuid=target_uuid, expected_job_id=job_id
             )
-            if source_keys is not None:
-                descriptor = receipt.get("source_descriptor")
-                if (
-                    not isinstance(descriptor, dict)
-                    or descriptor.get("source_key") not in source_keys
-                ):
-                    continue
         except (ReceiptRejected, TargetError, OSError) as exc:
-            report.rejections.append(f"{_display(receipt_path)}: {exc}")
+            detail = f"{_display(receipt_path)}: {exc}"
+            report.rejections.append(detail)
             rejected_job = _job_of_receipt_path(receipt_path)
+            report.rejection_records.append((receipt_path, rejected_job, detail))
             if rejected_job is not None:
                 report.rejected_jobs.add(rejected_job)
             continue
+        # The receipt file itself is valid again; a source-key filter only
+        # decides whether its mappings are imported here.
+        report.parsed_paths.append(receipt_path)
+        if source_keys is not None:
+            descriptor = receipt.get("source_descriptor")
+            if (
+                not isinstance(descriptor, dict)
+                or descriptor.get("source_key") not in source_keys
+            ):
+                continue
         with store.transaction() as connection:
             if _recover_one_receipt(
                 connection, receipt_path, receipt, data, backend, target_uuid,
@@ -565,21 +578,49 @@ def recover_receipts(
     # Persist recovery incompleteness in the shared path so every caller
     # (explicit verify --recover-state and the automatic recovery inside
     # eligible) records it: a partially recovered job must never resurface
-    # as fully observed evidence on a later call. A scan without rejections
-    # clears the marker again.
+    # as fully observed evidence on a later call. The restriction is lifted
+    # only when no open rejection remains for the job — that is, when every
+    # previously rejected receipt has been restored and parsed successfully.
     with store.transaction() as connection:
-        for rejected_job in sorted(report.rejected_jobs):
+        for rejected_path, rejected_job, detail in report.rejection_records:
+            if rejected_job is None:
+                continue
+            known = connection.execute(
+                "SELECT 1 FROM jobs WHERE job_id=?", (rejected_job,)
+            ).fetchone()
+            if known is None:
+                continue
             connection.execute(
-                "UPDATE jobs SET status='recovered-incomplete', updated_at=? "
-                "WHERE job_id=? AND status='recovered'",
-                (_now(), rejected_job),
+                """
+                INSERT INTO recovery_rejections (receipt_path, job_id, rejected_at, detail)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(receipt_path) DO UPDATE SET
+                    rejected_at=excluded.rejected_at, detail=excluded.detail
+                """,
+                (rejected_path, rejected_job, _now(), detail),
             )
-        for recovered_job in sorted(report.job_ids - report.rejected_jobs):
+        for parsed_path in report.parsed_paths:
             connection.execute(
-                "UPDATE jobs SET status='recovered', updated_at=? "
-                "WHERE job_id=? AND status='recovered-incomplete'",
-                (_now(), recovered_job),
+                "DELETE FROM recovery_rejections WHERE receipt_path=?",
+                (parsed_path,),
             )
+        for touched_job in sorted(report.job_ids | report.rejected_jobs):
+            open_rejections = connection.execute(
+                "SELECT count(*) FROM recovery_rejections WHERE job_id=?",
+                (touched_job,),
+            ).fetchone()[0]
+            if open_rejections:
+                connection.execute(
+                    "UPDATE jobs SET status='recovered-incomplete', updated_at=? "
+                    "WHERE job_id=? AND status='recovered'",
+                    (_now(), touched_job),
+                )
+            else:
+                connection.execute(
+                    "UPDATE jobs SET status='recovered', updated_at=? "
+                    "WHERE job_id=? AND status='recovered-incomplete'",
+                    (_now(), touched_job),
+                )
     return report
 
 
@@ -822,6 +863,21 @@ def verify_job(
             "configured path refers to a different target identity; rejecting the mapping"
         )
     del registered_root  # recorded root-relative mappings resolve on the configured target
+
+    # Durably recorded, still-open rejections keep the result restricted even
+    # when the current scan produced no new rejection — for example when the
+    # damaged receipt was removed from the target instead of restored.
+    connection = store.connect()
+    try:
+        open_rows = connection.execute(
+            "SELECT detail FROM recovery_rejections WHERE job_id=? ORDER BY receipt_path",
+            (job_id,),
+        ).fetchall()
+    finally:
+        connection.close()
+    for (detail,) in open_rows:
+        if str(detail) not in recover_rejections:
+            recover_rejections.append(str(detail))
 
     connection = store.connect()
     try:

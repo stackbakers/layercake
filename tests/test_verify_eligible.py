@@ -695,6 +695,56 @@ class AuditCase(BaseCase):
             any("partially" in item for item in result["recover_rejections"])
         )
 
+    def test_removed_receipt_does_not_lift_the_recovery_lock(self) -> None:
+        """Only a successfully restored receipt lifts the recovery restriction."""
+        job_id, src, target = self.setup_import(
+            {
+                "card/a/DSC0001.ARW": b"first image bytes",
+                "card/b/DSC0001.ARW": b"second image bytes",
+            }
+        )
+        receipt_root = os.path.join(target, ".mdma", "receipts", job_id)
+        receipts = []
+        for directory, _subdirs, names in os.walk(receipt_root):
+            for name in sorted(names):
+                receipts.append(os.path.join(directory, name))
+        self.assertEqual(len(receipts), 2)
+        with open(receipts[1], "rb") as stream:
+            original = stream.read()
+        with open(receipts[1], "r+b") as stream:
+            stream.write(b"{corrupted receipt payload")
+        os.unlink(self.state_db())
+        recover_args = (
+            "verify", job_id, "--profile", "test", "--config", self.config(target),
+            "--recover-state", "--json",
+        )
+
+        code, first, err = self.run_json(*recover_args)
+        self.assertEqual(err, "")
+        self.assertEqual(code, 3)
+        self.assertFalse(first["current"])
+
+        # Removing the damaged receipt does not restore the missing mapping;
+        # the durably recorded rejection keeps the job restricted.
+        os.unlink(receipts[1])
+        code, second, err = self.run_json(*recover_args)
+        self.assertEqual(err, "")
+        self.assertEqual(code, 3)
+        self.assertFalse(second["current"])
+        self.assertTrue(second["recover_rejections"])
+        self.assertEqual(second["counts"], {"verified": 1})
+
+        # Restoring a valid receipt at the same path lifts the restriction
+        # and recovers the second file.
+        with open(receipts[1], "wb") as stream:
+            stream.write(original)
+        code, third, err = self.run_json(*recover_args)
+        self.assertEqual(err, "")
+        self.assertEqual(code, 0)
+        self.assertTrue(third["current"])
+        self.assertEqual(third["counts"], {"verified": 2})
+        self.assertEqual(third["recover_rejections"], [])
+
     def corrupt_one_receipt(self, target: str, job_id: str) -> None:
         receipt_root = os.path.join(target, ".mdma", "receipts", job_id)
         receipts = []
