@@ -48,13 +48,27 @@ STUB = os.path.join(os.path.dirname(__file__), "ssh_stub.py")
 
 
 class MutableReader:
-    """A mountinfo reader whose record can be swapped mid-test."""
+    """A mountinfo reader whose entries can be swapped or stacked mid-test."""
 
-    def __init__(self, record: MountRecord) -> None:
-        self.record = record
+    def __init__(self, records: MountRecord | list[MountRecord]) -> None:
+        self.records: list[MountRecord] = (
+            list(records) if isinstance(records, list) else [records]
+        )
+
+    @property
+    def record(self) -> MountRecord:
+        return self.records[0]
+
+    @record.setter
+    def record(self, value: MountRecord) -> None:
+        self.records = [value]
+
+    def stack(self, *records: MountRecord) -> None:
+        """Keep the bound mount and add mounts mounted over it."""
+        self.records = [self.records[0], *records]
 
     def __call__(self) -> list[MountRecord]:
-        return [self.record]
+        return list(self.records)
 
 
 def _stalled_pid(case: BaseCase, exception) -> None:
@@ -433,23 +447,24 @@ class NfsReconciliationCase(NfsCompositeCase):
         )
         session.open()
         try:
-            visible = reader.record
-            # The same path is mounted over again: a newer mount now covers the
-            # bound archive. Same export, different mount ID, so the export
-            # check passes and the mount identity must reject it.
-            over = MountRecord(
-                mount_id=visible.mount_id + 1,
-                parent_id=visible.parent_id,
-                device=visible.device,
+            bound = reader.record
+            # The path is mounted over again, and the covering mount carries a
+            # SMALLER id: mount ids are reused by the kernel, so neither the
+            # id nor the list order identifies the visible mount. mdma must
+            # refuse the ambiguity instead of writing into the hidden mount.
+            covering = MountRecord(
+                mount_id=bound.mount_id - 1,
+                parent_id=bound.parent_id,
+                device=bound.device,
                 root=b"/",
-                mount_point=visible.mount_point,
-                mount_options=visible.mount_options,
-                filesystem_type=visible.filesystem_type,
-                source=visible.source,
-                super_options=visible.super_options,
+                mount_point=bound.mount_point,
+                mount_options=bound.mount_options,
+                filesystem_type=bound.filesystem_type,
+                source=bound.source,
+                super_options=bound.super_options,
             )
-            reader.record = over
-            with self.assertRaisesRegex(TargetError, "identity changed"):
+            reader.stack(covering)
+            with self.assertRaisesRegex(TargetError, "covered by multiple mounts"):
                 session.revalidate()
         finally:
             session.close()

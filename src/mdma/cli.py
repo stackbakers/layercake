@@ -525,12 +525,15 @@ def _run(args: argparse.Namespace) -> int:
 
     if args.command == "eligible":
         source_root = args.source.encode("utf-8", "surrogateescape")
-        claim = claim_source(source_root)
         try:
             cfg = load_config(args.profile, args.config, _cli_overrides(args))
             if cfg.target.kind not in ("local", "ssh", "nfs") or not cfg.target.root:
                 raise ConfigError("eligible requires a configured target root")
             backend = _backend_from_cfg(cfg)
+            # Created inside the error handling: the constructor already
+            # inspects the source path, and a missing card must be reported
+            # instead of escaping as an unhandled OSError.
+            claim = claim_source(source_root)
             with claim:
                 try:
                     result = eligible_source(StateStore(), backend, source_root, cfg)
@@ -590,8 +593,8 @@ def _run(args: argparse.Namespace) -> int:
         return EXIT_CONFIG
     source_root = args.source.encode("utf-8", "surrogateescape")
     if args.command == "import" and not args.dry_run:
-        claim = claim_source(source_root)
         try:
+            claim = claim_source(source_root)
             with claim:
                 try:
                     plan = plan_import(source_root, cfg)

@@ -76,6 +76,7 @@ STACKED = b"\n".join(
         b"36 28 0:31 / / rw,relatime shared:1 - overlay overlay rw,lowerdir=/x",
         b"110 36 0:52 / /mnt rw,relatime shared:1 - ext4 /dev/sda1 rw",
         b"200 36 0:64 / /mnt/archive rw,relatime - nfs4 nfs-server:/srv/archive rw",
+        b"230 36 0:67 / /mnt/soft rw,relatime - nfs4 nfs-server:/srv/soft rw,soft",
         # The same path mounted over again: the older entry is hidden and must
         # never be selected over the actually visible one.
         b"300 36 0:70 / /mnt/archive rw,relatime - nfs4 old-server:/srv/hidden rw",
@@ -85,32 +86,35 @@ STACKED = b"\n".join(
 
 
 class StackedMountCase(unittest.TestCase):
-    """An over-mounted path must resolve to the visible, newest mount."""
+    """An over-mounted path is ambiguous and must be refused, never guessed."""
 
     def records(self) -> list:
         return parse_mountinfo(STACKED)
 
-    def test_the_visible_mount_wins_over_the_hidden_entry(self) -> None:
-        chosen = find_mount(self.records(), b"/mnt/archive/photo.bin")
+    def test_over_mounted_path_is_rejected(self) -> None:
+        with self.assertRaisesRegex(TargetError, "covered by multiple mounts"):
+            find_mount(self.records(), b"/mnt/archive/photo.bin")
+
+    def test_over_mounted_mount_point_is_rejected(self) -> None:
+        with self.assertRaisesRegex(TargetError, "covered by multiple mounts"):
+            find_mount(self.records(), b"/mnt/archive")
+
+    def test_the_rejection_names_every_mount_id(self) -> None:
+        with self.assertRaisesRegex(TargetError, r"mount ids 200, 300, 301"):
+            find_mount(self.records(), b"/mnt/archive")
+
+    def test_stacking_at_another_path_does_not_leak(self) -> None:
+        # The stacked entries cover /mnt/archive only; a sibling path keeps
+        # resolving to its own single mount.
+        record = find_mount(self.records(), b"/mnt/soft/file.bin")
+        self.assertIsNotNone(record)
+        self.assertEqual(record.mount_id, 230)
+
+    def test_the_most_specific_mount_still_wins_without_stacking(self) -> None:
+        plain = parse_mountinfo(MOUNTINFO)
+        chosen = find_mount(plain, b"/mnt/archive/sub/file.bin")
         self.assertIsNotNone(chosen)
-        self.assertEqual(chosen.mount_id, 301)
-        self.assertEqual(chosen.source, b"nfs-server:/srv/visible")
-
-    def test_hidden_and_older_entries_are_never_selected(self) -> None:
-        chosen = find_mount(self.records(), b"/mnt/archive")
-        self.assertEqual(chosen.mount_id, 301)
-        self.assertNotEqual(chosen.mount_id, 200)
-        self.assertNotEqual(chosen.mount_id, 300)
-
-    def test_the_visible_mount_validates_against_its_own_export(self) -> None:
-        record = find_mount(self.records(), b"/mnt/archive/photo.bin")
-        NfsMountBinding(
-            record=record, expected_export="nfs-server:/srv/visible"
-        ).require_supported()
-        with self.assertRaisesRegex(TargetError, "does not match"):
-            NfsMountBinding(
-                record=record, expected_export="old-server:/srv/hidden"
-            ).require_supported()
+        self.assertEqual(chosen.mount_id, 220)
 
 
 class BindingCase(unittest.TestCase):

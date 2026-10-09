@@ -268,3 +268,19 @@ class CliCase(BaseCase):
             for dirpath, _, _ in os.walk(self.root)
         }
         self.assertEqual(before, after)
+
+    def test_eligible_reports_a_missing_source_instead_of_raising(self) -> None:
+        cfg = self.write_config(self.local_profile(self.path("target")))
+        missing = self.path("removed-card")
+        code, _out, err = self.run_cli("eligible", missing, "--profile", "test", "--config", cfg)
+        self.assertEqual(code, 2)
+        self.assertIn("eligibility error", err)
+        self.assertIn("cannot be inspected", err)
+
+    def test_import_reports_a_missing_source_instead_of_raising(self) -> None:
+        cfg = self.write_config(self.local_profile(self.path("target")))
+        missing = self.path("removed-card")
+        code, _out, err = self.run_cli("import", missing, "--profile", "test", "--config", cfg)
+        self.assertEqual(code, 2)
+        self.assertIn("import error", err)
+        self.assertIn("cannot be inspected", err)

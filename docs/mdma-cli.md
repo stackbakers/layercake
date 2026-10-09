@@ -177,10 +177,11 @@ a nested or bind mount below the archive (for example one mounted over
 instead of receiving writes that belong to the bound archive. Because mdma
 never resolves the NFS path in the controller (resolving would `lstat` the NFS
 path and could block on a hard mount), the mount path must name the real mount
-point rather than a symlink to it. When a path is mounted over (stacked),
-mdma resolves it to the actually visible mount — the newest entry in
-`mountinfo`, never the hidden older one — so an over-mount that appears during
-a run changes the mount identity and stops confirmation.
+point rather than a symlink to it. Mount IDs are unique only until the kernel
+reuses them, so mdma never ranks stacked mounts by identifier or list order:
+a path covered by more than one mount is refused as ambiguous, naming every
+mount ID, whether it is already covered at `init-target` or is mounted over
+during a run.
 
 Media bytes are written and closed through the NFS mount, then synchronized,
 fully hashed and published without replacement through the authoritative SSH

@@ -181,20 +181,30 @@ def find_mount(records: list[MountRecord], path: bytes) -> MountRecord | None:
     and could block on a hard mount), so a mount path is required to be the
     real mount point rather than a symlink to it.
 
-    When a path is mounted over (stacked), several entries share the most
-    specific mount point. ``mountinfo`` lists mounts in creation order and
-    mount IDs increase monotonically, so the entry with the highest mount ID is
-    the actually visible mount; the older, now hidden entry is never selected.
-    Should the selection nevertheless disagree with the pinned descriptor, the
-    mount-ID check on the opened path fails closed.
+    Mount IDs are unique only until they are reused, so they carry no ordering
+    information: a path mounted over (stacked) yields several entries with the
+    same most specific mount point, and neither the highest ID nor the list
+    order reliably identifies the visible mount. mdma therefore refuses an
+    over-mounted path instead of guessing: binding to a covered mount could
+    silently write into the hidden archive while the visible one is audited.
     """
     resolved = os.path.normpath(path)
     matches = [record for record in records if _is_within(record.mount_point, resolved)]
     if not matches:
         return None
     most_specific = max(len(record.mount_point) for record in matches)
-    stacked = [record for record in matches if len(record.mount_point) == most_specific]
-    return max(stacked, key=lambda record: record.mount_id)
+    stacked = sorted(
+        (record for record in matches if len(record.mount_point) == most_specific),
+        key=lambda record: record.mount_id,
+    )
+    if len(stacked) > 1:
+        identifiers = ", ".join(str(record.mount_id) for record in stacked)
+        raise TargetError(
+            "the configured mount path is covered by multiple mounts "
+            f"(mount ids {identifiers}); an over-mounted path is ambiguous and "
+            "is not used"
+        )
+    return stacked[0]
 
 
 @dataclass(frozen=True)
