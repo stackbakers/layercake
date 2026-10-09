@@ -924,21 +924,24 @@ def _op_identity_write(
     metadata_abs = os.path.join(absolute_root, METADATA_DIR)
     identity_abs = os.path.join(metadata_abs, IDENTITY_NAME)
     scratch_abs = os.path.join(metadata_abs, scratch_name)
+    # The scratch path travels through one shell variable: the trap body must
+    # stay a constant string, because a quoted path embedded inside a quoted
+    # trap would lose its protection and could be executed as shell code.
     body = (
         _require_real_directory(metadata_abs)
-        + f"if [ -e {_text(posix_quote(scratch_abs))} ]; then"
+        + "_mdma_identity_scratch=" + _text(posix_quote(scratch_abs)) + "\n"
+        + "trap 'rm -- \"$_mdma_identity_scratch\" 2>/dev/null || :' EXIT\n"
+        + 'if [ -e "$_mdma_identity_scratch" ]; then'
         " _fail 'identity scratch file already exists'; fi\n"
         # The scratch file is unique to this call, so no concurrent
         # initializer can rewrite the inode that becomes ``target.json``.
-        + "trap 'rm -- " + _text(posix_quote(scratch_abs)) + " 2>/dev/null || :' EXIT\n"
         + f"printf %s {_ascii(posix_quote(identity_json))}"
-        f" > {_text(posix_quote(scratch_abs))}\n"
-        + _sync_line(scratch_abs)
-        + "ln -T -- " + _text(posix_quote(scratch_abs))
-        + " " + _text(posix_quote(identity_abs))
+        ' > "$_mdma_identity_scratch"\n'
+        + 'sync -- "$_mdma_identity_scratch"\n'
+        + 'ln -T -- "$_mdma_identity_scratch" ' + _text(posix_quote(identity_abs))
         + " || _fail 'target identity already exists'\n"
         + _sync_line(metadata_abs)
-        + f"rm -- {_text(posix_quote(scratch_abs))}\n"
+        + 'rm -- "$_mdma_identity_scratch"\n'
         + _sync_line(metadata_abs)
         + _ok_frame("identity")
         + "printf 'end\\0'\n"

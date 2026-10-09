@@ -124,6 +124,26 @@ class SshLifecycleCase(SshServerCase):
         self.assertIsNone(diagnosis.target_uuid)
         self.assertFalse(os.path.exists(os.path.join(self.target_root, ".mdma")))
 
+    def test_initialization_accepts_hostile_root_paths(self) -> None:
+        """Special characters in the target root must stay pure data."""
+        marker = os.path.join(self.root, "EXECUTED")
+        hostile_root = os.path.join(
+            self.root, "root with space", f"$(touch {marker}) 'quoted'"
+        )
+        os.makedirs(hostile_root)
+        diagnosis = self.initialize(hostile_root)
+        self.assertTrue(diagnosis.initialized)
+        self.assertTrue(diagnosis.target_uuid)
+        self.assertFalse(os.path.exists(marker))
+        metadata = os.path.join(hostile_root, ".mdma")
+        self.assertEqual(sorted(os.listdir(metadata)), ["receipts", "staging", "target.json"])
+        self.assertFalse(any(name.endswith(".new") for name in os.listdir(metadata)))
+        again = initialize_ssh_target(
+            self.profile(hostile_root), extra_options=self.server.options()
+        )
+        self.assertEqual(again.target_uuid, diagnosis.target_uuid)
+        self.assertFalse(os.path.exists(marker))
+
     def test_concurrent_initialization_never_corrupts_the_identity(self) -> None:
         import threading
 

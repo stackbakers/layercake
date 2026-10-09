@@ -17,6 +17,7 @@ from mdma.ssh_target import (
     _find_pairs,
     _op_flush,
     _op_hash,
+    _op_identity_write,
     _op_list,
     _op_mkdirs,
     _op_publish,
@@ -198,6 +199,160 @@ class ReviewedScriptCase(BaseCase):
         )
         with self.assertRaises(TargetError):
             parse_response(result.stdout, op_id, result.returncode, result.stderr.decode())
+
+
+#: Hostile target root components: quoting must survive inside nested contexts.
+HOSTILE_ROOT_COMPONENTS = (
+    "with space",
+    "$(touch EXECUTED)",
+    "`touch EXECUTED`",
+    "quote'and'dquote",
+    "semi;colon&background",
+    'double"quote',
+    "star*glob?[x]",
+    "back\\slash",
+)
+
+
+class HostileRootCase(BaseCase):
+    """The target *root* path is hostile, not just the leaf names."""
+
+    def _hostile_root(self) -> tuple[bytes, bytes]:
+        marker = os.path.join(self.root.encode(), b"EXECUTED")
+        root = os.fsencode(self.root)
+        for component in HOSTILE_ROOT_COMPONENTS:
+            root = os.path.join(root, component.encode("utf-8"))
+        os.makedirs(root, exist_ok=True)
+        return root, marker
+
+    def _run(self, script: bytes, cwd: bytes) -> bytes:
+        result = subprocess.run(
+            ["sh", "-c", os.fsdecode(_remote_command(script))],
+            input=b"",
+            capture_output=True,
+            cwd=cwd,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_identity_write_with_hostile_root_executes_nothing(self) -> None:
+        root, marker = self._hostile_root()
+        os.makedirs(os.path.join(root, b".mdma"), exist_ok=True)
+        identity = '{"schema":"mdma.target","version":1,"target_uuid":"x"}'
+        op_id, script = _op_identity_write(
+            root, identity, b".abcdef012345.target.json.new"
+        )
+        stdout = self._run(script, cwd=root)
+        response = parse_response(stdout, op_id, 0, "")
+        self.assertEqual(response.status, "ok")
+        # The identity is published as data, the scratch file is removed and
+        # no path content was executed as shell code.
+        metadata = os.path.join(root, b".mdma")
+        self.assertEqual(os.listdir(metadata), [b"target.json"])
+        with open(os.path.join(metadata, b"target.json"), "rb") as stream:
+            self.assertEqual(stream.read(), identity.encode())
+        self.assertFalse(os.path.exists(marker))
+        self.assertFalse(os.path.exists(os.path.join(root, b"EXECUTED")))
+
+    def test_repeated_identity_write_keeps_the_first_and_leaves_no_scratch(self) -> None:
+        root, marker = self._hostile_root()
+        os.makedirs(os.path.join(root, b".mdma"), exist_ok=True)
+        first = '{"schema":"mdma.target","version":1,"target_uuid":"first"}'
+        op_id, script = _op_identity_write(root, first, b".111111111111.target.json.new")
+        self._run(script, cwd=root)
+        second = '{"schema":"mdma.target","version":1,"target_uuid":"second"}'
+        op_id, script = _op_identity_write(root, second, b".222222222222.target.json.new")
+        stdout = self._run(script, cwd=root)
+        with self.assertRaisesRegex(TargetError, "already exists"):
+            parse_response(stdout, op_id, 0, "")
+        metadata = os.path.join(root, b".mdma")
+        self.assertEqual(os.listdir(metadata), [b"target.json"])
+        with open(os.path.join(metadata, b"target.json"), "rb") as stream:
+            self.assertEqual(stream.read(), first.encode())
+        self.assertFalse(os.path.exists(marker))
+
+    def test_every_read_script_survives_a_hostile_root(self) -> None:
+        root, marker = self._hostile_root()
+        payload = b"payload bytes"
+        data = os.path.join(root, b".mdma/staging/job/attempt/data")
+        os.makedirs(os.path.dirname(data), exist_ok=True)
+        with open(data, "wb") as stream:
+            stream.write(payload)
+        for op in (
+            _op_list(root),
+            _op_stat(data),
+            _op_hash(root, b".mdma/staging/job/attempt/data"),
+            _op_flush(root, b".mdma/staging/job/attempt/data"),
+            _op_mkdirs([b".mdma/receipts"], root),
+        ):
+            op_id, script = op
+            with self.subTest(op=op_id):
+                stdout = self._run(script, cwd=root)
+                response = parse_response(stdout, op_id, 0, "")
+                self.assertEqual(response.status, "ok")
+        self.assertFalse(os.path.exists(marker))
+
+    def test_every_operation_script_is_valid_shell_with_hostile_paths(self) -> None:
+        """A quoted value must never be embedded inside another quoted string."""
+        from mdma.ssh_target import (
+            _op_capabilities,
+            _op_cleanup,
+            _op_create_staging,
+            _op_init_probe,
+            _op_publish,
+            _op_read_identity,
+            _op_read_receipt,
+            _op_receipts,
+            _op_sync_existing,
+            _op_write_marker,
+        )
+
+        root = os.path.join(
+            self.root.encode(), b"space $(touch EXECUTED) 'quote'", b"star*glob?"
+        )
+        leaf = b"leaf space $(touch EXECUTED2) 'q'"
+        relative = b".mdma/staging/" + leaf + b"/attempt/data"
+        staging_abs = os.path.join(root, relative)
+        operations = (
+            _op_capabilities(root),
+            _op_stat(os.path.join(root, leaf)),
+            _op_list(root),
+            _op_receipts(root),
+            _op_read_receipt(os.path.join(root, relative)),
+            _op_read_identity(root),
+            _op_mkdirs([relative, b".mdma/receipts"], root),
+            _op_create_staging(
+                root,
+                b".mdma/staging/" + leaf,
+                b".mdma/staging/" + leaf + b"/attempt",
+                '{"schema": "mdma.staging-owner"}',
+            ),
+            _op_write(staging_abs),
+            _op_flush(root, relative),
+            _op_sync_existing(root, relative),
+            _op_hash(root, relative),
+            _op_publish(root, relative, b"2026/" + leaf + b".jpg"),
+            _op_write_marker(os.path.dirname(staging_abs), '{"schema": "x"}'),
+            _op_cleanup(
+                os.path.dirname(staging_abs),
+                os.path.join(root, b".mdma/staging/" + leaf),
+                [b"data", b"owner.json"],
+            ),
+            _op_identity_write(
+                root, '{"schema": "mdma.target"}', b".c0ffee.target.json.new"
+            ),
+            _op_init_probe(root, "abcdef012345"),
+        )
+        for op_id, script in operations:
+            with self.subTest(op=op_id):
+                result = subprocess.run(
+                    ["sh", "-n"],
+                    input=_remote_command(script),
+                    capture_output=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.root.encode(), b"EXECUTED")))
+        self.assertFalse(os.path.exists(os.path.join(self.root.encode(), b"EXECUTED2")))
 
 
 def _sha256(data: bytes) -> str:
