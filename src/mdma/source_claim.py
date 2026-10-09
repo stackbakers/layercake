@@ -100,6 +100,18 @@ class SourceClaim:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
 
+    def detach(self) -> None:
+        """Hand the claim to an inherited worker without releasing the lock.
+
+        The lock lives on the open file description; a forked worker inherits
+        it. Closing this process's descriptor (without ``LOCK_UN``) leaves the
+        worker as the only holder, so a supervisor that cannot confirm the
+        worker stopped keeps the medium claimed instead of freeing it.
+        """
+        if self._fd is not None:
+            fd, self._fd = self._fd, None
+            os.close(fd)
+
     def __enter__(self) -> SourceClaim:
         return self.acquire()
 

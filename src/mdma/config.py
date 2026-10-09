@@ -33,6 +33,8 @@ _SPEC: dict[str, dict[str, type | tuple]] = {
         "user": str,
         "port": "port",
         "export": str,
+        "server_root": str,
+        "relative_root": str,
     },
     "naming": {
         "template": "template",
@@ -58,7 +60,16 @@ _SPEC: dict[str, dict[str, type | tuple]] = {
 }
 
 _DEFAULTS: dict[str, dict[str, object]] = {
-    "target": {"kind": "local", "root": "", "host": "", "user": "", "port": 22, "export": ""},
+    "target": {
+        "kind": "local",
+        "root": "",
+        "host": "",
+        "user": "",
+        "port": 22,
+        "export": "",
+        "server_root": "",
+        "relative_root": "",
+    },
     "naming": {"template": DEFAULT_TEMPLATE},
     "time": {
         "photo_priority": list(PHOTO_TAGS),
@@ -202,6 +213,8 @@ class Target:
     user: str
     port: int
     export: str
+    server_root: str = ""
+    relative_root: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -211,6 +224,8 @@ class Target:
             "user": self.user,
             "port": self.port,
             "export": self.export,
+            "server_root": self.server_root,
+            "relative_root": self.relative_root,
         }
 
 
@@ -256,7 +271,7 @@ class EffectiveConfig:
 
     def unresolved_backends(self) -> list[str]:
         """Target kinds reserved by the schema but without a backend yet."""
-        if self.target.kind in ("local", "ssh"):
+        if self.target.kind in ("local", "ssh", "nfs"):
             return []
         return [self.target.kind]
 
@@ -279,16 +294,44 @@ def _effective(
         user=merged["target"]["user"],
         port=merged["target"]["port"],
         export=merged["target"]["export"],
+        server_root=merged["target"]["server_root"],
+        relative_root=merged["target"]["relative_root"],
     )
     if target.kind in ("local", "ssh") and not target.root:
         raise ConfigError(f"target.root is required for target kind {target.kind!r}")
+    if target.kind in ("local", "ssh") and (target.server_root or target.relative_root):
+        raise ConfigError(
+            f"target.server_root and target.relative_root are only valid for target kind 'nfs'"
+        )
     if target.kind == "ssh" and not target.host:
         raise ConfigError("target.host is required for target kind 'ssh'")
     if target.kind == "nfs":
+        if not target.root:
+            raise ConfigError("target.root is required for target kind 'nfs' (mount path)")
+        if not target.root.startswith("/"):
+            raise ConfigError("target.root for kind 'nfs' must be an absolute mount path")
         if not target.export:
             raise ConfigError("target.export is required for target kind 'nfs' (format host:/path)")
         if ":/" not in target.export:
             raise ConfigError("target.export for kind 'nfs' must look like host:/path")
+        if not target.host:
+            raise ConfigError("target.host is required for target kind 'nfs' (ssh host alias)")
+        if not target.server_root:
+            raise ConfigError(
+                "target.server_root is required for target kind 'nfs' (absolute server path)"
+            )
+        if not target.server_root.startswith("/"):
+            raise ConfigError("target.server_root for kind 'nfs' must be an absolute path")
+        if target.relative_root:
+            parts = target.relative_root.split("/")
+            if (
+                target.relative_root.startswith("/")
+                or any(part in ("", ".", "..") for part in parts)
+            ):
+                raise ConfigError(
+                    "target.relative_root for kind 'nfs' must be a normalized "
+                    "relative path without '.', '..' or empty components"
+                )
     if merged["time"]["timezone_policy"] == "convert" and not merged["time"]["source_timezone"]:
         raise ConfigError("time.source_timezone is required when time.timezone_policy is 'convert'")
 

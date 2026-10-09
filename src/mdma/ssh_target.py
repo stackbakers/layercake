@@ -1746,6 +1746,10 @@ def backend_for_target_values(
     user: str = "",
     port: int = 22,
     timeout_seconds: float = 30.0,
+    *,
+    export: str = "",
+    server_root: str = "",
+    relative_root: str = "",
 ):
     """Construct the backend matching a configured target kind."""
     if target_kind == "local":
@@ -1755,6 +1759,19 @@ def backend_for_target_values(
     if target_kind == "ssh":
         profile = SshTargetProfile.from_values(host=host, root=root, user=user, port=port)
         return SshTargetBackend(profile, timeout_seconds=timeout_seconds)
+    if target_kind == "nfs":
+        from mdma.nfs_target import NfsTargetBackend, NfsTargetProfile
+
+        profile = NfsTargetProfile.from_values(
+            mount_path=root,
+            expected_export=export,
+            server_root=server_root,
+            ssh_host=host,
+            relative_root=relative_root,
+            ssh_user=user,
+            ssh_port=port,
+        )
+        return NfsTargetBackend(profile, timeout_seconds=timeout_seconds)
     raise TargetError(f"target kind {target_kind!r} has no backend in this change")
 
 
@@ -1768,6 +1785,9 @@ def backend_from_saved_config(effective_configuration: dict, timeout_seconds: fl
         user=target.get("user", ""),
         port=target.get("port", 22),
         timeout_seconds=timeout_seconds,
+        export=target.get("export", ""),
+        server_root=target.get("server_root", ""),
+        relative_root=target.get("relative_root", ""),
     )
 
 
@@ -1776,12 +1796,22 @@ def diagnose_backend(backend) -> TargetDiagnosis:
     from mdma.local_target import diagnose_local_target
     from mdma.targets import LocalTargetBackend
 
-    if isinstance(backend, SshTargetBackend):
+    if _is_ssh_backend(backend):
         return diagnose_ssh_target(
             backend.profile,
             timeout_seconds=backend._transport.timeout_seconds,
             ssh_executable=backend._transport.ssh_executable,
             extra_options=backend._transport.extra_options,
+        )
+    if _is_nfs_backend(backend):
+        from mdma.nfs_target import diagnose_nfs_target
+
+        return diagnose_nfs_target(
+            backend.profile,
+            timeout_seconds=backend._ssh._transport.timeout_seconds,
+            ssh_executable=backend._ssh._transport.ssh_executable,
+            extra_options=backend._ssh._transport.extra_options,
+            mountinfo_reader=backend._mountinfo_reader,
         )
     if isinstance(backend, LocalTargetBackend):
         return diagnose_local_target(backend.root)
@@ -1793,13 +1823,34 @@ def initialize_backend(backend) -> TargetDiagnosis:
     from mdma.local_target import initialize_local_target
     from mdma.targets import LocalTargetBackend
 
-    if isinstance(backend, SshTargetBackend):
+    if _is_ssh_backend(backend):
         return initialize_ssh_target(
             backend.profile,
             timeout_seconds=backend._transport.timeout_seconds,
             ssh_executable=backend._transport.ssh_executable,
             extra_options=backend._transport.extra_options,
         )
+    if _is_nfs_backend(backend):
+        from mdma.nfs_target import initialize_nfs_target
+
+        return initialize_nfs_target(
+            backend.profile,
+            timeout_seconds=backend._ssh._transport.timeout_seconds,
+            ssh_executable=backend._ssh._transport.ssh_executable,
+            extra_options=backend._ssh._transport.extra_options,
+            mountinfo_reader=backend._mountinfo_reader,
+        )
     if isinstance(backend, LocalTargetBackend):
         return initialize_local_target(backend.root)
     raise TargetError("unsupported target backend")
+
+
+def _is_ssh_backend(backend) -> bool:
+    return isinstance(backend, SshTargetBackend)
+
+
+def _is_nfs_backend(backend) -> bool:
+    # Imported lazily to avoid a circular import at module load time.
+    from mdma.nfs_target import NfsTargetBackend
+
+    return isinstance(backend, NfsTargetBackend)

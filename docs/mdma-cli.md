@@ -15,9 +15,10 @@ mdma eligible SOURCE --profile NAME [--config PATH] [--json] [--target ROOT]
 ```
 
 `init-target` and `doctor` accept either a local target directory or a
-profile (`--profile NAME --config PATH`) whose target `kind` is `local` or
-`ssh`, so a remote target is initialized and diagnosed through the same
-trusted entry points. Exactly one of the two forms is required.
+profile (`--profile NAME --config PATH`) whose target `kind` is `local`,
+`ssh` or `nfs`, so a remote or mounted target is initialized and diagnosed
+through the same trusted entry points. Exactly one of the two forms is
+required.
 
 ## Local target requirements
 
@@ -124,6 +125,78 @@ a possibly still-running remote writer keeps its staging. The SSH backend
 trusts the server account and the target directory owners: it protects against
 accidental replacement and concurrent file creators, not against a hostile
 server or a client mounting the same archive a second time.
+
+## NFS target requirements
+
+An NFS profile names one archive through two independent routes: a client
+mount and an SSH-accessible server path. `root` is the absolute client mount
+path, `export` is the expected NFS export, `host`/`user`/`port` name the SSH
+route to the same server, `server_root` is the absolute server-side root, and
+an optional `relative_root` selects a subdirectory below both.
+
+```toml
+[profiles.archive-nfs.target]
+kind = "nfs"
+root = "/mnt/archive"
+export = "nfs-server:/srv/archive"
+host = "archive-host"
+server_root = "/srv/archive"
+```
+
+mdma never treats a pathname that merely exists locally as an export. It
+parses `/proc/self/mountinfo` with its backslash-escape conventions and
+requires the configured path to sit on an `nfs`/`nfs4` filesystem whose source
+matches `export` exactly. Mounts using `soft` or `softerr` are rejected as
+unsupported before any media is transferred; mdma never changes mount or
+server configuration to make a mount acceptable.
+
+`init-target` opens the mount through pinned directory descriptors and runs a
+two-way challenge before recording the persistent target UUID: it writes a
+random nonce through the mount and reads it back through SSH, then writes a
+nonce through SSH and reads it back through the mount. A configured NFS path
+that does not address the same archive as `server_root` therefore fails to
+initialize instead of creating a new identity. Only probes this run owns are
+cleaned up. `doctor` performs the same capability checks and re-reads the
+recorded identity through both routes read-only, without writing: it fails
+when the two routes show different target identities.
+
+Each real import and resume repeats a fresh staging challenge over both routes
+and re-validates the mount identity (mount ID, device, source, filesystem
+type) before confirmed operations. This challenge is part of mutating
+preflight and never runs for `doctor`, `scan` or `import --dry-run`. If the
+mount is absent or replaced, or its identity changes during a run, affected
+operations are not confirmed and require reconciliation; mdma never reopens a
+missing mountpoint as a plain local directory and never writes below an
+unmounted mountpoint.
+
+Media bytes are written and closed through the NFS mount, then synchronized,
+fully hashed and published without replacement through the authoritative SSH
+route, followed by server-side receipt publication. A client read that
+matches the source never replaces the server-side comparison: if the server
+bytes differ, verification fails and the source stays unconfirmed. When SSH
+is unavailable, no verification-only route based on a stale client cache
+exists, so no confirmed result or eligibility is granted. The NFS backend
+shares the same target UUID as an SSH profile that addresses the same server
+root, so one archive reached through both routes is not counted as two
+independent target copies.
+
+Because a hard mount can block in the kernel, blocking NFS I/O runs in
+supervised worker processes that hold their own source claim. A cancellation
+request or worker timeout is not a confirmed termination: while a worker may
+still hold its handles, the interface stays responsive, the cancellation
+remains pending, source ownership is retained and no force-unmount or
+kill-success is invented. Recovery inspects server state through SSH before
+retrying an ambiguous attempt and never reuses or removes staging a worker
+might still be writing.
+
+Real NFS acceptance requires a Linux host or VM with a controlled export and
+the privileges to mount it: root or `CAP_SYS_ADMIN` plus the client and server
+tooling (`mount.nfs`/`mount.nfs4`, `exportfs` from `nfs-kernel-server` and the
+NFS kernel module). An unprivileged development container cannot mount NFS,
+and the integration fixture reports the missing privileges and tooling and
+skips rather than substituting a mock for kernel acceptance. The dedicated
+environment uses a disposable loopback export and never reconfigures a
+production export.
 
 ## Copy and verification phases
 

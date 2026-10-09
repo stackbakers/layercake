@@ -87,16 +87,49 @@ class ConfigCase(BaseCase):
             load_config("a", self.path("config.toml"))
 
     def test_nfs_requires_export_format(self) -> None:
-        self.profile_config("[profiles.a.target]\nkind = 'nfs'\nexport = 'just-a-host'\n")
+        self.profile_config(
+            "[profiles.a.target]\nkind = 'nfs'\nroot = '/mnt/archive'\n"
+            "host = 'archive-host'\nserver_root = '/srv/archive'\n"
+            "export = 'just-a-host'\n"
+        )
         with self.assertRaisesRegex(ConfigError, "host:/path"):
             load_config("a", self.path("config.toml"))
 
-    def test_reserved_remote_targets_resolve_without_backend(self) -> None:
+    def test_nfs_requires_mount_ssh_and_server_root(self) -> None:
+        self.profile_config("[profiles.a.target]\nkind = 'nfs'\nexport = 'server:/export'\n")
+        with self.assertRaisesRegex(ConfigError, "target.root"):
+            load_config("a", self.path("config.toml"))
         self.profile_config(
-            "[profiles.a.target]\nkind = 'nfs'\nexport = 'server:/export/media'\n"
+            "[profiles.a.target]\nkind = 'nfs'\nroot = '/mnt/archive'\n"
+            "export = 'server:/export'\n"
+        )
+        with self.assertRaisesRegex(ConfigError, "target.host"):
+            load_config("a", self.path("config.toml"))
+        self.profile_config(
+            "[profiles.a.target]\nkind = 'nfs'\nroot = '/mnt/archive'\n"
+            "host = 'archive-host'\nexport = 'server:/export'\n"
+        )
+        with self.assertRaisesRegex(ConfigError, "server_root"):
+            load_config("a", self.path("config.toml"))
+
+    def test_nfs_relative_root_must_be_normalized(self) -> None:
+        self.profile_config(
+            "[profiles.a.target]\nkind = 'nfs'\nroot = '/mnt/archive'\n"
+            "host = 'archive-host'\nserver_root = '/srv/archive'\n"
+            "export = 'server:/export'\nrelative_root = '../escape'\n"
+        )
+        with self.assertRaisesRegex(ConfigError, "relative_root"):
+            load_config("a", self.path("config.toml"))
+
+    def test_nfs_target_resolves_with_a_backend(self) -> None:
+        self.profile_config(
+            "[profiles.a.target]\nkind = 'nfs'\nroot = '/mnt/archive'\n"
+            "host = 'archive-host'\nserver_root = '/srv/archive'\n"
+            "export = 'server:/export/media'\n"
         )
         cfg = load_config("a", self.path("config.toml"))
-        self.assertEqual(cfg.unresolved_backends(), ["nfs"])
+        self.assertEqual(cfg.unresolved_backends(), [])
+        self.assertEqual(cfg.target.server_root, "/srv/archive")
 
     def test_convert_policy_requires_source_timezone(self) -> None:
         self.profile_config(

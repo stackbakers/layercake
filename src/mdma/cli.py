@@ -42,6 +42,7 @@ from mdma.jobs import (
     job_status,
     resume_job,
 )
+from mdma.nfs_worker import NfsWorkerPendingError
 from mdma.planner import plan_import
 from mdma.source_claim import SourceBusyError, claim_source
 from mdma.ssh_target import (
@@ -202,6 +203,25 @@ def _cli_overrides(args: argparse.Namespace) -> dict:
     if getattr(args, "template", None) is not None:
         overrides["naming"] = {"template": args.template}
     return overrides
+
+
+def _backend_from_cfg(cfg: EffectiveConfig):
+    """Construct the backend for a resolved configuration.
+
+    Shared by every command that opens a target so the NFS fields are always
+    forwarded consistently.
+    """
+    return backend_for_target_values(
+        cfg.target.kind,
+        cfg.target.root,
+        host=cfg.target.host,
+        user=cfg.target.user,
+        port=cfg.target.port,
+        timeout_seconds=cfg.timeout_seconds,
+        export=cfg.target.export,
+        server_root=cfg.target.server_root,
+        relative_root=cfg.target.relative_root,
+    )
 
 
 def _human_report(plan) -> None:
@@ -407,18 +427,9 @@ def _run(args: argparse.Namespace) -> int:
                 raise ConfigError(f"{args.command} accepts either a target directory or --profile")
             if args.profile is not None:
                 cfg = load_config(args.profile, args.config, {})
-                if cfg.target.kind not in ("local", "ssh") or not cfg.target.root:
-                    raise ConfigError(
-                        f"{args.command} requires a configured local or ssh target root"
-                    )
-                backend = backend_for_target_values(
-                    cfg.target.kind,
-                    cfg.target.root,
-                    host=cfg.target.host,
-                    user=cfg.target.user,
-                    port=cfg.target.port,
-                    timeout_seconds=cfg.timeout_seconds,
-                )
+                if cfg.target.kind not in ("local", "ssh", "nfs") or not cfg.target.root:
+                    raise ConfigError(f"{args.command} requires a configured target root")
+                backend = _backend_from_cfg(cfg)
             else:
                 backend = LocalTargetBackend(args.target)
             if args.command == "init-target":
@@ -468,16 +479,9 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "index-target":
         try:
             cfg = load_config(args.profile, args.config, _cli_overrides(args))
-            if cfg.target.kind not in ("local", "ssh") or not cfg.target.root:
-                raise ConfigError("index-target requires a configured local or ssh target root")
-            backend = backend_for_target_values(
-                cfg.target.kind,
-                cfg.target.root,
-                host=cfg.target.host,
-                user=cfg.target.user,
-                port=cfg.target.port,
-                timeout_seconds=cfg.timeout_seconds,
-            )
+            if cfg.target.kind not in ("local", "ssh", "nfs") or not cfg.target.root:
+                raise ConfigError("index-target requires a configured target root")
+            backend = _backend_from_cfg(cfg)
             result = index_target(StateStore(), backend)
         except (ConfigError, AuditError, StateError, TargetError, OSError) as exc:
             print(f"index error: {exc}", file=sys.stderr)
@@ -489,23 +493,16 @@ def _run(args: argparse.Namespace) -> int:
         try:
             if args.profile is not None:
                 cfg = load_config(args.profile, args.config, {})
-                if cfg.target.kind not in ("local", "ssh") or not cfg.target.root:
-                    raise ConfigError("verify requires a configured local or ssh target root")
-                backend = backend_for_target_values(
-                    cfg.target.kind,
-                    cfg.target.root,
-                    host=cfg.target.host,
-                    user=cfg.target.user,
-                    port=cfg.target.port,
-                    timeout_seconds=cfg.timeout_seconds,
-                )
+                if cfg.target.kind not in ("local", "ssh", "nfs") or not cfg.target.root:
+                    raise ConfigError("verify requires a configured target root")
+                backend = _backend_from_cfg(cfg)
             elif args.config is not None:
                 raise ConfigError("verify --config requires --profile")
             else:
                 try:
                     saved = job_saved_configuration(store, args.job_id)
                     target_section = saved.get("target", {})
-                    if target_section.get("kind") not in ("local", "ssh"):
+                    if target_section.get("kind") not in ("local", "ssh", "nfs"):
                         raise JobError("saved job records an unsupported target kind")
                     timeout = saved.get("transfer", {}).get("timeout_seconds", 30.0)
                     backend = backend_from_saved_config(saved, timeout)
@@ -530,16 +527,9 @@ def _run(args: argparse.Namespace) -> int:
         source_root = args.source.encode("utf-8", "surrogateescape")
         try:
             cfg = load_config(args.profile, args.config, _cli_overrides(args))
-            if cfg.target.kind not in ("local", "ssh") or not cfg.target.root:
-                raise ConfigError("eligible requires a configured local or ssh target root")
-            backend = backend_for_target_values(
-                cfg.target.kind,
-                cfg.target.root,
-                host=cfg.target.host,
-                user=cfg.target.user,
-                port=cfg.target.port,
-                timeout_seconds=cfg.timeout_seconds,
-            )
+            if cfg.target.kind not in ("local", "ssh", "nfs") or not cfg.target.root:
+                raise ConfigError("eligible requires a configured target root")
+            backend = _backend_from_cfg(cfg)
             with claim_source(source_root):
                 result = eligible_source(StateStore(), backend, source_root, cfg)
         except SourceBusyError as exc:
@@ -558,14 +548,24 @@ def _run(args: argparse.Namespace) -> int:
             backend = backend_from_saved_config(
                 saved, saved.get("transfer", {}).get("timeout_seconds", 30.0)
             )
-            with claim_source(source_root):
-                result = resume_job(
-                    store,
-                    backend,
-                    args.job_id,
-                )
+            claim = claim_source(source_root)
+            with claim:
+                try:
+                    result = resume_job(
+                        store,
+                        backend,
+                        args.job_id,
+                    )
+                except NfsWorkerPendingError:
+                    # A supervised NFS worker may still hold the medium; keep
+                    # the source claim instead of releasing it on unwind.
+                    claim.detach()
+                    raise
         except SourceBusyError as exc:
             print(f"source busy: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        except NfsWorkerPendingError as exc:
+            print(f"resume error: {exc}", file=sys.stderr)
             return EXIT_ERROR
         except (JobError, StateError, TargetError, OSError, ValueError) as exc:
             print(f"resume error: {exc}", file=sys.stderr)
@@ -579,24 +579,27 @@ def _run(args: argparse.Namespace) -> int:
         return EXIT_CONFIG
     source_root = args.source.encode("utf-8", "surrogateescape")
     if args.command == "import" and not args.dry_run:
+        claim = claim_source(source_root)
         try:
-            with claim_source(source_root):
+            with claim:
                 plan = plan_import(source_root, cfg)
-                if cfg.target.kind not in ("local", "ssh") or not cfg.target.root:
-                    raise JobError("real imports require a configured local or ssh target root")
-                backend = backend_for_target_values(
-                    cfg.target.kind,
-                    cfg.target.root,
-                    host=cfg.target.host,
-                    user=cfg.target.user,
-                    port=cfg.target.port,
-                    timeout_seconds=cfg.timeout_seconds,
-                )
+                if cfg.target.kind not in ("local", "ssh", "nfs") or not cfg.target.root:
+                    raise JobError("real imports require a configured target root")
+                backend = _backend_from_cfg(cfg)
                 store = StateStore()
                 job_id = create_job(store, backend, plan)
-                result = resume_job(store, backend, job_id)
+                try:
+                    result = resume_job(store, backend, job_id)
+                except NfsWorkerPendingError:
+                    # Keep the source claim: a supervised worker may still hold
+                    # the medium and must not be treated as stopped.
+                    claim.detach()
+                    raise
         except SourceBusyError as exc:
             print(f"source busy: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        except NfsWorkerPendingError as exc:
+            print(f"import error: {exc}", file=sys.stderr)
             return EXIT_ERROR
         except (ConfigError, JobError, StateError, TargetError, OSError, ValueError) as exc:
             print(f"import error: {exc}", file=sys.stderr)

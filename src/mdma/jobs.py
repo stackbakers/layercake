@@ -16,6 +16,7 @@ from mdma.config import EffectiveConfig, Target
 from mdma.grouping import classify_files
 from mdma.inventory import scan_tree
 from mdma.models import ImportPlan, Mapping
+from mdma.nfs_worker import NfsWorkerPendingError
 from mdma.planner import build_source_descriptor, plan_import
 from mdma.receipts import confirm_group
 from mdma.sourceio import SourceChangedError, hash_source
@@ -162,8 +163,8 @@ def create_job(
     """Save an immutable import plan and its selected members before transfer."""
     configuration = plan.effective_configuration
     target = configuration.get("target", {})
-    if target.get("kind") not in ("local", "ssh") or not target.get("root"):
-        raise JobError("real imports require a configured local or ssh target root")
+    if target.get("kind") not in ("local", "ssh", "nfs") or not target.get("root"):
+        raise JobError("real imports require a configured target root")
     if not backend.root_matches(os.fsencode(target["root"])):
         raise JobError("backend root does not match the target root in the saved plan")
     diagnosis = diagnose_backend(backend)
@@ -264,6 +265,23 @@ def create_job(
             if mapping.source_rel not in entries_by_path:
                 raise JobError("plan mapping has no matching inventory entry")
     return job_id
+
+
+def _challenge_target_route(backend: TargetBackend, target_uuid: str) -> None:
+    """Run a backend's per-run route challenge, when it provides one.
+
+    The NFS backend proves both access routes still address the recorded
+    target before media transfer; local and SSH backends need no extra probe.
+    """
+    challenge = getattr(backend, "challenge_routes", None)
+    if challenge is None:
+        return
+    observed = challenge()
+    if observed != target_uuid:
+        raise JobError(
+            "target route challenge reported a different target identity; "
+            "refusing to transfer"
+        )
 
 
 def _load_job(
@@ -537,6 +555,7 @@ def resume_job(
 ) -> JobResult:
     """Resume from the saved plan after freshly reconciling source and target bytes."""
     plan, target_uuid, _target_root = _load_job(store, backend, job_id)
+    _challenge_target_route(backend, target_uuid)
     source_root = plan.source.root
     saved_selected = {mapping.source_rel for mapping in plan.mappings}
     exclude_globs = plan.effective_configuration.get("rules", {}).get("exclude_globs", [])
@@ -676,6 +695,11 @@ def resume_job(
                     except DestinationConflictError:
                         collision_source = mapping.source_rel
                         break
+                    except NfsWorkerPendingError:
+                        # A supervised NFS worker may still hold the medium and
+                        # the source claim; never treat this as a per-file
+                        # failure that lets the run continue.
+                        raise
                     except (OSError, TargetError) as exc:
                         # Only classified transient errors may be attempted
                         # again in the per-file pass. All other failures stand
@@ -847,6 +871,10 @@ def resume_job(
                                 ],
                             )
                         break
+                    except NfsWorkerPendingError:
+                        # Propagate immediately: the worker still has access
+                        # and the operation must remain unconfirmed.
+                        raise
                     except Exception as exc:
                         last_error = exc
                         if not _is_retryable(exc) or retry_number == len(_RETRY_DELAYS):

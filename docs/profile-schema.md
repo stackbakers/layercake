@@ -51,12 +51,14 @@ section below is valid inside `global` and inside each profile.
 
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `kind` | `local`, `ssh`, `nfs` | `local` | `local` and `ssh` have implemented backends; `nfs` is a reserved variant that validates, plans and reports target-dependent checks as pending because no backend exists yet. |
-| `root` | string | `""` | required for `local` and `ssh`; local roots must be existing absolute non-symlink directories on a supported local filesystem and must be initialized with `mdma init-target` before importing; ssh roots are absolute paths on the server |
-| `host` | string | `""` | required for `ssh`; an SSH destination, normally a host alias from `~/.ssh/config`, and passed to `ssh` unchanged |
-| `user` | string | `""` | `ssh`; optional SSH login name |
-| `port` | integer 1–65535 | `22` | `ssh` |
-| `export` | string `host:/path` | `""` | required for `nfs` |
+| `kind` | `local`, `ssh`, `nfs` | `local` | `local`, `ssh` and `nfs` all have implemented backends; an `nfs` target moves bytes through a validated NFS mount and commits through SSH. |
+| `root` | string | `""` | required for `local`, `ssh` and `nfs`; local roots must be existing absolute non-symlink directories on a supported local filesystem and must be initialized with `mdma init-target` before importing; ssh roots are absolute paths on the server; nfs roots are the absolute client mount path |
+| `host` | string | `""` | required for `ssh` and `nfs`; an SSH destination, normally a host alias from `~/.ssh/config`, and passed to `ssh` unchanged |
+| `user` | string | `""` | `ssh` and `nfs`; optional SSH login name |
+| `port` | integer 1–65535 | `22` | `ssh` and `nfs` |
+| `export` | string `host:/path` | `""` | required for `nfs`; the expected NFS export as the kernel reports it in `mountinfo` |
+| `server_root` | string | `""` | required for `nfs`; the same archive as an absolute path on the SSH server |
+| `relative_root` | string | `""` | `nfs`; optional normalized relative subdirectory below both the mount path and the server root |
 
 ### SSH target notes
 
@@ -68,6 +70,34 @@ mandatory GNU coreutils/findutils; no mdma, Python, rsync or helper is
 installed remotely, and a missing utility is reported by name. See
 `docs/mdma-cli.md` for the full capability list, initialization probes and
 recovery behaviour.
+
+### NFS target notes
+
+An NFS profile names both routes to one archive: the client mount and the
+SSH-accessible server path. All four mapping keys are required and describe a
+single target:
+
+```toml
+[profiles.archive-nfs.target]
+kind = "nfs"
+root = "/mnt/archive"          # client mount path
+export = "nfs-server:/srv/archive"  # expected export from mountinfo
+host = "archive-host"          # SSH host alias for the same server
+user = "archive"               # optional SSH login name
+port = 22                      # optional SSH port
+server_root = "/srv/archive"   # server-side root of the same archive
+relative_root = ""             # optional subdirectory below both roots
+```
+
+`mdma init-target` proves both routes address one archive with a fresh
+random probe in each direction before recording the shared target UUID, and
+`doctor` re-reads the identity through both routes without writing. A mount
+that exists only as a local directory is never treated as an export: mdma
+parses `/proc/self/mountinfo` (with its escape conventions), requires an
+`nfs`/`nfs4` filesystem with the exact configured export, and rejects `soft`
+and `softerr` mounts before transferring. See `docs/mdma-cli.md` for the
+supported mount policy, the per-run route challenge and recovery behaviour.
+
 
 ### `naming`
 

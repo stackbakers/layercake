@@ -808,7 +808,7 @@ def verify_job(
         raise AuditError("job identifier must be a canonical UUID") from exc
 
     backend.validate()
-    diagnosis = diagnose_local_target(backend.root)
+    diagnosis = diagnose_backend(backend)
     if not diagnosis.initialized or not diagnosis.target_uuid:
         raise AuditError("target is not initialized; run init-target before verifying")
 
@@ -1091,7 +1091,7 @@ def eligible_source(
     only durable import receipts paired with fresh verification count.
     """
     backend.validate()
-    diagnosis = diagnose_local_target(backend.root)
+    diagnosis = diagnose_backend(backend)
     if not diagnosis.initialized or not diagnosis.target_uuid:
         raise AuditError("target is not initialized; run init-target before auditing")
     target_uuid = diagnosis.target_uuid

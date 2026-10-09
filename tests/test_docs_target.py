@@ -55,6 +55,61 @@ class DocsTargetCase(BaseCase):
         ):
             self.assertIn(phrase, normalized_docs)
 
+    def test_nfs_target_requirements_are_documented(self) -> None:
+        """NFS mappings, mount policy and recovery stay grounded in the code."""
+
+        cli = open(os.path.join(REPO, "docs", "mdma-cli.md"), encoding="utf-8").read()
+        normalized_cli = " ".join(cli.split())
+        for phrase in (
+            "NFS target requirements",
+            "`root` is the absolute client mount path",
+            "expected NFS export",
+            "`server_root` is the absolute server-side root",
+            "two-way challenge",
+            "reads it back through SSH",
+            "`soft` or `softerr` are rejected as unsupported",
+            "never runs for `doctor`, `scan` or `import --dry-run`",
+            "never writes below an unmounted mountpoint",
+            "matches the source never replaces the server-side comparison",
+            "supervised worker processes",
+            "the cancellation remains pending",
+            "unprivileged development container cannot mount NFS",
+        ):
+            self.assertIn(phrase, normalized_cli)
+
+        schema = open(
+            os.path.join(REPO, "docs", "profile-schema.md"), encoding="utf-8"
+        ).read()
+        normalized_schema = " ".join(schema.split())
+        for phrase in (
+            "NFS target notes",
+            "`server_root`",
+            "`relative_root`",
+            "the expected NFS export as the kernel reports it",
+            "requires an `nfs`/`nfs4` filesystem with the exact configured export",
+        ):
+            self.assertIn(phrase, normalized_schema)
+
+    def test_documented_nfs_example_profile_is_valid(self) -> None:
+        """The profile schema documents a profile mdma accepts."""
+
+        config = self.write_config(
+            "version = 1\n"
+            "[profiles.archive-nfs.target]\n"
+            'kind = "nfs"\n'
+            'root = "/mnt/archive"\n'
+            'export = "nfs-server:/srv/archive"\n'
+            'host = "archive-host"\n'
+            'server_root = "/srv/archive"\n'
+        )
+        from mdma.config import load_config
+
+        cfg = load_config("archive-nfs", config)
+        self.assertEqual(cfg.target.kind, "nfs")
+        self.assertEqual(cfg.target.root, "/mnt/archive")
+        self.assertEqual(cfg.target.export, "nfs-server:/srv/archive")
+        self.assertEqual(cfg.target.server_root, "/srv/archive")
+
     def test_audit_commands_are_documented(self) -> None:
         """Archive-audit commands stay grounded in the command documentation."""
         docs = open(os.path.join(REPO, "docs", "mdma-cli.md"), encoding="utf-8").read()
@@ -127,11 +182,12 @@ class DocsTargetCase(BaseCase):
         ):
             self.assertIn(phrase, normalized_docs)
 
-    def test_profile_schema_marks_ssh_as_implemented(self) -> None:
+    def test_profile_schema_marks_ssh_and_nfs_as_implemented(self) -> None:
         schema = open(
             os.path.join(REPO, "docs", "profile-schema.md"), encoding="utf-8"
         ).read()
         normalized = " ".join(schema.split())
-        self.assertIn("`local` and `ssh` have implemented backends", normalized)
+        self.assertIn("`local`, `ssh` and `nfs` all have implemented backends", normalized)
         self.assertIn("ssh roots are absolute paths on the server", normalized)
         self.assertIn("passed to `ssh` unchanged", normalized)
+        self.assertIn("nfs roots are the absolute client mount path", normalized)

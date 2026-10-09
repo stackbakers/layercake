@@ -1,0 +1,355 @@
+"""NFS composite backend driven through the stub transport and a synthetic mount.
+
+A real privileged NFS mount is not available on an unprivileged host, so the
+mount table is supplied directly and the SSH route is driven by
+``tests/ssh_stub.py``, which executes the reviewed remote scripts locally.
+This exercises the composite write/verify paths, the two-way route challenge
+and identity binding. It does not stand in for kernel NFS acceptance, which is
+covered by the integration fixture that skips without privileges.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import unittest
+import uuid
+from unittest.mock import patch
+
+from mdma.nfs_target import (
+    MountRecord,
+    NfsTargetBackend,
+    NfsTargetProfile,
+    diagnose_nfs_target,
+    initialize_nfs_target,
+)
+from mdma.sourceio import hash_source
+from mdma.ssh_target import SshConnectionError, SshProtocolError, SshTargetProfile, initialize_ssh_target
+from mdma.targets import TargetError
+from mdma.transfer import copy_verified_file
+from tests.helpers import BaseCase
+
+STUB = os.path.join(os.path.dirname(__file__), "ssh_stub.py")
+
+
+def synthetic_mount(
+    mount_point: str,
+    export: str = "srv:/export",
+    filesystem_type: str = "nfs4",
+    options: str = "rw",
+) -> object:
+    record = MountRecord(
+        mount_id=200,
+        parent_id=36,
+        device="0:64",
+        root=b"/",
+        mount_point=os.fsencode(mount_point),
+        mount_options=frozenset(options.split(",")),
+        filesystem_type=filesystem_type,
+        source=os.fsencode(export),
+        super_options=frozenset({"rw"}),
+    )
+    return lambda: [record]
+
+
+class NfsCompositeCase(BaseCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.target_root = self.path("target-root")
+        os.makedirs(self.target_root)
+
+    def profile(
+        self,
+        mount_path: str | None = None,
+        server_root: str | None = None,
+        export: str = "srv:/export",
+        **kwargs,
+    ) -> NfsTargetProfile:
+        return NfsTargetProfile.from_values(
+            mount_path=mount_path or self.target_root,
+            expected_export=export,
+            server_root=server_root or self.target_root,
+            ssh_host="stub-host",
+            **kwargs,
+        )
+
+    def backend(self, profile: NfsTargetProfile, reader) -> NfsTargetBackend:
+        return NfsTargetBackend(profile, ssh_executable=STUB, mountinfo_reader=reader)
+
+    def initialize(self, profile: NfsTargetProfile, reader):
+        return initialize_nfs_target(
+            profile, ssh_executable=STUB, mountinfo_reader=reader
+        )
+
+
+class NfsInitCase(NfsCompositeCase):
+    def test_initialize_binds_a_shared_uuid_and_diagnoses_read_only(self) -> None:
+        reader = synthetic_mount(self.target_root)
+        diagnosis = self.initialize(self.profile(), reader)
+        self.assertTrue(diagnosis.initialized)
+        self.assertTrue(diagnosis.target_uuid)
+        self.assertEqual(diagnosis.root, os.fsencode(self.target_root))
+        with open(
+            os.path.join(self.target_root, ".mdma", "target.json"), encoding="utf-8"
+        ) as stream:
+            record = json.load(stream)
+        self.assertEqual(record["target_uuid"], diagnosis.target_uuid)
+
+        again = diagnose_nfs_target(
+            self.profile(), ssh_executable=STUB, mountinfo_reader=reader
+        )
+        self.assertTrue(again.initialized)
+        self.assertEqual(again.target_uuid, diagnosis.target_uuid)
+
+    def test_repeated_initialization_preserves_identity(self) -> None:
+        reader = synthetic_mount(self.target_root)
+        first = self.initialize(self.profile(), reader)
+        second = self.initialize(self.profile(), reader)
+        self.assertEqual(first.target_uuid, second.target_uuid)
+
+    def test_diagnose_reports_uninitialized_without_writing(self) -> None:
+        reader = synthetic_mount(self.target_root)
+        diagnosis = diagnose_nfs_target(
+            self.profile(), ssh_executable=STUB, mountinfo_reader=reader
+        )
+        self.assertFalse(diagnosis.initialized)
+        self.assertIsNone(diagnosis.target_uuid)
+        self.assertFalse(os.path.exists(os.path.join(self.target_root, ".mdma")))
+
+    def test_wrong_export_is_rejected_before_any_write(self) -> None:
+        reader = synthetic_mount(self.target_root, export="srv:/other")
+        with self.assertRaisesRegex(TargetError, "does not match"):
+            self.initialize(self.profile(), reader)
+        self.assertFalse(os.path.exists(os.path.join(self.target_root, ".mdma")))
+
+    def test_mismatched_nfs_and_ssh_roots_cannot_initialize(self) -> None:
+        client = self.path("client-root")
+        server = self.path("server-root")
+        os.makedirs(client)
+        os.makedirs(server)
+        reader = synthetic_mount(client)
+        profile = self.profile(mount_path=client, server_root=server)
+        with self.assertRaises(TargetError):
+            self.initialize(profile, reader)
+
+    def test_mismatched_identity_is_rejected_by_diagnosis(self) -> None:
+        initialize_ssh_target(
+            SshTargetProfile.from_values(host="stub-host", root=self.target_root, port=22),
+            ssh_executable=STUB,
+        )
+        client = self.path("client-root")
+        os.makedirs(os.path.join(client, ".mdma"))
+        decoy = {
+            "schema": "mdma.target",
+            "version": 1,
+            "target_uuid": str(uuid.uuid4()),
+            "filesystem_type": "ext4",
+            "capabilities": {
+                "hardlinks": True,
+                "file_fsync": True,
+                "directory_fsync": True,
+            },
+        }
+        with open(os.path.join(client, ".mdma", "target.json"), "w", encoding="utf-8") as stream:
+            json.dump(decoy, stream)
+        reader = synthetic_mount(client)
+        profile = self.profile(mount_path=client, server_root=self.target_root)
+        with self.assertRaisesRegex(TargetError, "different targets"):
+            diagnose_nfs_target(profile, ssh_executable=STUB, mountinfo_reader=reader)
+
+    def test_challenge_routes_succeeds_on_a_consistent_mount(self) -> None:
+        reader = synthetic_mount(self.target_root)
+        diagnosis = self.initialize(self.profile(), reader)
+        backend = self.backend(self.profile(), reader)
+        self.assertEqual(backend.challenge_routes(), diagnosis.target_uuid)
+        backend.close()
+
+
+class NfsMountSafetyCase(NfsCompositeCase):
+    def test_open_rejects_an_unmounted_local_directory(self) -> None:
+        before = set(os.listdir(self.target_root))
+        reader = synthetic_mount(self.target_root, filesystem_type="ext4")
+        backend = self.backend(self.profile(), reader)
+        with self.assertRaisesRegex(TargetError, "not an NFS mount"):
+            backend.challenge_routes()
+        self.assertEqual(set(os.listdir(self.target_root)), before)
+
+    def test_mid_run_mount_change_stops_writes_below_the_mountpoint(self) -> None:
+        from mdma.nfs_target import NfsMountSession
+
+        client = self.path("client")
+        os.makedirs(client)
+        before = set(os.listdir(client))
+
+        class MutableReader:
+            def __init__(self, record):
+                self.record = record
+
+            def __call__(self):
+                return [self.record]
+
+        reader = MutableReader(synthetic_mount(client)()[0])
+        session = NfsMountSession(
+            self.profile(mount_path=client, server_root=client), reader
+        )
+        session.open()
+        try:
+            # The mount is replaced (unmounted) before the next operation.
+            reader.record = synthetic_mount(client, filesystem_type="ext4")()[0]
+            with self.assertRaisesRegex(TargetError, "not an NFS mount"):
+                session.open_relative(b"would-be-file", os.O_WRONLY | os.O_CREAT, 0o600)
+        finally:
+            session.close()
+        self.assertEqual(set(os.listdir(client)), before)
+
+    def test_replaced_mount_identity_is_detected(self) -> None:
+        from mdma.nfs_target import NfsMountSession
+
+        client = self.path("client")
+        os.makedirs(client)
+
+        class MutableReader:
+            def __init__(self, record):
+                self.record = record
+
+            def __call__(self):
+                return [self.record]
+
+        reader = MutableReader(synthetic_mount(client)()[0])
+        session = NfsMountSession(
+            self.profile(mount_path=client, server_root=client), reader
+        )
+        session.open()
+        try:
+            replacement = synthetic_mount(client)()[0]
+            object.__setattr__(replacement, "mount_id", 999)
+            reader.record = replacement
+            with self.assertRaisesRegex(TargetError, "identity changed"):
+                session.revalidate()
+        finally:
+            session.close()
+
+
+class NfsReconciliationCase(NfsCompositeCase):
+    def test_ssh_and_nfs_routes_share_one_identity(self) -> None:
+        from mdma.ssh_target import SshTargetBackend, diagnose_ssh_target
+
+        reader = synthetic_mount(self.target_root)
+        diagnosis = self.initialize(self.profile(), reader)
+        ssh_profile = SshTargetProfile.from_values(
+            host="stub-host", root=self.target_root, port=22
+        )
+        ssh_diagnosis = diagnose_ssh_target(ssh_profile, ssh_executable=STUB)
+        self.assertEqual(ssh_diagnosis.target_uuid, diagnosis.target_uuid)
+
+        nfs_backend = self.backend(self.profile(), reader)
+        ssh_backend = SshTargetBackend(ssh_profile, ssh_executable=STUB)
+        self.assertEqual(nfs_backend.normalized_root(), ssh_backend.normalized_root())
+        self.assertTrue(nfs_backend.root_matches(ssh_backend.root))
+        self.assertTrue(ssh_backend.root_matches(nfs_backend.root))
+        nfs_backend.close()
+
+    def test_interrupted_attempt_is_retained_and_never_reused(self) -> None:
+        reader = synthetic_mount(self.target_root)
+        self.initialize(self.profile(), reader)
+        backend = self.backend(self.profile(), reader)
+        source = os.path.join(self.root, "source.bin")
+        payload = b"retain-me" * 1000
+        with open(source, "wb") as stream:
+            stream.write(payload)
+        snapshot = hash_source(source)
+
+        job_id = str(uuid.uuid4())
+        interrupted = str(uuid.uuid4())
+        staging_a = backend.create_staging(job_id, interrupted)
+        backend.stage_from_source(staging_a, os.fsencode(source), snapshot)
+        backend.release_staging(staging_a)
+
+        completed = str(uuid.uuid4())
+        staging_b = backend.create_staging(job_id, completed)
+        backend.stage_from_source(staging_b, os.fsencode(source), snapshot)
+        backend.flush(staging_b)
+        backend.publish_no_replace(staging_b, b"media.bin")
+        backend.release_staging(staging_b)
+
+        unresolved = backend.cleanup_job_staging(job_id)
+        backend.close()
+        # The interrupted attempt's writer result is unproven over SSH, so its
+        # staging is retained instead of being removed or reused.
+        self.assertTrue(any(interrupted in item for item in unresolved))
+        self.assertFalse(any(completed in item for item in unresolved))
+        self.assertTrue(os.path.exists(staging_a))
+        self.assertFalse(os.path.exists(staging_b))
+        with open(os.path.join(self.target_root, "media.bin"), "rb") as stream:
+            self.assertEqual(stream.read(), payload)
+
+
+class NfsTransferCase(NfsCompositeCase):
+    def test_verified_copy_writes_through_mount_and_verifies_over_ssh(self) -> None:
+        reader = synthetic_mount(self.target_root)
+        self.initialize(self.profile(), reader)
+        backend = self.backend(self.profile(), reader)
+        source = os.path.join(self.root, "source.bin")
+        payload = os.urandom(2 * 1024 * 1024 + 17)
+        with open(source, "wb") as stream:
+            stream.write(payload)
+        job_id, attempt_id = str(uuid.uuid4()), str(uuid.uuid4())
+        result = copy_verified_file(
+            backend, os.fsencode(source), b"media/2026/photo.bin", job_id, attempt_id
+        )
+        backend.close()
+        self.assertEqual(result.sha256, hashlib.sha256(payload).hexdigest())
+        published = os.path.join(self.target_root, "media", "2026", "photo.bin")
+        with open(published, "rb") as stream:
+            self.assertEqual(stream.read(), payload)
+
+    def test_ssh_loss_withholds_confirmation(self) -> None:
+        reader = synthetic_mount(self.target_root)
+        self.initialize(self.profile(), reader)
+        backend = self.backend(self.profile(), reader)
+        source = os.path.join(self.root, "ssh-loss.bin")
+        with open(source, "wb") as stream:
+            stream.write(b"never-confirmed")
+        snapshot = hash_source(source)
+        job_id, attempt_id = str(uuid.uuid4()), str(uuid.uuid4())
+        staging = backend.create_staging(job_id, attempt_id)
+        backend.stage_from_source(staging, os.fsencode(source), snapshot)
+        backend.flush(staging)
+        # The mount stays writable, but the SSH route fails before publication.
+        with patch.dict(os.environ, {"MDMA_SSH_STUB_MODE": "garbage"}):
+            with self.assertRaises((SshConnectionError, SshProtocolError, TargetError)):
+                backend.publish_no_replace(staging, b"media/lost.bin")
+        backend.release_staging(staging)
+        unresolved = backend.cleanup_job_staging(job_id)
+        backend.close()
+        self.assertFalse(os.path.exists(os.path.join(self.target_root, "media", "lost.bin")))
+        self.assertTrue(any(attempt_id in item for item in unresolved))
+
+    def test_client_cache_equality_cannot_override_server_mismatch(self) -> None:
+        """A staged file corrupted on the server is caught by the SSH hash."""
+        reader = synthetic_mount(self.target_root)
+        self.initialize(self.profile(), reader)
+        backend = self.backend(self.profile(), reader)
+        source = os.path.join(self.root, "source.bin")
+        payload = b"A" * 4096
+        with open(source, "wb") as stream:
+            stream.write(payload)
+        snapshot = hash_source(source)
+        job_id, attempt_id = str(uuid.uuid4()), str(uuid.uuid4())
+        staging = backend.create_staging(job_id, attempt_id)
+        backend.stage_from_source(staging, os.fsencode(source), snapshot)
+        backend.flush(staging)
+        # Corrupt the server-side bytes after staging but before verification.
+        relative = os.path.relpath(staging, backend.root)
+        with open(staging, "r+b") as stream:
+            stream.seek(0)
+            stream.write(b"B" * 16)
+        digest, _size, _before, _after = backend.hash(relative)
+        backend.release_staging(staging)
+        backend.close()
+        self.assertNotEqual(digest, snapshot.sha256)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -863,7 +863,7 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
                 ),
             )
         )
-    if cfg.target.kind == "ssh":
+    if cfg.target.kind in ("ssh", "nfs"):
         issues.append(
             Issue(
                 severity=SEV_PENDING,
