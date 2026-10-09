@@ -187,24 +187,41 @@ def find_mount(records: list[MountRecord], path: bytes) -> MountRecord | None:
     order reliably identifies the visible mount. mdma therefore refuses an
     over-mounted path instead of guessing: binding to a covered mount could
     silently write into the hidden archive while the visible one is audited.
+
+    Visibility is checked along the whole ancestor chain. A mount point that is
+    mounted over hides the subtree below it while the hidden entry keeps its
+    unchanged identity, so an ambiguous ancestor is refused exactly like an
+    ambiguous mount path itself.
     """
     resolved = os.path.normpath(path)
     matches = [record for record in records if _is_within(record.mount_point, resolved)]
     if not matches:
         return None
-    most_specific = max(len(record.mount_point) for record in matches)
-    stacked = sorted(
-        (record for record in matches if len(record.mount_point) == most_specific),
-        key=lambda record: record.mount_id,
-    )
-    if len(stacked) > 1:
-        identifiers = ", ".join(str(record.mount_id) for record in stacked)
-        raise TargetError(
-            "the configured mount path is covered by multiple mounts "
-            f"(mount ids {identifiers}); an over-mounted path is ambiguous and "
-            "is not used"
+    covered_by: dict[bytes, list[MountRecord]] = {}
+    for record in matches:
+        covered_by.setdefault(record.mount_point, []).append(record)
+    for mount_point in sorted(covered_by, key=lambda value: len(value)):
+        entries = covered_by[mount_point]
+        if len(entries) < 2:
+            continue
+        identifiers = ", ".join(
+            str(record.mount_id) for record in sorted(entries, key=lambda r: r.mount_id)
         )
-    return stacked[0]
+        if mount_point == resolved:
+            raise TargetError(
+                "the configured mount path is covered by multiple mounts "
+                f"(mount ids {identifiers}); an over-mounted path is ambiguous "
+                "and is not used"
+            )
+        raise TargetError(
+            "the configured mount path is below "
+            f"{os.fsdecode(mount_point)!r}, which is covered by multiple mounts "
+            f"(mount ids {identifiers}); an over-mounted ancestor is ambiguous "
+            "and is not used"
+        )
+    most_specific = max(len(record.mount_point) for record in matches)
+    candidates = [record for record in matches if len(record.mount_point) == most_specific]
+    return candidates[0]
 
 
 @dataclass(frozen=True)

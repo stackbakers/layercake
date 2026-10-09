@@ -117,6 +117,36 @@ class StackedMountCase(unittest.TestCase):
         self.assertEqual(chosen.mount_id, 220)
 
 
+STACKED_ANCESTOR = b"\n".join(
+    [
+        b"36 28 0:31 / / rw,relatime shared:1 - overlay overlay rw,lowerdir=/x",
+        b"110 36 0:52 / /mnt rw,relatime shared:1 - ext4 /dev/sda1 rw",
+        b"200 36 0:64 / /mnt/archive rw,relatime - nfs4 nfs-server:/srv/archive rw",
+        # /mnt is mounted over again by a mount with a SMALLER id: the archive
+        # below it keeps its unchanged identity, so only the ancestor chain
+        # reveals the over-mount.
+        b"109 36 0:70 / /mnt rw,relatime - ext4 /dev/sdb1 rw",
+    ]
+)
+
+
+class StackedAncestorCase(unittest.TestCase):
+    """An over-mounted ancestor hides the bound mount and must be refused."""
+
+    def test_over_mounted_ancestor_is_rejected(self) -> None:
+        with self.assertRaisesRegex(TargetError, "over-mounted ancestor"):
+            find_mount(parse_mountinfo(STACKED_ANCESTOR), b"/mnt/archive/photo.bin")
+
+    def test_the_rejection_names_the_covering_mount_point_and_ids(self) -> None:
+        with self.assertRaisesRegex(TargetError, "mount ids 109, 110"):
+            find_mount(parse_mountinfo(STACKED_ANCESTOR), b"/mnt/archive/photo.bin")
+
+    def test_a_unique_ancestor_chain_still_resolves(self) -> None:
+        chosen = find_mount(parse_mountinfo(MOUNTINFO), b"/mnt/archive/photo.bin")
+        self.assertIsNotNone(chosen)
+        self.assertEqual(chosen.mount_id, 200)
+
+
 class BindingCase(unittest.TestCase):
     def setUp(self) -> None:
         self.records = parse_mountinfo(MOUNTINFO)

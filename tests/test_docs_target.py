@@ -80,6 +80,7 @@ class DocsTargetCase(BaseCase):
             "must name the real mount point rather than a symlink to it",
             "never ranks stacked mounts by identifier or list order",
             "a path covered by more than one mount is refused as ambiguous",
+            "an over-mounted parent hides the bound archive below it",
             "read-only `eligible` audit behaves the same way",
             "replaced mid-run stops the confirmation",
             "rolled back completely so a failed mount leaves no export entry",

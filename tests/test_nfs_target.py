@@ -64,8 +64,8 @@ class MutableReader:
         self.records = [value]
 
     def stack(self, *records: MountRecord) -> None:
-        """Keep the bound mount and add mounts mounted over it."""
-        self.records = [self.records[0], *records]
+        """Add mounts that are mounted over the existing entries."""
+        self.records = [*self.records, *records]
 
     def __call__(self) -> list[MountRecord]:
         return list(self.records)
@@ -465,6 +465,51 @@ class NfsReconciliationCase(NfsCompositeCase):
             )
             reader.stack(covering)
             with self.assertRaisesRegex(TargetError, "covered by multiple mounts"):
+                session.revalidate()
+        finally:
+            session.close()
+
+
+    def test_over_mounted_ancestor_stops_confirmation(self) -> None:
+        from mdma.nfs_target import NfsMountSession
+
+        client = self.path("client")
+        os.makedirs(client)
+        bound = synthetic_mount(client)()[0]
+        # The parent mount of the bound archive ...
+        ancestor_root = MountRecord(
+            mount_id=bound.mount_id - 5,
+            parent_id=36,
+            device=bound.device,
+            root=b"/",
+            mount_point=os.fsencode(self.root),
+            mount_options=bound.mount_options,
+            filesystem_type=bound.filesystem_type,
+            source=b"root-server:/srv/root",
+            super_options=bound.super_options,
+        )
+        reader = MutableReader([ancestor_root, bound])
+        session = NfsMountSession(
+            self.profile(mount_path=client, server_root=client), reader
+        )
+        session.open()
+        try:
+            # ... is mounted over again by a mount with a SMALLER id. The bound
+            # entry keeps its unchanged identity below the hidden subtree, so
+            # only the ancestor chain reveals the over-mount.
+            covering = MountRecord(
+                mount_id=bound.mount_id - 6,
+                parent_id=36,
+                device=ancestor_root.device,
+                root=b"/",
+                mount_point=os.fsencode(self.root),
+                mount_options=bound.mount_options,
+                filesystem_type=bound.filesystem_type,
+                source=b"covering-server:/srv/covering",
+                super_options=bound.super_options,
+            )
+            reader.stack(covering)
+            with self.assertRaisesRegex(TargetError, "over-mounted ancestor"):
                 session.revalidate()
         finally:
             session.close()
