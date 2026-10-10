@@ -174,12 +174,15 @@ prüfung und Astra-Review. Der Leiter prüft die Commit-Autorisierung.
 2. Erhöhe vor jedem Commit-Auftrag den getrennten Commit-Zähler. Das Budget beträgt
    insgesamt vier Commit-Versuche und bleibt bei erneuter Implementierung erhalten.
 3. Übergib freigegebene Änderungen, Ausgangszustand, erwarteten Parent-Commit,
-   Prüfergebnis und `docs/commit_prompt.md`. DeepSeek darf nur diese Änderungen
-   gezielt stagen und committen, keine Codekorrekturen oder neuen Aufgaben.
+   Prüfergebnis und den [commit-Skill](../commit/SKILL.md). DeepSeek darf nur
+   bereits gestagte, freigegebene Änderungen committen, nichts selbst stagen
+   und keine Codekorrekturen oder neuen Aufgaben durchführen. Bei leerem
+   Staging abbrechen.
 4. Verlange Schutz aller fremden Indexeinträge und Arbeitsbaumänderungen. DeepSeek
    muss vor dem Commit die exakten vorgesehenen Commit-Inhalte gegen die Freigabe
-   prüfen und eine Git-Methode verwenden, die fremde staged Änderungen weder
-   übernimmt noch verliert. Ist keine sichere Trennung möglich, anhalten.
+   prüfen. Der gesamte Index muss den freigegebenen Commit-Inhalten entsprechen.
+   Bei fremden oder nicht freigegebenen Indexeinträgen anhalten; den Index nicht
+   umschreiben und keine Änderungen nachträglich stagen.
 5. Die Nachricht folgt dem gelesenen Commit-Prompt: englischer Conventional Commit,
    mindestens ein Absatz im Body, Zeilen möglichst höchstens 80 Zeichen. Die
    Anweisung zur reinen Nachricht gilt für den Commit-Text, nicht den Statusbericht.
