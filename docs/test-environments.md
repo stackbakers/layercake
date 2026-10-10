@@ -357,6 +357,52 @@ and states explicitly that **a VM stop is not physical-device power-loss
 proof**. Process-kill tests on the host are not a substitute and are never
 reported as this acceptance.
 
+### Recorded acceptance evidence
+
+The `verify-local-imports` task 4.4 acceptance was executed on 2026-10-10 in
+the container controller (`TEST_CONTROLLER=container`) against the persistent
+disposable power-loss guest. This is an environment-specific record; it is not
+a claim about the designated desktop host or any other machine.
+
+* Commands: `MDMA_VM_STATE=<state> make vm-provision`, then
+  `MDMA_VM_STATE=<state> make test-vm-powerloss` (both with
+  `TEST_CONTROLLER=container`), where `<state>` is the persistent VM state
+  directory.
+* Revision `d3a76a986e9aecfc499255b49926dc802ee47413`, `dirty=False`,
+  worktree content SHA-256
+  `02a760c71228a22aa91a30f35bb7762c229d94e9d7419fd7fbdd40d75453702d`.
+* Report (git-ignored):
+  `test-results/20261010T170913Z-6ec49309-powerloss/report.json`
+  (`mdma.testenv.report` v1; report `run_id` `20261010T170948Z-010f1a20`),
+  report.json SHA-256
+  `7f13625b21cc72ba778c245032806813b4b5c999d66843ba1e21fdc31c1409f1`;
+  `summary.txt` SHA-256
+  `1430931dd2dca27f5aa512cd4e09b2df8d657b8e86ff75fafa4153f5f40ae4f5`.
+* Outcome `success` (exit code 0); scenarios 4 passed, 0 failed, 0 skipped,
+  0 not run; cleanup `complete` (guest exit observed, disk locks released).
+* Interruption boundaries: `publication` (marker token `held`),
+  `target-receipt` (token `held`) and `local-commit` (token `exited`). Each
+  boundary proved a synchronized in-guest persistence barrier, an abrupt QEMU
+  stop with observed exit, a restart of the SAME persistent disks, and
+  independent recovery: source hashes unchanged, every pre-existing target
+  file unchanged, fresh `mdma verify` and `mdma resume` reconciliation.
+* Storage stack: QEMU with KVM and `cache=none`; disk images `os.qcow2`,
+  `destination.qcow2` and `state.qcow2` (all qcow2) attached in that order;
+  the guest target `/srv/mdma-target` is `/dev/vdb` (ext4), the guest state
+  `~/.local/state` is `/dev/vdc` (ext4) and the guest root is `/dev/vda1`
+  (ext4). The controller-side VM state directory is on ZFS.
+* Code binding: the installed guest `mdma` package source fingerprint
+  (SHA-256 over the sorted package `.py` files) is
+  `81f36351eb4509207f4dfb3182554def4a8a96bd0c04699cb343d0e757db19a1`,
+  equal to the current `src/mdma`; the installed wheel SHA-512 is
+  `dd238076207c0ccd50064e291b58e2a19703b47de22eb5c9104ebeae924e81f1c5e0965e2b0383828f6b4687df987f2b7982f05c4babc5b89d1a73251c998211`.
+* Environment: Debian 13 genericcloud guest (kernel
+  `6.12.111+deb13-cloud-amd64`), QEMU `10.0.13`, KVM; base image SHA-512
+  `f46f0671a6e5bdec5291ab8972bae2f10e5408c2f64a74078f11efc2f06a436a9d0313ed50e0472542eeabf780e9f7c792ac0a314c6c20507fcd9fd81b468c3d`.
+
+This record documents a VM stop, which is not physical-device power-loss
+proof.
+
 ## 6. Private D-Bus and Ubuntu desktop preparation
 
 * `make test-dbus` launches both an isolated session test bus

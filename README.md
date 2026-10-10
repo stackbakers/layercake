@@ -1,10 +1,12 @@
 # MDMA - Manage Digital Media Assets
 
-Read-only media discovery, grouping and deterministic import planning.
+Media discovery, grouping, deterministic import planning and verified
+local imports.
 
-- `src/mdma` - Python 3.11+ package with the `mdma` CLI (`scan`,
-  `import --dry-run`). Real imports are provided by a later change and fail
-  explicitly until then.
+- `src/mdma` - Python 3.11+ package and the `mdma` CLI. `scan` and
+  `import --dry-run` plan without writes; `init-target`, `doctor`, `import`,
+  `status` and `resume` provide verified imports with durable receipts and
+  crash recovery. `docs/mdma-cli.md` documents every command.
 - `legacy/mdma.sh` - the historical shell implementation, preserved
   byte-for-byte and never installed or invoked as a fallback.
 - `docs/profile-schema.md` - TOML profile schema, precedence and validation.

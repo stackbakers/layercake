@@ -30,4 +30,4 @@ Implementation prerequisites: `plan-media-import`. Read their implemented contra
 - [x] 4.1 Expose real import, status and resume with shared JSON/exit codes and progress events; verify status is historical and final inventory changes keep a job incomplete.
 - [x] 4.2 Implement independent-group continuation, cancellation and classified retries; verify integrity failures remain visible and cancellation waits for worker exit.
 - [x] 4.3 Run the shared local backend suite and subprocess-kill tests at every persistence boundary; verify no source mutations, overwrite or false confirmation occurs.
-- [ ] 4.4 Execute a VM abrupt-restart acceptance test on a disposable filesystem; record storage/environment details and do not equate process-kill tests with power-loss acceptance.
+- [x] 4.4 Execute a VM abrupt-restart acceptance test on a disposable filesystem; record storage/environment details and do not equate process-kill tests with power-loss acceptance.
