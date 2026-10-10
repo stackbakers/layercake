@@ -58,7 +58,10 @@ class PowerlossScenarioCase(BaseCase):
             )
         except vmenv.VmEnvironmentError as exc:
             raise _VmEnvironmentUnavailable(str(exc)) from exc
-        cls.ssh = powerloss._default_ssh(cls.environment)
+        # A plain function stored on the class would bind ``self`` when
+        # accessed via an instance; keep it as a staticmethod so
+        # ``self.ssh(command)`` calls it with the command only.
+        cls.ssh = staticmethod(powerloss._default_ssh(cls.environment))
         home = cls.ssh('printf %s "$HOME"')
         cls.home = home.stdout.strip() or "/home/mdmatest"
         cls.paths = powerloss.layout(
@@ -108,6 +111,31 @@ class PowerlossScenarioCase(BaseCase):
                 "client VM with the documented QEMU tooling first"
             ) from exc
 
+    def _prepare_source(self, boundary: str) -> str:
+        """Create a FRESH, not-yet-imported source fixture for this boundary.
+
+        Every scenario needs content that produces NEW target files: reusing
+        an already imported source would leave the harness without a new
+        path to observe (and the run would fail instead of proving the
+        interruption). Pre-existing target files stay untouched and serve
+        as the no-overwrite evidence.
+        """
+        source_dir = os.environ.get("MDMA_POWERLOSS_SOURCE")
+        if source_dir:
+            return source_dir
+        source_dir = f"{self.home}/powerloss-source-{boundary}"
+        media = f"{source_dir}/DCIM/{boundary}.ARW"
+        payload = f"powerloss-{boundary}-payload"
+        prepared = self.ssh(
+            f"rm -rf {source_dir} && mkdir -p {source_dir}/DCIM && "
+            f"printf '%s' '{payload}' > {media}"
+        )
+        if prepared.returncode != 0:
+            raise _VmEnvironmentUnavailable(
+                f"cannot prepare the {boundary} source fixture: {prepared.stderr.strip()}"
+            )
+        return source_dir
+
     # -- procedure driver ---------------------------------------------------
 
     def _procedure(self, boundary: str) -> dict:
@@ -115,15 +143,23 @@ class PowerlossScenarioCase(BaseCase):
         marker_dir = os.environ.get(
             "MDMA_POWERLOSS_MARKER_DIR", os.path.join(self.paths["base"], "markers")
         )
-        source_dir = os.environ.get(
-            "MDMA_POWERLOSS_SOURCE", f"{self.home}/source"
-        )
+        source_dir = self._prepare_source(boundary)
         import_log = f"{self.paths['results_dir']}/import-{boundary}-{run_id}.log"
+        harness_log = f"{self.paths['results_dir']}/harness-{boundary}-{run_id}.log"
         self.ssh(f"mkdir -p {self.paths['results_dir']} {marker_dir}")
-        start_command = (
-            f"{self.home}/powerloss-harness.sh {run_id} {source_dir} {marker_dir} "
-            f"{self.environment.client.mount} {import_log} -- "
-            f"{self.home}/venv/bin/mdma import {source_dir} --profile powerloss --json"
+        # The harness must run ASYNCHRONOUSLY: it holds the guest at the
+        # selected boundary so the controller's abrupt stop interrupts a
+        # genuinely in-flight import instead of one that already finished.
+        start_command = powerloss.harness_start_command(
+            harness=f"{self.home}/powerloss-harness.sh",
+            run_id=run_id,
+            boundary=boundary,
+            source=source_dir,
+            marker_dir=marker_dir,
+            target=self.environment.client.mount,
+            import_log=import_log,
+            harness_log=harness_log,
+            mdma=f"{self.home}/venv/bin/mdma",
         )
         result = powerloss.run_procedure(
             self.environment,

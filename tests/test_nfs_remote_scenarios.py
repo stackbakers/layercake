@@ -155,21 +155,24 @@ class RemoteNfsScenarioCase(BaseCase):
             config=self.wrong_config_path if wrong_mapping else self.config_path,
         )
 
-    def _find_landed_relative_path(self, name: str) -> str:
-        """Locate a landed file through the CLIENT view of the archive.
-
-        The server archive path is not visible on the client, so the
-        relative path is determined through the client's mount and then
-        mapped onto the server-side archive before server operations.
-        """
+    def _media_relative_paths(self) -> set[str]:
+        """Relative media paths as seen through the CLIENT mount."""
         mount = self.environment.client.mount
         result = self.nfs.run_on_client(
-            f"find '{mount}' -name '{name}' -type f -not -path '*/.mdma/*' | head -n 1"
+            f"find '{mount}' -type f -not -path '*/.mdma/*' -printf '%P\\n' 2>/dev/null | sort"
         )
-        found = result.stdout.strip()
-        if not found:
-            return ""
-        return found[len(mount):].lstrip("/")
+        return {line for line in result.stdout.splitlines() if line}
+
+    def _newly_landed_relative_path(self, before: set[str]) -> str:
+        """The ONE media file this import added, determined by a diff.
+
+        The naming scheme adds timestamps, so the original source name is
+        not the landed name; the actual saved relative path is determined
+        through the client's view and then mapped onto the server archive.
+        """
+        new = sorted(self._media_relative_paths() - before)
+        self.assertEqual(len(new), 1, f"expected exactly one new media file, got {new}")
+        return new[0]
 
     def _server_path_for(self, relative: str) -> str:
         return f"{self.environment.server.archive.rstrip('/')}/{relative}"
@@ -227,12 +230,12 @@ class RemoteNfsScenarioCase(BaseCase):
         source = f"{self.home}/corruption-source"
         self.nfs.run_on_client(f"mkdir -p '{source}/DCIM'")
         self.nfs.run_on_client(f"printf corruptible > '{source}/DCIM/BIG.ARW'")
+        before = self._media_relative_paths()
         imported = self._mdma("import", source)
         self.assertEqual(imported.returncode, 0, imported.stderr)
         job_id = json.loads(imported.stdout)["job_id"]
 
-        relative = self._find_landed_relative_path("BIG.ARW")
-        self.assertTrue(relative, "the imported file must be present through the client view")
+        relative = self._newly_landed_relative_path(before)
         corrupted = nfs_scenarios.same_size_corruption_scenario(
             self.environment,
             self._server_path_for(relative),

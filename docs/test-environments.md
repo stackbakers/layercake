@@ -171,12 +171,16 @@ real acceptance counts.
   installation into `~/venv`. mdma never runs as root.
 * `infra/vm/powerloss-harness.sh` - the in-guest boundary harness for the
   abrupt-restart procedure (shipped into the guest by the suite, or copied
-  manually). It runs the import in the background and writes RUN-SCOPED
-  markers under `<marker-dir>/<run-id>/` (`publication` when the first
-  media file lands, `target-receipt` when the first receipt appears,
-  `local-commit` when the import exits, plus the extracted `job-id`); it
-  clears its own marker directory first so a leftover marker can never be
-  mistaken for the current run.
+  manually). It is started ASYNCHRONOUSLY (`nohup ... &`) with the
+  selected boundary and proves a **confirmed barrier**: it captures the
+  job id DURABLY and early from the persistent state database (so
+  recovery works even when the import is stopped before the CLI can print
+  its JSON result), snapshots the existing archive content (only files NEW
+  to this import count), stops the import (`SIGSTOP`) on detection and
+  CONFIRMS the stopped state from `/proc`. Only then does it write the
+  run-scoped marker with the confirmation token (`held`, or `exited` for
+  `local-commit`) and hold the guest in exactly that state; an import that
+  already exited yields an `.unconfirmed` note and no acceptable marker.
 * Run manifest: the operator or controller writes an environment manifest
   (`mdma.vmenv.manifest`) with both guests' SSH endpoints, the matching
   test identity and `designated_disposable: true`; point
@@ -186,19 +190,23 @@ real acceptance counts.
 Suites then run real scenarios from the controller (outside the guests):
 missing/replaced mounts, wrong route mapping, rejected soft mounts,
 same-size server corruption, SSH loss and a **real hard-mount outage**
-(server vCPUs frozen via QMP while a worker is on the mount). Result
-locations are always mapped between the client view and the server
-archive: the relative path is determined through the client's mount and
-then addressed on the server. The hard-mount outage check requires a real
-worker that is demonstrably BLOCKED while the server is frozen (a worker
-that finishes early never depended on the mount), then requires its exit
-after connectivity returns, an acceptable EXIT CODE and a successful
-fresh verification; a still-pending worker retains ownership and fails
-the recovery check instead of being assumed to have stopped. The soft-mount
-scenario creates a real soft mount and requires mdma to reject it FOR THE
-SOFT POLICY - a failed mount attempt or an unrelated rejection fails
-acceptance. The controller stays responsive, source claims are retained,
-and confirmation is withheld until the worker exit is proven.
+(server vCPUs frozen via QMP while a worker is on the mount). The
+**missing-mount** scenario really unmounts the client mount, proves its
+absence and requires mdma to reject the target (export-only manipulation
+would test stale handles instead); the mount is restored afterwards. The
+landed archive file for the corruption check is determined by an actual
+before/after diff through the client's mount (the naming scheme adds
+timestamps) and then mapped onto the server archive. The hard-mount
+outage check requires a real worker that is demonstrably BLOCKED while
+the server is frozen (a worker that finishes early never depended on the
+mount), then requires its exit after connectivity returns, an acceptable
+EXIT CODE and a successful fresh verification; a still-pending worker
+retains ownership and fails the recovery check instead of being assumed
+to have stopped. The soft-mount scenario creates a real soft mount and
+requires mdma to reject it FOR THE SOFT POLICY - a failed mount attempt or
+an unrelated rejection fails acceptance. The controller stays responsive,
+source claims are retained, and confirmation is withheld until the worker
+exit is proven.
 
 Host prerequisites: any Linux virtualization on the operator's host -
 default examples use QEMU/KVM, manual setup for libvirt or equivalent
@@ -224,10 +232,13 @@ retention reporting).
    QEMU tooling launches it; the suite reattaches via
    `MDMA_POWERLOSS_GUEST`, default `powerloss`), keeps its handle across
    all boundary scenarios (so the restarted guest's disk locks are never
-   orphaned) and starts the shipped harness, which writes the run-scoped
-   boundary marker on the persistent disk - an unobserved or stale marker
-   is reported as failed, never assumed. Hash measurements that fail are
-   rejected instead of being read as "no files".
+   orphaned) and starts the shipped harness per boundary with a FRESH
+   source fixture (an already imported source would produce no new target
+   file); existing target files stay untouched as the no-overwrite
+   evidence. A boundary is accepted only with the harness's confirmation
+   token - an unobserved, unconfirmed or stale marker fails instead of
+   being assumed. Hash measurements that fail are rejected instead of
+   being read as "no files".
 3. The controller abruptly kills the guest QEMU process (no guest
    shutdown), observes its exit and restarts the SAME persistent disks
    from the recorded command line.

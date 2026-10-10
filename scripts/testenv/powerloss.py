@@ -202,9 +202,30 @@ def _remote_sha256(ssh, base_dir: str) -> tuple[bool, dict[str, str]]:
     return True, hashes
 
 
-def _remote_job_id(ssh, import_log: str) -> str | None:
+#: Confirmation token the harness writes into an ACCEPTED marker. A marker
+#: without it (or an `.unconfirmed` note) is rejected: the run was not
+#: provably interrupted at the boundary.
+HELD = "held"
+EXITED = "exited"
+
+
+def _remote_marker(ssh, path: str) -> list[str]:
+    """Read a marker file from the guest; empty list when absent."""
     from mdma.ssh_target import posix_quote
 
+    result = ssh(f"cat -- {posix_quote(path).decode()} 2>/dev/null")
+    if result.returncode != 0 or not (result.stdout or "").strip():
+        return []
+    return (result.stdout or "").splitlines()
+
+
+def _remote_job_id(ssh, import_log: str, marker_dir: str, run_id: str) -> str | None:
+    from mdma.ssh_target import posix_quote
+
+    marker_job = marker_path(marker_dir, "job-id", run_id)
+    captured = _remote_marker(ssh, marker_job)
+    if captured and captured[0].strip():
+        return captured[0].strip()
     quoted = posix_quote(import_log).decode()
     result = ssh(f"grep -o '\"job_id\": *\"[^\"]*\"' {quoted} 2>/dev/null | tail -n 1")
     line = (result.stdout or "").strip()
@@ -289,10 +310,14 @@ def run_procedure(
             boundary, handle, results, "pre-state measurement failed", run_id
         )
 
-    # 3. The marker path belongs to THIS run only; stale markers are removed
-    #    so an earlier run can never be mistaken for the current boundary.
+    # 3. The marker path belongs to THIS run only; stale markers and notes
+    #    are removed so an earlier run can never be mistaken for the current
+    #    boundary observation.
     marker = marker_path(marker_dir, boundary, run_id)
-    ssh(f"rm -f {marker} {marker_path(marker_dir, 'job-id', run_id)}")
+    ssh(
+        f"rm -f {marker} {marker}.unconfirmed "
+        f"{marker_path(marker_dir, 'job-id', run_id)}"
+    )
 
     # 4. Start the import through the shipped harness (writes the marker).
     started = ssh(start_command, timeout=60.0)
@@ -306,30 +331,50 @@ def run_procedure(
         )
         return _procedure_result(boundary, handle, results, "import start failed", run_id)
 
-    # 5. Observe the REAL, run-scoped boundary marker; never assert blindly.
+    # 5. Observe the REAL, run-scoped boundary marker and require its
+    #    CONFIRMATION token: the harness writes it only after it proved the
+    #    import stopped at the boundary. An unconfirmed note is rejected.
+    expected_token = EXITED if boundary == "local-commit" else HELD
+    unconfirmed = marker_path(marker_dir, f"{boundary}.unconfirmed", run_id)
     deadline = clock() + poll_timeout
-    observed = False
+    marker_lines: list[str] = []
     while clock() < deadline:
-        if ssh(f"test -f {marker}").returncode == 0:
-            observed = True
+        marker_lines = _remote_marker(ssh, marker)
+        if marker_lines:
+            break
+        if _remote_marker(ssh, unconfirmed):
+            marker_lines = []
             break
         time.sleep(poll_interval)
+    token = marker_lines[1].strip() if len(marker_lines) > 1 else ""
+    confirmed = bool(marker_lines) and token == expected_token
+    detail = (
+        f"marker {marker} observed with confirmed token '{token}' for run {run_id}"
+        if confirmed
+        else (
+            f"marker {marker} carried token '{token or 'none'}' instead of "
+            f"'{expected_token}'; the interrupt at the boundary is unproven"
+        )
+    )
     results.append(
         scenario(
             f"powerloss.boundary:{boundary}",
-            "passed" if observed else "failed",
-            f"marker {marker} observed for run {run_id}"
-            if observed
-            else f"marker {marker} was never observed for run {run_id}",
+            "passed" if confirmed else "failed",
+            detail,
         )
     )
-    if not observed:
+    if not confirmed:
         # No fabricated progress: stop the guest, keep ambiguity documented.
         stop = qemu.abrupt_stop(handle.pid)
         if stop["exit_observed"]:
             handle.release_locks()
         return _procedure_result(
-            boundary, handle, results, "boundary not observed", run_id
+            boundary,
+            handle,
+            results,
+            f"boundary not confirmed (token '{token or 'none'}'): the interrupt "
+            "at the boundary is unproven",
+            run_id,
         )
 
     # 6. Abrupt stop WITHOUT guest shutdown; exit must be proven.
@@ -406,7 +451,7 @@ def run_procedure(
         )
     )
 
-    job_id = _remote_job_id(ssh, import_log)
+    job_id = _remote_job_id(ssh, import_log, marker_dir, run_id)
     if not job_id:
         results.append(
             scenario(
@@ -454,6 +499,54 @@ def finish(handle: qemu.GuestHandle, *, state_root: str = qemu.STATE_ROOT) -> di
             [] if stop["exit_observed"] else [f"guest {handle.guest.name} pid {handle.pid}"]
         ),
     }
+
+
+def harness_start_command(
+    *,
+    harness: str,
+    run_id: str,
+    boundary: str,
+    source: str,
+    marker_dir: str,
+    target: str,
+    import_log: str,
+    harness_log: str,
+    mdma: str = "~/venv/bin/mdma",
+) -> str:
+    """Build the ASYNCHRONOUS harness command for one boundary.
+
+    The harness must be started in the background: it holds the guest at
+    the selected boundary so the controller's abrupt stop interrupts a
+    genuinely in-flight import. A synchronous invocation would block the
+    controller until the import finished and then "interrupt" a completed
+    run.
+    """
+    if boundary not in BOUNDARIES:
+        raise PowerlossEnvironmentError(
+            f"unknown boundary {boundary!r}; expected one of {', '.join(BOUNDARIES)}"
+        )
+    from mdma.ssh_target import posix_quote
+
+    def q(value: str) -> str:
+        return posix_quote(value).decode("ascii")
+
+    argv = [
+        q(harness),
+        q(run_id),
+        q(boundary),
+        q(source),
+        q(marker_dir),
+        q(target),
+        q(import_log),
+        "--",
+        q(mdma),
+        "import",
+        q(source),
+        "--profile",
+        "powerloss",
+        "--json",
+    ]
+    return "nohup " + " ".join(argv) + f" > {q(harness_log)} 2>&1 & echo $!"
 
 
 def _procedure_result(

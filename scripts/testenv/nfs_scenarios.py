@@ -92,33 +92,52 @@ def verify_mount_identity(identity: dict, *, mount: str) -> dict:
     return scenario(f"nfs.mount-identity:{mount}", "passed", identity["source"])
 
 
-def missing_mount_scenario(environment: vmenv.VmEnvironment, mdma_target_probe) -> dict:
-    """The mount disappears: mdma must withhold confirmation."""
+def missing_mount_scenario(
+    environment: vmenv.VmEnvironment, mdma_target_probe
+) -> dict:
+    """The CLIENT mount is gone: mdma must withhold confirmation.
+
+    The scenario really removes the client mount (controlled umount),
+    proves its absence and then requires mdma to reject the target. It
+    restores the mount afterwards. Export-only manipulation would test
+    stale handles, not a missing mount, and is deliberately not used.
+    """
     mount = environment.client.mount
-    removed = _server_command(
-        environment,
-        "mv /etc/exports.d/mdma-test-server.exports "
-        "/etc/exports.d/mdma-test-server.exports.hidden && exportfs -ra",
-    )
-    if removed.returncode != 0:
-        raise ScenarioError(f"cannot remove the test export: {removed.stderr.strip()}")
+    server_root = environment.server.archive
+    unmounted = _client_command(environment, f"umount {mount}")
+    if unmounted.returncode != 0:
+        return scenario(
+            "nfs.mount-missing",
+            "failed",
+            "precondition missing: the client mount could not be unmounted "
+            f"({(unmounted.stderr or '').strip()[-200:]})",
+        )
     try:
+        absent = _client_command(environment, f"findmnt -kn -- {mount}")
+        if absent.returncode == 0 and absent.stdout.strip():
+            return scenario(
+                "nfs.mount-missing",
+                "failed",
+                f"the mount {mount} is still present after unmounting",
+            )
         result = mdma_target_probe()
         withheld = result.returncode != 0
         return scenario(
             "nfs.mount-missing",
             "passed" if withheld else "failed",
-            "mdma withholds confirmation without the mount"
+            "mdma withholds confirmation with the client mount removed"
             if withheld
-            else "mdma reported success without the mount",
+            else "mdma reported success although the client mount was removed",
         )
     finally:
-        _server_command(
-            environment,
-            "mv /etc/exports.d/mdma-test-server.exports.hidden "
-            "/etc/exports.d/mdma-test-server.exports && exportfs -ra",
-        )
-        _client_command(environment, f"mount -i {mount} 2>/dev/null || true")
+        # Controlled restore: remount the same export at the same path.
+        remount = f"mount -t nfs4 -o vers=4.2,hard {environment.server.host}:{server_root} {mount}"
+        _client_command(environment, remount)
+        restored = _client_command(environment, f"findmnt -kn -- {mount}")
+        if restored.returncode != 0 or not restored.stdout.strip():
+            raise ScenarioError(
+                f"the client mount {mount} could not be restored after the scenario"
+            )
 
 
 def wrong_mapping_scenario(environment: vmenv.VmEnvironment, mdma_target_probe) -> dict:
@@ -219,14 +238,30 @@ def hard_mount_outage_scenario(
     """
     results: list[dict] = []
     qemu.qmp_suspend(server_qmp)
-    worker = worker_command()
-    blocked_deadline = clock() + block_seconds
+    blocked = False
+    returncode: int | None = None
+    worker_exited = False
     try:
+        # The worker starts INSIDE the protected block: a failure here must
+        # never leave the server suspended.
+        worker = worker_command()
+        blocked_deadline = clock() + block_seconds
         while clock() < blocked_deadline:
             if worker.poll_fn():
                 break
             sleep(0.2)
         blocked = not worker.poll_fn()
+        if blocked:
+            # Restore connectivity while the worker is still blocked.
+            qemu.qmp_resume(server_qmp)
+            deadline = clock() + recovery_timeout
+            while clock() < deadline:
+                if worker.poll_fn():
+                    break
+                sleep(0.5)
+            worker_exited = worker.poll_fn()
+            if worker_exited:
+                returncode = worker.result().returncode
     finally:
         # Always restore connectivity, even on unexpected errors.
         try:
@@ -254,12 +289,7 @@ def hard_mount_outage_scenario(
     if not blocked:
         return _outage_result(results, "no blocking observed during the outage")
 
-    deadline = clock() + recovery_timeout
-    while clock() < deadline:
-        if worker.poll_fn():
-            break
-        sleep(0.5)
-    if not worker.poll_fn():
+    if not worker_exited:
         results.append(
             scenario(
                 "nfs.hard-mount-outage:worker-exit",
@@ -271,9 +301,10 @@ def hard_mount_outage_scenario(
         )
         return _outage_result(results, "worker still pending after the outage")
 
-    returncode = worker.result().returncode
     results.append(
-        scenario("nfs.hard-mount-outage:worker-exit", "passed", f"worker exited (rc={returncode})")
+        scenario(
+            "nfs.hard-mount-outage:worker-exit", "passed", f"worker exited (rc={returncode})"
+        )
     )
     results.append(
         scenario(

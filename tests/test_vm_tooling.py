@@ -555,6 +555,76 @@ class NfsOutageScenarioCase(BaseCase):
         self.assertEqual(result["status"], "failed")
         self.assertEqual(statuses["nfs.hard-mount-outage:recovery"], "failed")
 
+    def test_worker_start_failure_still_resumes_the_server(self) -> None:
+        resumed: list[str] = []
+
+        def exploding_worker():
+            raise OSError("cannot spawn the worker")
+
+        with patch.object(nfs_scenarios.qemu, "qmp_suspend"), patch.object(
+            nfs_scenarios.qemu, "qmp_resume", side_effect=lambda socket: resumed.append(socket)
+        ):
+            with self.assertRaises(OSError):
+                nfs_scenarios.hard_mount_outage_scenario(
+                    self._environment(), "/run/server.qmp", exploding_worker
+                )
+        # A failed worker start must NEVER leave the server frozen.
+        self.assertEqual(resumed, ["/run/server.qmp"])
+
+    # -- missing mount -----------------------------------------------------
+
+    def test_missing_mount_removes_and_restores_the_client_mount(self) -> None:
+        calls: list[str] = []
+
+        def fake_client_command(_environment, command, timeout=30.0):
+            calls.append(command)
+            if command.startswith("umount"):
+                return subprocess.CompletedProcess([], 0, "", "")
+            if command.startswith("findmnt -kn -- "):
+                # After the umount the mount is absent; after the remount it
+                # is present again (the check runs twice).
+                present = sum(1 for c in calls if c.startswith("findmnt")) > 1
+                return subprocess.CompletedProcess(
+                    [], 0 if present else 1, "nfs4 rw,hard\n" if present else "", ""
+                )
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        rejected = subprocess.CompletedProcess([], 2, "", "mount missing")
+        with patch.object(
+            nfs_scenarios, "_client_command", side_effect=fake_client_command
+        ):
+            result = nfs_scenarios.missing_mount_scenario(
+                self._environment(), lambda: rejected
+            )
+        self.assertEqual(result["status"], "passed", result["detail"])
+        self.assertTrue(any(command.startswith("umount") for command in calls))
+        self.assertTrue(any(command.startswith("mount -t nfs4") for command in calls))
+
+    def test_missing_mount_fails_when_the_export_cannot_be_unmounted(self) -> None:
+        failure = subprocess.CompletedProcess([], 1, "", "target is busy")
+        with patch.object(nfs_scenarios, "_client_command", return_value=failure):
+            result = nfs_scenarios.missing_mount_scenario(
+                self._environment(), lambda: subprocess.CompletedProcess([], 0, "", "")
+            )
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("precondition", result["detail"])
+
+    def test_missing_mount_fails_when_the_mount_survives_and_mdma_succeeds(self) -> None:
+        def fake_client_command(_environment, command, timeout=30.0):
+            if command.startswith("findmnt"):
+                return subprocess.CompletedProcess([], 0, "nfs4 rw,hard\n", "")
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        success = subprocess.CompletedProcess([], 0, "{}", "")
+        with patch.object(
+            nfs_scenarios, "_client_command", side_effect=fake_client_command
+        ):
+            result = nfs_scenarios.missing_mount_scenario(
+                self._environment(), lambda: success
+            )
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("still present", result["detail"])
+
 
 class PowerlossProcedureCase(BaseCase):
     """The procedure observes real markers and verifies recovery."""
@@ -567,10 +637,35 @@ class PowerlossProcedureCase(BaseCase):
         verify_rc: int = 0,
         measure_ok: bool = True,
         job_id: str = "job-1",
+        token: str = "held",
+        unconfirmed: bool = False,
+        job_id_via_marker_dir: bool = True,
     ):
+        """Fake guest transport with the harness marker contract.
+
+        Markers carry the confirmation token on their second line; the
+        job id is read from the run-scoped marker directory (captured
+        durably before the boundary) with the import log as fallback.
+        """
+
         def ssh(command: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
             if command.startswith("rm -f "):
                 return subprocess.CompletedProcess([], 0, "", "")
+            if command.startswith("cat -- "):
+                path = command[len("cat -- "):].split(" 2>/dev/null")[0].strip().strip("'")
+                if path.endswith(".unconfirmed"):
+                    if unconfirmed:
+                        return subprocess.CompletedProcess([], 0, "run\nunconfirmed\n", "")
+                    return subprocess.CompletedProcess([], 1, "", "")
+                if path.endswith("/job-id"):
+                    if job_id_via_marker_dir and job_id:
+                        return subprocess.CompletedProcess([], 0, f"{job_id}\n", "")
+                    return subprocess.CompletedProcess([], 1, "", "")
+                if not marker_seen:
+                    return subprocess.CompletedProcess([], 1, "", "")
+                return subprocess.CompletedProcess(
+                    [], 0, f"run-1\n{token}\nnew media file: ./x.ARW\n", ""
+                )
             if command.startswith("test -f "):
                 return subprocess.CompletedProcess([], 0 if marker_seen else 1, "", "")
             if "sha256sum" in command:
@@ -704,6 +799,63 @@ class PowerlossProcedureCase(BaseCase):
         self.assertEqual(statuses["powerloss.guest-live:publication"], "failed")
         self.assertEqual(result["status"], "incomplete")
 
+    def test_unconfirmed_marker_is_rejected(self) -> None:
+        """A marker without the confirmation token proves no interrupt."""
+        handle, child = self._running_handle()
+        try:
+            result = self._procedure(
+                handle,
+                self._fake_ssh(token="unconfirmed", unconfirmed=True),
+                lambda: handle,
+            )
+        finally:
+            qemu.abrupt_stop(child.pid)
+            child.wait(timeout=10)
+        statuses = {s["id"]: s["status"] for s in result["scenarios"]}
+        self.assertEqual(statuses["powerloss.boundary:publication"], "failed")
+        self.assertEqual(result["status"], "incomplete")
+        self.assertIn("unproven", result["detail"])
+        # No recovery claim may follow an unconfirmed boundary.
+        self.assertNotIn("powerloss.restart:publication", statuses)
+
+    def test_local_commit_boundary_requires_the_exited_token(self) -> None:
+        handle, child = self._running_handle()
+        try:
+            result = self._procedure(
+                handle,
+                self._fake_ssh(token="exited"),
+                lambda: handle,
+                boundary="local-commit",
+            )
+        finally:
+            qemu.abrupt_stop(child.pid)
+            child.wait(timeout=10)
+        statuses = {s["id"]: s["status"] for s in result["scenarios"]}
+        self.assertEqual(statuses["powerloss.boundary:local-commit"], "passed")
+
+    def test_job_id_is_taken_from_the_marker_directory_before_the_log(self) -> None:
+        """Recovery must not depend on the CLI's end-of-run JSON output."""
+        handle, child = self._running_handle()
+        seen: list[str] = []
+        base_ssh = self._fake_ssh(job_id="job-durable")
+
+        def ssh(command: str, timeout: float = 120.0):
+            seen.append(command)
+            return base_ssh(command, timeout)
+
+        try:
+            result = self._procedure(handle, ssh, lambda: handle)
+        finally:
+            qemu.abrupt_stop(child.pid)
+            child.wait(timeout=10)
+        statuses = {s["id"]: s["status"] for s in result["scenarios"]}
+        self.assertEqual(statuses["powerloss.recovery:fresh-verification"], "passed")
+        self.assertTrue(any("job-id" in command for command in seen), seen)
+        # The durable job id (marker directory) was used for verification.
+        self.assertTrue(
+            any("mdma verify job-durable" in command for command in seen), seen
+        )
+
     def test_failed_hash_measurements_never_prove_an_unchanged_source(self) -> None:
         handle, child = self._running_handle()
         try:
@@ -760,8 +912,11 @@ class PowerlossProcedureCase(BaseCase):
         def ssh(command: str, timeout: float = 120.0):
             seen.append(command)
             if command.startswith("test -f "):
-                # The stale marker is NOT at the current run's path, so the
-                # boundary is never observed for this run.
+                # The stale marker is NOT at the current run's path.
+                return subprocess.CompletedProcess([], 1, "", "")
+            if command.startswith("cat -- ") and "current-run" in command:
+                # Reading the current run's marker finds nothing either: the
+                # observation must never fall back to a stale run.
                 return subprocess.CompletedProcess([], 1, "", "")
             return base_ssh(command, timeout)
 
@@ -790,6 +945,53 @@ class ObjectEnvironment:
 
 
 class PowerlossHelperCase(BaseCase):
+    def test_harness_start_command_is_asynchronous_and_carries_the_boundary(self) -> None:
+        command = powerloss.harness_start_command(
+            harness="/home/t/powerloss-harness.sh",
+            run_id="run-1",
+            boundary="target-receipt",
+            source="/home/t/source",
+            marker_dir="/data/markers",
+            target="/mnt/archive",
+            import_log="/data/import.log",
+            harness_log="/data/harness.log",
+            mdma="/home/t/venv/bin/mdma",
+        )
+        # Backgrounded: the controller must not block until the import ends.
+        self.assertTrue(command.startswith("nohup "))
+        self.assertTrue(command.endswith("& echo $!"))
+        self.assertIn("'target-receipt'", command)
+        self.assertIn(" import ", command)
+        self.assertIn("/home/t/source", command)
+        with self.assertRaises(powerloss.PowerlossEnvironmentError):
+            powerloss.harness_start_command(
+                harness="h",
+                run_id="r",
+                boundary="not-a-boundary",
+                source="s",
+                marker_dir="m",
+                target="t",
+                import_log="l",
+                harness_log="hl",
+            )
+
+    def test_static_ssh_helper_is_not_bound_to_the_instance(self) -> None:
+        """A runner stored via staticmethod receives the command only."""
+        calls: list[tuple] = []
+
+        def runner(command: str, timeout: float = 120.0):
+            calls.append((command, timeout))
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        class Holder:
+            ssh = staticmethod(runner)
+
+            def use(self):
+                return self.ssh("echo $HOME")
+
+        self.assertEqual(Holder().use().returncode, 0)
+        self.assertEqual(calls, [("echo $HOME", 120.0)])
+
     def test_layout_rejects_ephemeral_storage(self) -> None:
         paths = powerloss.layout("/tmp", "ephemeral")
         with self.assertRaises(powerloss.PowerlossEnvironmentError) as ctx:
