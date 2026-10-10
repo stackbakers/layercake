@@ -1,8 +1,8 @@
 {
   "name": "mdma (controller)",
   "dockerComposeFile": [
-    "../docker-compose.yml",
-    "../docker-compose.controller.yml"
+    "../../docker-compose.yml",
+    "../../docker-compose.controller.yml"
   ],
   "service": "mdma",
   "runServices": [

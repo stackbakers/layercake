@@ -9,13 +9,35 @@ ARG BASE_IMAGE=mdma-dev:latest
 FROM ${BASE_IMAGE}
 
 USER root
+# Official Docker CLI and plugins; the controller uses the supplied host daemon.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-    docker.io \
-    docker-compose-v2 \
+    ca-certificates \
+    curl \
+    && install -m 0755 -d /etc/apt/keyrings \
+    && curl -fsSL https://download.docker.com/linux/debian/gpg \
+        -o /etc/apt/keyrings/docker.asc \
+    && chmod a+r /etc/apt/keyrings/docker.asc \
+    && . /etc/os-release \
+    && printf '%s\n' \
+        'Types: deb' \
+        'URIs: https://download.docker.com/linux/debian' \
+        "Suites: ${VERSION_CODENAME}" \
+        'Components: stable' \
+        "Architectures: $(dpkg --print-architecture)" \
+        'Signed-By: /etc/apt/keyrings/docker.asc' \
+        > /etc/apt/sources.list.d/docker.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+    docker-ce-cli \
+    docker-buildx-plugin \
+    docker-compose-plugin \
     qemu-system-x86 \
     qemu-utils \
     ipxe-qemu \
+    && docker --version \
+    && docker buildx version \
+    && docker compose version \
     && rm -rf /var/lib/apt/lists/*
 
 USER vscode
