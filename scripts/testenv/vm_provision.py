@@ -315,13 +315,17 @@ def provision(root: Path) -> None:
             raise ProvisionError(f"missing {binary}; rebuild the controller tools image")
     base = image(root)
     handles = []
-    server_restarted = False
+    # Record the dependent restart BEFORE replacing the server. A failed or
+    # interrupted run must leave enough state for the next run to reconnect.
+    reconnect_pending = root / "nfs-client-reconnect.pending"
     try:
         for role in NAMES:
             existing = qemu.load_manifest(role, str(root))
             was_running = bool(existing and existing.pid and qemu._pid_alive(existing.pid))
+            if role == "nfs-server" and not was_running:
+                reconnect_pending.touch()
             if (
-                role == "nfs-client" and server_restarted
+                role == "nfs-client" and reconnect_pending.exists()
                 and existing and existing.pid and qemu._pid_alive(existing.pid)
             ):
                 # The socket netdev cannot reconnect to a replaced server.
@@ -353,9 +357,9 @@ def provision(root: Path) -> None:
                 argv += ["-serial", f"file:{root / role / 'console.log'}"]
                 handle = qemu.launch(guest, state_root=str(root), qemu_argv=argv)
                 print(f"{role}: KVM guest started", flush=True)
-            if role == "nfs-server":
-                server_restarted = not was_running
             handles.append(handle)
+            if role == "nfs-client":
+                reconnect_pending.unlink(missing_ok=True)
         for role in NAMES:
             wait_ready(root, role)
         for role in ("nfs-server", "nfs-client"):

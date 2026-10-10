@@ -182,6 +182,9 @@ After a server restart, NFSv4 recovery can hold writes for its default
 90-second grace period; target initialization allows up to five minutes.
 If only the server has stopped, provisioning also restarts the dependent
 client on its existing disks to restore the private socket connection.
+A pending client restart is recorded before replacing the server and cleared
+only after the client is running again, so an interrupted provisioning run
+can complete the reconnection on its next attempt.
 Live guests are matched against their executable, complete command and
 recorded process generation before adoption or interruption; uncertain
 ownership preserves the process and storage. Verified legacy manifests

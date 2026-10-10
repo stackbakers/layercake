@@ -85,6 +85,75 @@ class VmProvisionCase(unittest.TestCase):
         )
         self.assertEqual(records["nfs-client"].disks, ["nfs-client.qcow2"])
 
+    def test_interrupted_reconnection_is_completed_on_retry(self):
+        for failure in ("before_stop", "after_stop"):
+            with self.subTest(failure=failure):
+                self._assert_interrupted_reconnection(failure)
+
+    def _assert_interrupted_reconnection(self, failure):
+        from dataclasses import replace
+
+        with tempfile.TemporaryDirectory() as directory:
+            records = {
+                role: qemu.GuestRecord(
+                    name=role, pid=number, argv=["qemu"], disks=[role + ".qcow2"]
+                )
+                for number, role in enumerate(vm_provision.NAMES, 100)
+            }
+            alive = {100: False, 101: True, 102: True}
+            interrupted = False
+
+            def attach(name, **kwargs):
+                nonlocal interrupted
+                if name == "nfs-client" and failure == "before_stop" and not interrupted:
+                    interrupted = True
+                    raise qemu.DiskBusy("client disk temporarily locked")
+                return qemu.GuestHandle(records[name], [])
+
+            def stop(pid, *, guest):
+                alive[pid] = False
+                return {"exit_observed": True}
+
+            def restart(name, **kwargs):
+                nonlocal interrupted
+                if name == "nfs-client" and failure == "after_stop" and not interrupted:
+                    interrupted = True
+                    raise qemu.VmError("client launch interrupted")
+                records[name] = replace(records[name], pid=records[name].pid + 10)
+                alive[records[name].pid] = True
+                return qemu.GuestHandle(records[name], [])
+
+            with (
+                patch.object(vm_provision, "image", return_value=Path(directory) / "base"),
+                patch.object(qemu, "load_manifest", side_effect=lambda name, root: records[name]),
+                patch.object(qemu, "_pid_alive", side_effect=lambda pid: alive[pid]),
+                patch.object(qemu, "reattach", side_effect=attach),
+                patch.object(qemu, "abrupt_stop", side_effect=stop) as stopping,
+                patch.object(qemu, "relaunch", side_effect=restart) as restarting,
+                patch.object(
+                    vm_provision, "wait_ready", side_effect=vm_provision.ProvisionError("ready")
+                ),
+            ):
+                with self.assertRaises(qemu.VmError):
+                    vm_provision.provision(Path(directory))
+                self.assertTrue(alive[records["nfs-server"].pid])
+                with self.assertRaisesRegex(vm_provision.ProvisionError, "ready"):
+                    vm_provision.provision(Path(directory))
+                self.assertTrue(alive[records["nfs-client"].pid])
+                self.assertEqual(records["nfs-client"].disks, ["nfs-client.qcow2"])
+                self.assertEqual(stopping.call_count, 1)
+                self.assertEqual(
+                    [call.args[0] for call in restarting.call_args_list].count("nfs-server"), 1
+                )
+                self.assertEqual(restarting.call_args.args[0], "nfs-client")
+                stopping.reset_mock()
+                restarting.reset_mock()
+                # Once reconnected, another run must reuse the running pair.
+                with self.assertRaisesRegex(vm_provision.ProvisionError, "ready"):
+                    vm_provision.provision(Path(directory))
+                stopping.assert_not_called()
+                restarting.assert_not_called()
+
     def test_failed_guest_command_is_reported_instead_of_ready(self):
         failure = subprocess.CompletedProcess([], 1, "", "guest provisioning failed")
         with patch.object(vm_provision.subprocess, "run", return_value=failure):
