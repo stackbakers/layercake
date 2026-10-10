@@ -62,6 +62,27 @@ def _server_command(environment: vmenv.VmEnvironment, command: str, timeout: flo
     )
 
 
+def _exact_mount_present(environment: vmenv.VmEnvironment, mount: str) -> bool:
+    """Return whether *mount* itself is mounted, including an overlay layer."""
+    result = _client_command(environment, f"findmnt -rn -M {mount} -o TARGET")
+    return result.returncode == 0 and mount in result.stdout.splitlines()
+
+
+def _unmount_exact(environment: vmenv.VmEnvironment, mount: str, purpose: str) -> None:
+    """Unmount one exact mount and prove it disappeared before any remount."""
+    result = _client_command(environment, f"sudo -n umount -- {mount}")
+    if result.returncode != 0:
+        raise ScenarioError(
+            f"{purpose}: regular unmount failed; resource retained at {mount}: "
+            f"{(result.stderr or '').strip()[-300:]}"
+        )
+    if _exact_mount_present(environment, mount):
+        raise ScenarioError(
+            f"{purpose}: mount is still present after regular unmount; "
+            f"resource retained at {mount}"
+        )
+
+
 def parse_findmnt(output: str) -> dict | None:
     """Parse the last findmnt row into a mount identity dict."""
     lines = [line for line in output.strip().splitlines() if line.strip()]
@@ -131,14 +152,105 @@ def missing_mount_scenario(
         )
     finally:
         # Controlled restore: remount the same export at the same path.
+        if _exact_mount_present(environment, mount):
+            _unmount_exact(environment, mount, "missing-mount restore")
         host = environment.server.nfs_host or environment.server.host
         remount = f"sudo -n mount -t nfs4 -o vers=4.2,hard {host}:{server_root} {mount}"
-        _client_command(environment, remount)
+        remounted = _client_command(environment, remount)
         restored = _client_command(environment, f"findmnt -kn -- {mount}")
-        if restored.returncode != 0 or not restored.stdout.strip():
+        if remounted.returncode != 0 or restored.returncode != 0 or not restored.stdout.strip():
             raise ScenarioError(
                 f"the client mount {mount} could not be restored after the scenario"
             )
+
+
+def replaced_mount_scenario(environment: vmenv.VmEnvironment, mdma_target_probe) -> dict:
+    """Replace the genuine NFS mount with a different live mount at the same path."""
+    mount = environment.client.mount
+    host = environment.server.nfs_host or environment.server.host
+    archive = environment.server.archive
+    before_result = _client_command(
+        environment, f"findmnt -kn -o SOURCE,FSTYPE,OPTIONS -- {mount}"
+    )
+    before = parse_findmnt(before_result.stdout)
+    if not before or not before["fstype"].startswith("nfs") or "hard" not in before["options"]:
+        return scenario(
+            "nfs.mount-replaced",
+            "failed",
+            "precondition is not a genuine hard NFS mount",
+        )
+    unmounted = _client_command(environment, f"sudo -n umount {mount}")
+    if unmounted.returncode != 0:
+        return scenario(
+            "nfs.mount-replaced", "failed",
+            "precondition missing: genuine NFS mount could not be unmounted",
+        )
+    replacement_mounted = False
+    replacement_identity = None
+    after_identity = None
+    outcome: dict
+    try:
+        mounted = _client_command(
+            environment,
+            f"sudo -n mount -t tmpfs -o size=16m mdma-replacement {mount}",
+        )
+        if mounted.returncode != 0:
+            return scenario(
+                "nfs.mount-replaced", "failed",
+                "could not mount the replacement filesystem at the original NFS path",
+            )
+        replacement_mounted = True
+        identity = _client_command(
+            environment, f"findmnt -kn -o SOURCE,FSTYPE,OPTIONS -- {mount}"
+        )
+        fields = identity.stdout.strip().split()
+        replaced = identity.returncode == 0 and len(fields) >= 3 and fields[1] == "tmpfs"
+        replacement_identity = parse_findmnt(identity.stdout)
+        if not replaced:
+            return scenario(
+                "nfs.mount-replaced", "failed",
+                "replacement mount identity was not independently verified",
+            )
+        probe = mdma_target_probe()
+        output = ((probe.stdout or "") + (probe.stderr or "")).lower()
+        rejected = probe.returncode != 0 and any(
+            token in output for token in ("mount", "filesystem", "nfs", "target")
+        )
+        outcome = scenario(
+            "nfs.mount-replaced", "passed" if rejected else "failed",
+            "mdma rejected a verified tmpfs mounted over the genuine NFS path"
+            if rejected
+            else "mdma accepted the replacement mount or failed for an unrelated reason",
+        )
+    finally:
+        if replacement_mounted:
+            # A failed unmount means the tmpfs still covers the real export.
+            # Never mount NFS over it: retain both the mount and its backing
+            # path for explicit recovery instead.
+            _unmount_exact(environment, mount, "replacement-mount cleanup")
+        if _exact_mount_present(environment, mount):
+            raise ScenarioError(
+                f"unexpected mount layer remains at {mount}; refusing to overmount it"
+            )
+        restored = _client_command(
+            environment,
+            f"sudo -n mount -t nfs4 -o vers=4.2,hard {host}:{archive} {mount}",
+        )
+        identity = _client_command(environment, f"findmnt -kn -o SOURCE,FSTYPE,OPTIONS -- {mount}")
+        if restored.returncode != 0 or identity.returncode != 0 or not identity.stdout.strip():
+            raise ScenarioError(f"original NFS mount at {mount} could not be restored")
+        parsed = parse_findmnt(identity.stdout)
+        if not parsed or not parsed["fstype"].startswith("nfs") or "hard" not in parsed["options"]:
+            raise ScenarioError(f"mount at {mount} was not restored as genuine hard NFS")
+        after_identity = parsed
+    outcome["evidence"] = {
+        "status": outcome["status"],
+        "before": before,
+        "replacement": replacement_identity,
+        "after": after_identity,
+        "cleanup_status": "complete" if after_identity else "failed",
+    }
+    return outcome
 
 
 def wrong_mapping_scenario(environment: vmenv.VmEnvironment, mdma_target_probe) -> dict:
@@ -199,7 +311,7 @@ def soft_mount_rejected_scenario(
             "mdma rejected the real soft mount for the soft-mount policy",
         )
     finally:
-        _client_command(environment, f"sudo -n umount {soft_mount}")
+        _unmount_exact(environment, soft_mount, "soft-mount cleanup")
 
 
 def same_size_corruption_scenario(
@@ -223,6 +335,8 @@ def hard_mount_outage_scenario(
     worker_command,
     *,
     recovery_probe=None,
+    worker_observation=None,
+    source_claim_probe=None,
     block_seconds: float = BLOCK_TIMEOUT_SECONDS,
     recovery_timeout: float = 300.0,
     clock=time.monotonic,
@@ -241,6 +355,8 @@ def hard_mount_outage_scenario(
     results: list[dict] = []
     qemu.qmp_suspend(server_qmp)
     blocked = False
+    observed = {"blocked": False, "detail": "worker process state was not inspected"}
+    claim_observation: dict | None = None
     returncode: int | None = None
     worker_exited = False
     try:
@@ -252,8 +368,21 @@ def hard_mount_outage_scenario(
             if worker.poll_fn():
                 break
             sleep(0.2)
-        blocked = not worker.poll_fn()
+        process_pending = not worker.poll_fn()
+        blocked = process_pending
+        if not process_pending:
+            observed = {"blocked": False, "detail": "worker finished during the outage"}
+        elif worker_observation is None:
+            observed = {
+                "blocked": True,
+                "detail": "worker process remained pending (unit-level observer)",
+            }
+        else:
+            observed = worker_observation()
+            blocked = bool(observed.get("blocked"))
         if blocked:
+            if source_claim_probe is not None:
+                claim_observation = source_claim_probe()
             # Restore connectivity while the worker is still blocked.
             qemu.qmp_resume(server_qmp)
             deadline = clock() + recovery_timeout
@@ -271,6 +400,16 @@ def hard_mount_outage_scenario(
         except Exception:  # pragma: no cover - best effort safety
             pass
 
+    blocked_detail = (
+        observed.get("detail", "worker was still blocked while server vCPUs were frozen")
+        if blocked
+        else (
+            "worker finished although the server was frozen (no hard-mount dependency observed)"
+            if not process_pending
+            else "worker did not show a blocked NFS operation while the server was frozen: "
+            + observed.get("detail", "no NFS worker observation")
+        )
+    )
     results.append(
         scenario(
             "nfs.hard-mount-outage:controller-responsive",
@@ -282,14 +421,27 @@ def hard_mount_outage_scenario(
         scenario(
             "nfs.hard-mount-outage:blocked-during-outage",
             "passed" if blocked else "failed",
-            "worker was still blocked while the server vCPUs were frozen"
-            if blocked
-            else "worker finished although the server was frozen "
-            "(no hard-mount dependency observed)",
+            blocked_detail,
         )
     )
     if not blocked:
         return _outage_result(results, "no blocking observed during the outage")
+
+    if source_claim_probe is not None:
+        claim = claim_observation or {
+            "held": False,
+            "detail": "source claim was not probed during the outage",
+        }
+        claim_ok = bool(claim.get("held"))
+        results.append(
+            scenario(
+                "nfs.hard-mount-outage:source-claim-retained",
+                "passed" if claim_ok else "failed",
+                claim.get("detail", "source claim remains held by the blocked worker"),
+            )
+        )
+        if not claim_ok:
+            return _outage_result(results, "source claim was not independently observed")
 
     if not worker_exited:
         results.append(

@@ -212,6 +212,16 @@ class TeardownCase(BaseCase):
 
 
 class TestProjectIsolationCase(BaseCase):
+    def setUp(self) -> None:
+        super().setUp()
+        # Provisioning asserts host-mode compose behaviour; pin the
+        # controller so an ambient TEST_CONTROLLER=container (set by the
+        # opt-in devcontainer override) cannot leak a real docker call into
+        # this test.
+        patcher = patch.dict(os.environ, {"TEST_CONTROLLER": "host"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_test_project_is_distinct_from_the_development_project(self) -> None:
         self.assertEqual(
             ssh_service.test_project("mdma", "abcd1234"), "mdma-ssh-test-abcd1234"
@@ -254,6 +264,8 @@ class TestProjectIsolationCase(BaseCase):
         ), patch.object(
             ssh_service, "_await_banner", return_value=None
         ), patch.object(
+            ssh_service, "_verify_generated_host_key", return_value=None
+        ), patch.object(
             ssh_service, "_run", side_effect=fake_run
         ) as run:
             manifest = ssh_service.provision(run_root=self.path("runs"))
@@ -267,6 +279,29 @@ class TestProjectIsolationCase(BaseCase):
             self.assertIn("MDMA_SSH_TEST_RUN_DIR", env)
         self.assertEqual(manifest["bind_source"], "/host/run")
         self.assertTrue(manifest["project"].startswith("mdma-ssh-test-"))
+        self.assertTrue(manifest["service_host"].startswith("mdma-ssh-"))
+        self.assertIn("MDMA_SSH_TEST_HOST", compose_envs[0])
+
+    def test_compose_start_error_reports_retained_cleanup_and_recovery_manifest(self) -> None:
+        failed = subprocess.CompletedProcess(
+            ["docker", "compose", "up"], 1, stdout="", stderr="container start failed"
+        )
+        cleanup = {
+            "status": "retained",
+            "retained": ["owned container is still running"],
+            "recovery_manifest": "/runs/run-1/recovery.json",
+        }
+        with patch.object(
+            ssh_service.dockerctl, "resolve_bind_source", return_value="/host/run"
+        ), patch.object(ssh_service, "_run", return_value=failed), patch.object(
+            ssh_service, "_unwind_run", return_value=cleanup
+        ) as unwind:
+            with self.assertRaises(ssh_service.SshServiceError) as ctx:
+                ssh_service.provision(run_root=self.path("runs"))
+        unwind.assert_called_once()
+        self.assertIn("container start failed", str(ctx.exception))
+        self.assertIn("owned container is still running", str(ctx.exception))
+        self.assertIn("/runs/run-1/recovery.json", str(ctx.exception))
 
     def test_failure_after_the_start_unwinds_the_run_resources(self) -> None:
         with patch.object(
@@ -284,6 +319,36 @@ class TestProjectIsolationCase(BaseCase):
                 ssh_service.provision(run_root=self.path("runs"))
         # A successful start followed by a failure must not leak resources.
         teardown.assert_called_once()
+        # A fully unwound failure must not leave generated keys behind.
+        self.assertEqual(os.listdir(self.path("runs")), [])
+
+    def test_retained_cleanup_keeps_the_run_keys_for_recovery(self) -> None:
+        with patch.object(
+            ssh_service.dockerctl, "resolve_bind_source", return_value="/host/run"
+        ), patch.object(
+            ssh_service,
+            "_compose_port",
+            side_effect=ssh_service.SshServiceError("cannot resolve port"),
+        ), patch.object(
+            ssh_service, "_run", return_value=subprocess.CompletedProcess([], 0)
+        ), patch.object(
+            ssh_service,
+            "_teardown_resources",
+            return_value={"retained": ["network (rm failed)"]},
+        ):
+            with self.assertRaises(ssh_service.SshServiceError):
+                ssh_service.provision(run_root=self.path("runs"))
+        # Uncertain cleanup keeps the run directory (with its keys) so the
+        # operator can still reconcile the retained resources.
+        entries = os.listdir(self.path("runs"))
+        self.assertEqual(len(entries), 1)
+        run_dir = os.path.join(self.path("runs"), entries[0])
+        self.assertTrue(os.path.isdir(run_dir))
+        recovery = os.path.join(run_dir, "recovery-manifest.json")
+        self.assertTrue(os.path.isfile(recovery))
+        loaded = ssh_service.load_manifest(recovery)
+        self.assertEqual(loaded["resources"]["project"], loaded["project"])
+        self.assertIn("recovery_action", loaded)
 
 
 class CliCase(BaseCase):

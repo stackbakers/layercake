@@ -84,11 +84,22 @@ Exit codes of the strict runner:
 Every run writes `test-results/<run-id>-<suite>/report.json` and
 `summary.txt`. The JSON schema (`mdma.testenv.report`, version 1) records
 run id, suite, mode (`acceptance`/`readiness`), outcome kind and code,
-revision (commit, dirty state), controller mode, **allowlisted**
+revision (commit, dirty state and a SHA-256 identity over the non-ignored
+tracked and untracked worktree contents), controller mode, **allowlisted**
 environment details (tool versions, kernel; no raw environment dumps),
-per-scenario results, counts, cleanup status and timestamps. Secrets are
-redacted: private-key blocks and `TOKEN`/`PASSWORD`/... assignments never
-reach a report (enforced by unit tests with synthetic credentials).
+per-scenario results, counts, cleanup status and timestamps. Acceptance
+runs also preserve `scenario-evidence.jsonl`, whose records use the
+`mdma.testenv.scenario-evidence` version 1 schema. Real NFS records include
+the observed mount identity, replacement and restoration result, blocked
+worker wait channel, retained source claim and fresh recovery result; VM
+restart records include the boundary, storage stack, guest identity and
+installed guest-code SHA-256. The power-loss suite records whether it stopped
+its guest and released disk locks, or retained the owned guest because exit
+could not be proven; the report's cleanup status reflects that result. These
+are structured evidence records rather than pytest output alone. Secrets are
+redacted: private-key blocks and
+`TOKEN`/`PASSWORD`/... assignments never reach a report (enforced by unit
+tests with synthetic credentials).
 
 A **prerequisite-only run** (`test-env`) states so explicitly in the
 report and the summary. An incomplete manual checklist can never complete
@@ -151,8 +162,11 @@ The remote suite (`tests/test_ssh_remote_flows.py`) exercises shared
 import/index/verify/eligible flows for both account shells, real
 mid-write connection loss through a deterministic cutting proxy with a
 server-side staging barrier (writer exit stays unproven; confirmation is
-withheld; the ambiguous attempt is retained), fresh recovery, unknown and
-changed host keys and unavailable credentials. The fast localhost
+withheld; the ambiguous attempt is retained), fresh recovery, and
+independent publication- and receipt-acknowledgement loss after the
+helper-free server has durably written each result. Fresh SSH connections
+reconcile the exact media hash and receipt bytes; unknown and changed host
+keys and unavailable credentials are also rejected. The fast localhost
 fixture suite is unchanged and remains the daily-driver path.
 
 ## 4. Disposable NFS environment (disposable VMs)
@@ -264,8 +278,17 @@ real acceptance counts.
 
 Suites then run real scenarios from the controller (outside the guests):
 missing/replaced mounts, wrong route mapping, rejected soft mounts,
-same-size server corruption, SSH loss and a **real hard-mount outage**
-(server vCPUs frozen via QMP while a worker is on the mount). The
+same-size server corruption, and a **real mdma-backend SSH interruption**
+while the NFS mount remains available. A run-scoped relay runs inside the
+client VM; the NFS profile for this scenario sends the backend's actual SSH
+commands through that relay to the server's pinned SSH host key. The test
+waits until the active import has written staging bytes through NFS, holds and
+cuts its next backend SSH operation, and checks the source claim with a second
+independent import while the connection is held. The failed attempt publishes
+no media; after restoring the normal SSH route, a new import and separate
+verification prove recovery. No controller-side dummy connection is used.
+The suite also exercises a **real hard-mount outage** (server vCPUs frozen via
+QMP while a worker is on the mount). The
 **missing-mount** scenario really unmounts the client mount, proves its
 absence and requires mdma to reject the target (export-only manipulation
 would test stale handles instead); the mount is restored afterwards. The
@@ -336,11 +359,16 @@ reported as this acceptance.
 
 ## 6. Private D-Bus and Ubuntu desktop preparation
 
-* `make test-dbus` launches an isolated session test bus
-  (`dbus-run-session`) and proves through the Gio venv (`.venv-desktop`)
-  that a private service and a subprocess can connect and that teardown is
-  clean - without host bus passthrough. Missing D-Bus feature contract
-  tests (`tests/test_dbus_contracts.py`) fail the suite with exit 3.
+* `make test-dbus` launches both an isolated session test bus
+  (`dbus-run-session`) and an isolated **system test bus** (a private
+  `dbus-daemon` with a generated `<type>system</type>` configuration
+  exported through `DBUS_SYSTEM_BUS_ADDRESS`), and proves through the
+  designated Gio interpreter (`.venv-desktop`, distribution Python with
+  `--system-site-packages`) that a private service and a subprocess can
+  connect and that teardown is clean - without host session/system bus
+  passthrough. Missing D-Bus feature contract tests
+  (`tests/test_dbus_contracts.py`) fail the suite with exit 3 even though
+  the readiness evidence is recorded.
 * `make test-desktop` checks the designated environment (Ubuntu 26.04.1,
   GNOME Shell 50, Wayland session) and evaluates the feature-indexed
   checklist (`infra/desktop/checklist.json`) for UDisks, user-service and
@@ -413,9 +441,21 @@ container without the override. Disks, manifests and evidence under
 
 ## 8. Verification status and operator actions
 
-Some verifications require host/hardware resources this development
-container does not have (no Docker daemon, no sshd, no Gio, no KVM).
-Those acceptance tasks remain explicitly open; the tooling above reports
-each missing prerequisite with an operator action instead of passing a
-mock result. Run `make test-env SUITE=<suite>` to see the current
-readiness, including the exact action for every unavailable condition.
+Prerequisite availability is environment-specific and is reported per run
+by `make test-env SUITE=<suite>`; do not assume any fixed set of missing
+tools. Container-level readiness (OpenSSH client/sshd, bash/zsh, ZIP, D-Bus
+tooling, Gio via `.venv-desktop`) is provisioned by the image and bootstrap
+targets above. The remaining external requirements are:
+
+* a reachable Docker daemon for the helper-free remote SSH service
+  (`test-ssh-remote`); the alternative is a manually provisioned service
+  manifest;
+* a usable KVM accelerator plus the disposable guests for `test-nfs` and
+  `test-powerloss` (the controller mode is recorded in every report);
+* the designated Ubuntu 26.04.1 GNOME 50 Wayland session for `test-desktop`,
+  and a physical reader plus disposable media for its device scenarios.
+
+Those external/hardware requirements remain explicitly open where the host
+does not provide them; the tooling reports each missing prerequisite with an
+operator action instead of passing a mock result, and an environment
+readiness check never counts as feature acceptance.

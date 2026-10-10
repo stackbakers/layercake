@@ -263,6 +263,7 @@ def run_procedure(
     target_dir: str,
     marker_dir: str,
     relaunch,
+    storage_stack: dict | None = None,
     run_id: str | None = None,
     ssh=None,
     poll_timeout: float = 600.0,
@@ -501,9 +502,12 @@ def run_procedure(
                 + ("completed" if resume.returncode == 0 else "reported pending work"),
             )
         )
-    return _procedure_result(
+    result = _procedure_result(
         boundary, restarted or handle, results, "recovery verified", run_id
     )
+    if storage_stack is not None:
+        result["storage_stack"] = storage_stack
+    return result
 
 
 def finish(handle: qemu.GuestHandle, *, state_root: str = qemu.STATE_ROOT) -> dict:
@@ -595,6 +599,7 @@ def _procedure_result(
         "status": "passed" if all(s == "passed" for s in statuses) else "incomplete",
         "detail": detail,
         "storage_stack": {
+            **getattr(guest, "storage_stack", {}),
             "accelerator": getattr(guest, "accelerator", ""),
             "cache_mode": getattr(guest, "cache_mode", ""),
         },

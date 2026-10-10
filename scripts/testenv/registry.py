@@ -30,6 +30,10 @@ class Suite:
     manual_checklist: str | None = None
     #: Named, optional exclusions; excluded cases can never claim acceptance.
     optional_excluded: tuple[str, ...] = ()
+    #: Run the isolated session/system-test-bus readiness probes (dbus suite).
+    dbus_probes: bool = False
+    #: Versioned evidence kinds required to support external acceptance claims.
+    required_evidence: tuple[str, ...] = ()
 
 
 SUITES: dict[str, Suite] = {
@@ -88,6 +92,12 @@ SUITES: dict[str, Suite] = {
         required_tools=("ssh", "ssh-keygen", "qemu", "kvm", "kvm_vm"),
         container_capabilities=("docker", "kvm"),
         host_requirements=("external_nfs_environment",),
+        required_evidence=(
+            "nfs.mount-identity",
+            "nfs.mount-replaced",
+            "nfs.hard-outage",
+            "nfs.ssh-loss",
+        ),
     ),
     "powerloss": Suite(
         id="powerloss",
@@ -100,6 +110,12 @@ SUITES: dict[str, Suite] = {
         required_tools=("ssh", "ssh-keygen", "qemu", "kvm", "kvm_vm"),
         container_capabilities=("kvm",),
         host_requirements=("external_vm_environment",),
+        required_evidence=(
+            "powerloss.publication",
+            "powerloss.target-receipt",
+            "powerloss.local-commit",
+            "powerloss.cleanup",
+        ),
     ),
     "dbus": Suite(
         id="dbus",
@@ -112,6 +128,7 @@ SUITES: dict[str, Suite] = {
         pytest_selection=("tests/test_dbus_contracts.py",),
         required_tools=("dbus-run-session", "gio"),
         required_features=("dbus_contracts",),
+        dbus_probes=True,
     ),
     "desktop": Suite(
         id="desktop",

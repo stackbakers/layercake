@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -84,16 +85,19 @@ def _compose(
     return [os.environ.get("DOCKER_CMD", "docker"), "compose", "-f", compose_file, "-p", project]
 
 
-def _run_env(project: str, bind_source: str) -> dict[str, str]:
+def _run_env(project: str, bind_source: str, service_host: str = "") -> dict[str, str]:
     """The run configuration EVERY compose invocation needs.
 
     The dedicated compose file interpolates MDMA_SSH_TEST_RUN_DIR on every
     call (up, port, rm) - omitting it breaks everything after the start.
     """
-    return {
+    values = {
         "MDMA_SSH_TEST_RUN_DIR": bind_source,
         "COMPOSE_PROJECT_NAME": project,
     }
+    if service_host:
+        values["MDMA_SSH_TEST_HOST"] = service_host
+    return values
 
 
 def test_project(dev_project: str, run_suffix: str) -> str:
@@ -159,6 +163,117 @@ def _known_hosts_entry(endpoint: Endpoint, host_key_pub: str) -> str:
     return f"{host} {host_key_pub}\n"
 
 
+def _verify_generated_host_key(endpoint: Endpoint, expected: str) -> None:
+    """Require the reachable endpoint to present this run's generated key."""
+    result = _run(
+        ["ssh-keyscan", "-T", "5", "-p", str(endpoint.port), "-t", "ed25519", endpoint.host],
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SshServiceError(
+            f"cannot read the generated ssh-test host key: {result.stderr.strip()[-300:]}"
+        )
+    expected_fields = expected.split()
+    matches = [
+        line.split()[1:3]
+        for line in result.stdout.splitlines()
+        if line.strip() and not line.startswith("#") and len(line.split()) >= 3
+    ]
+    if len(expected_fields) < 2 or not any(
+        fields[0] == expected_fields[0] and fields[1] == expected_fields[1]
+        for fields in matches
+    ):
+        raise SshServiceError("ssh-test endpoint host key does not match this run's generated key")
+
+
+def _write_recovery_manifest(
+    run_dir: str,
+    *,
+    run_id: str,
+    project: str,
+    compose_file: str,
+    bind_source: str,
+    controller_container: str | None,
+    service_host: str,
+    controller_mode: str,
+    retained: list[str],
+) -> str:
+    path = os.path.join(run_dir, "recovery-manifest.json")
+    recovery = {
+        "schema": MANIFEST_SCHEMA,
+        "schema_version": MANIFEST_VERSION,
+        "run_id": run_id,
+        "project": project,
+        "compose_file": os.path.abspath(compose_file),
+        "run_dir": os.path.abspath(run_dir),
+        "bind_source": bind_source,
+        "controller_mode": controller_mode,
+        "endpoint": {"host": service_host, "port": 22},
+        "service_host": service_host,
+        "users": {},
+        "known_hosts": "",
+        "host_key_public": "",
+        "resources": {
+            "service": SERVICE,
+            "project": project,
+            "network": f"{project}-mdma-test",
+            "volume": f"{project}-ssh-test-archive",
+            "controller_container": controller_container,
+            "labels": {"mdma.test.role": SERVICE},
+        },
+        "cleanup": {"status": "retained", "retained": retained},
+        "recovery_action": (
+            "After verifying the exact project and controller attachment, run: "
+            f"python -m testenv.ssh_service teardown {path}"
+        ),
+    }
+    with open(path, "w", encoding="utf-8") as stream:
+        json.dump(recovery, stream, indent=2, sort_keys=True)
+        stream.write("\n")
+    os.chmod(path, 0o600)
+    return path
+
+
+def _unwind_run(
+    project: str,
+    bind_source: str,
+    run_dir: str,
+    *,
+    run_id: str = "unknown",
+    compose_file: str = COMPOSE_FILE,
+    controller_container: str | None = None,
+    service_host: str = "",
+    controller_mode: str = "host",
+) -> dict:
+    """Remove owned resources after a partial start; keep keys if retained.
+
+    A fully successful removal also drops the run directory so a failed
+    provision never leaves generated key material behind. When cleanup is
+    uncertain the run directory (and its keys) is kept for recovery.
+    """
+    record = _teardown_resources(
+        project, bind_source, controller_container, compose_file, service_host
+    )
+    if not record.get("retained"):
+        shutil.rmtree(run_dir, ignore_errors=True)
+        if os.path.exists(run_dir):
+            record["retained"].append(f"run directory {run_dir} could not be removed")
+            record["status"] = "retained"
+    if record.get("retained"):
+        record["recovery_manifest"] = _write_recovery_manifest(
+            run_dir,
+            run_id=run_id,
+            project=project,
+            compose_file=compose_file,
+            bind_source=bind_source,
+            controller_container=controller_container,
+            service_host=service_host,
+            controller_mode=controller_mode,
+            retained=record["retained"],
+        )
+    return record
+
+
 def provision(
     compose_file: str = COMPOSE_FILE,
     project: str | None = None,
@@ -179,6 +294,7 @@ def provision(
     run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(4)
     run_suffix = secrets.token_hex(4)
     project = test_project(dev_project, run_suffix)
+    service_host = "mdma-ssh-" + secrets.token_hex(5)
     run_dir = os.path.join(run_root, run_id)
     keys_dir = os.path.join(run_dir, "keys")
     os.makedirs(keys_dir, mode=0o700, exist_ok=True)
@@ -196,30 +312,44 @@ def provision(
         os.path.abspath(run_dir), controller_mode
     )
 
-    compose_env = _run_env(project, bind_source)
+    compose_env = _run_env(project, bind_source, service_host)
+    controller_container: str | None = None
+    if controller_mode == "container":
+        controller_container = (
+            own_container
+            or os.environ.get("MDMA_CONTROLLER_CONTAINER")
+            or socket.gethostname()
+        )
     result = _run(
         _compose(compose_file, project) + ["up", "-d", "--build", SERVICE],
         env=compose_env,
         check=False,
     )
     if result.returncode != 0:
-        _teardown_resources(project, bind_source)
+        cleanup = _unwind_run(
+            project, bind_source, run_dir, run_id=run_id, compose_file=compose_file,
+            controller_container=controller_container, service_host=service_host,
+            controller_mode=controller_mode,
+        )
+        recovery = cleanup.get("recovery_manifest")
+        if cleanup.get("status") == "retained":
+            cleanup_detail = "; cleanup retained: " + ", ".join(cleanup.get("retained", []))
+            if recovery:
+                cleanup_detail += f"; recovery manifest: {recovery}"
+        else:
+            cleanup_detail = "; partial-start cleanup completed"
         raise SshServiceError(
             f"starting the ssh-test service failed: {result.stderr.strip()[-500:]}"
+            f"{cleanup_detail}"
         )
 
     # Everything after a successful start must unwind the run resources on
     # failure - a half-provisioned run never escapes.
     network = f"{project}-mdma-test"
-    controller_container: str | None = None
     try:
         if controller_mode == "container":
-            endpoint = Endpoint(SERVICE, 22)
-            controller_container = (
-                own_container
-                or os.environ.get("MDMA_CONTROLLER_CONTAINER")
-                or socket.gethostname()
-            )
+            endpoint = Endpoint(service_host, 22)
+            assert controller_container is not None
             joined = _run(
                 ["docker", "network", "connect", network, controller_container],
                 check=False,
@@ -232,12 +362,29 @@ def provision(
         else:
             endpoint = _compose_port(compose_file, project, compose_env)
         _await_banner(endpoint)
-    except SshServiceError:
-        _teardown_resources(project, bind_source)
-        raise
+    except SshServiceError as exc:
+        cleanup = _unwind_run(
+            project, bind_source, run_dir, run_id=run_id, compose_file=compose_file,
+            controller_container=controller_container, service_host=service_host,
+            controller_mode=controller_mode,
+        )
+        recovery = cleanup.get("recovery_manifest")
+        suffix = f"; recovery manifest: {recovery}" if recovery else ""
+        raise SshServiceError(str(exc) + suffix) from exc
 
     with open(host_key + ".pub", encoding="ascii") as stream:
         host_key_pub = stream.read().strip()
+    try:
+        _verify_generated_host_key(endpoint, host_key_pub)
+    except SshServiceError as exc:
+        cleanup = _unwind_run(
+            project, bind_source, run_dir, run_id=run_id, compose_file=compose_file,
+            controller_container=controller_container, service_host=service_host,
+            controller_mode=controller_mode,
+        )
+        recovery = cleanup.get("recovery_manifest")
+        suffix = f"; recovery manifest: {recovery}" if recovery else ""
+        raise SshServiceError(str(exc) + suffix) from exc
     known_hosts = os.path.join(run_dir, "known_hosts")
     with open(known_hosts, "w", encoding="ascii") as stream:
         stream.write(_known_hosts_entry(endpoint, host_key_pub))
@@ -253,6 +400,7 @@ def provision(
         "dev_project": dev_project,
         "project": project,
         "endpoint": {"host": endpoint.host, "port": endpoint.port},
+        "service_host": service_host,
         "users": {
             user: {"key": os.path.abspath(key), "shell": ACCOUNTS[user]}
             for user, key in user_keys.items()
@@ -354,11 +502,11 @@ def probe_server(manifest: dict) -> dict:
 
 
 def _remove_service_containers(
-    project: str, run_env: dict[str, str] | None = None
+    project: str, run_env: dict[str, str] | None = None, compose_file: str = COMPOSE_FILE
 ) -> subprocess.CompletedProcess:
     """Stop and remove ONLY the ssh-test service containers of the project."""
     return _run(
-        _compose(COMPOSE_FILE, project) + ["rm", "-sf", SERVICE],
+        _compose(compose_file, project) + ["rm", "-sf", SERVICE],
         env=run_env or {"COMPOSE_PROJECT_NAME": project},
         check=False,
     )
@@ -393,6 +541,8 @@ def _teardown_resources(
     project: str,
     bind_source: str = "",
     controller_container: str | None = None,
+    compose_file: str = COMPOSE_FILE,
+    service_host: str = "",
 ) -> dict:
     """Targeted removal of the owned test resources, by exact name.
 
@@ -405,11 +555,11 @@ def _teardown_resources(
 
     network = f"{project}-mdma-test"
     volume = f"{project}-ssh-test-archive"
-    run_env = _run_env(project, bind_source) if bind_source else None
+    run_env = _run_env(project, bind_source, service_host) if bind_source else None
     retained: list[str] = []
     actions: list[str] = []
 
-    service_result = _remove_service_containers(project, run_env)
+    service_result = _remove_service_containers(project, run_env, compose_file)
     actions.append(f"compose rm -sf {SERVICE} (project {project})")
     if service_result.returncode != 0 and "not found" not in service_result.stderr.lower():
         retained.append(f"service containers of project {project} (rm failed)")
@@ -417,7 +567,11 @@ def _teardown_resources(
     disconnected = _disconnect_controller(network, controller_container)
     if disconnected is not None:
         actions.append(f"docker network disconnect {network} {controller_container}")
-        if disconnected.returncode != 0 and "not found" not in disconnected.stderr.lower():
+        disconnect_error = disconnected.stderr.lower()
+        if disconnected.returncode != 0 and not any(
+            marker in disconnect_error
+            for marker in ("not found", "not connected", "endpoint not found")
+        ):
             retained.append(f"controller attachment to {network} (disconnect failed)")
 
     network_result = _remove_owned_network(network)
@@ -434,6 +588,16 @@ def _teardown_resources(
         "status": "retained" if retained else "complete",
         "retained": retained,
         "actions": actions,
+        "errors": {
+            "service": service_result.stderr.strip()[-300:] if service_result.returncode else "",
+            "controller_disconnect": (
+                disconnected.stderr.strip()[-300:]
+                if disconnected is not None and disconnected.returncode
+                else ""
+            ),
+            "network": network_result.stderr.strip()[-300:] if network_result.returncode else "",
+            "volume": volume_result.stderr.strip()[-300:] if volume_result.returncode else "",
+        },
         "finished_at": utc_now(),
     }
 
@@ -447,6 +611,8 @@ def teardown(manifest_path: str) -> dict:
         project,
         manifest.get("bind_source", ""),
         resources.get("controller_container"),
+        manifest.get("compose_file", COMPOSE_FILE),
+        manifest.get("service_host", ""),
     )
     retained = list(record["retained"])
     # Only the owned per-run directory is removed; the run root stays.

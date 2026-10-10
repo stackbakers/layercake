@@ -15,6 +15,7 @@ services:
       context: ./infra
       dockerfile: Dockerfile.ssh-test
     image: ${COMPOSE_PROJECT_NAME:?}-ssh-test
+    hostname: ${MDMA_SSH_TEST_HOST:?set by testenv ssh provisioning}
     init: true
     volumes:
       - ${MDMA_SSH_TEST_RUN_DIR:?set by testenv ssh provisioning}:/run/mdma-ssh-test:ro
@@ -24,7 +25,10 @@ services:
       # the container controller joins the test network and uses the
       # service endpoint instead.
       - "127.0.0.1::22"
-    networks: [mdma-test]
+    networks:
+      mdma-test:
+        aliases:
+          - "${MDMA_SSH_TEST_HOST:?set by testenv ssh provisioning}"
 
 networks:
   mdma-test:

@@ -201,11 +201,78 @@ class DbusProbeCase(BaseCase):
     def test_probe_script_requires_isolation_and_teardown_evidence(self) -> None:
         for token in (
             "DBUS_SESSION_BUS_ADDRESS",
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            "MDMA_DBUS_EXPECTED_ADDRESS",
             "service_connect",
             "subprocess_connect",
             "name_released",
         ):
             self.assertIn(token, dbusenv.PROBE_SCRIPT)
+        # Both bus kinds are selectable and neither touches a host default.
+        self.assertIn("MDMA_DBUS_PROBE_BUS", dbusenv.PROBE_SCRIPT)
+        self.assertIn("Gio.BusType.SYSTEM", dbusenv.PROBE_SCRIPT)
+        self.assertIn("address_matches", dbusenv.PROBE_SCRIPT)
+
+    def test_session_wrapper_clears_contaminated_bus_addresses(self) -> None:
+        env = {
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/host/session",
+            "DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/host/system",
+            "MDMA_DBUS_PROBE_BUS": "system",
+        }
+        with patch.dict(os.environ, env, clear=True), patch.object(
+            dbusenv, "_run_probe", return_value={"bus": "session", "isolated": True}
+        ) as run_probe:
+            dbusenv.check_session_bus("python3")
+        passed_env = run_probe.call_args.args[1]
+        self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", passed_env)
+        self.assertNotIn("DBUS_SYSTEM_BUS_ADDRESS", passed_env)
+        self.assertEqual(passed_env["MDMA_DBUS_PROBE_BUS"], "session")
+
+    def test_system_test_bus_uses_a_private_system_configuration(self) -> None:
+        # The private system bus is a real system-type daemon on a private
+        # socket, not a passthrough of the host system bus.
+        self.assertIn("<type>system</type>", dbusenv.SYSTEM_BUS_CONFIG)
+        self.assertIn("unix:tmpdir={tmpdir}", dbusenv.SYSTEM_BUS_CONFIG)
+        self.assertIn("DBUS_SYSTEM_BUS_ADDRESS", dbusenv.PROBE_SCRIPT)
+
+    @staticmethod
+    def _ok_bus() -> dict:
+        return {"status": "ok", "detail": "", "scenarios": []}
+
+    @staticmethod
+    def _system_bus(cleanup_status: str = "passed") -> dict:
+        return {
+            "status": "ok" if cleanup_status == "passed" else "failed",
+            "detail": "",
+            "scenarios": [
+                {
+                    "id": "dbus.system-test-bus.daemon-cleanup",
+                    "status": cleanup_status,
+                    "detail": "private child exited and its temporary files were removed",
+                }
+            ],
+        }
+
+    def test_combined_probe_uses_exact_private_daemon_cleanup_evidence(self) -> None:
+        # Unrelated host dbus-daemon activity must not affect this result; the
+        # aggregate follows the cleanup result for its own private child.
+        with patch.object(dbusenv, "check_session_bus", return_value=self._ok_bus()), patch.object(
+            dbusenv, "check_system_test_bus", return_value=self._system_bus()
+        ):
+            result = dbusenv.check_test_buses(python="python3")
+        ids = [s["id"] for s in result["scenarios"]]
+        self.assertIn("dbus.daemon.cleaned-up", ids)
+        self.assertEqual(result["status"], "ok")
+
+    def test_combined_probe_reports_private_daemon_cleanup_failure(self) -> None:
+        with patch.object(dbusenv, "check_session_bus", return_value=self._ok_bus()), patch.object(
+            dbusenv, "check_system_test_bus", return_value=self._system_bus("failed")
+        ):
+            result = dbusenv.check_test_buses(python="python3")
+        self.assertEqual(result["status"], "failed")
+        teardown = [s for s in result["scenarios"] if s["id"] == "dbus.daemon.cleaned-up"][0]
+        self.assertEqual(teardown["status"], "failed")
+        self.assertIn("private child exited", teardown["detail"])
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ stored, and every free-text field passes through :func:`redact`.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -17,6 +18,8 @@ from datetime import UTC, datetime
 
 SCHEMA = "mdma.testenv.report"
 SCHEMA_VERSION = 1
+EVIDENCE_SCHEMA = "mdma.testenv.scenario-evidence"
+EVIDENCE_VERSION = 1
 
 #: Exit codes of the strict acceptance runner. Every unsuccessful
 #: acceptance outcome has a distinct, nonzero code.
@@ -79,7 +82,108 @@ def git_revision(root: str = ".") -> dict:
         return {"commit": None, "dirty": None, "detail": "revision unavailable (no git repository)"}
     status = git(["status", "--porcelain"])
     dirty = bool(status) if status is not None else None
-    return {"commit": commit, "dirty": dirty}
+    try:
+        paths = subprocess.run(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            capture_output=True,
+            timeout=30,
+            check=False,
+            cwd=root,
+        )
+        digest = hashlib.sha256()
+        if paths.returncode != 0:
+            content_hash = None
+        else:
+            for raw_path in sorted(filter(None, paths.stdout.split(b"\0"))):
+                path = os.path.join(root, os.fsdecode(raw_path))
+                try:
+                    info = os.lstat(path)
+                    digest.update(raw_path + b"\0" + str(info.st_mode).encode() + b"\0")
+                    if os.path.islink(path):
+                        digest.update(os.fsencode(os.readlink(path)))
+                    elif os.path.isfile(path):
+                        with open(path, "rb") as stream:
+                            while block := stream.read(1024 * 1024):
+                                digest.update(block)
+                    else:
+                        digest.update(b"<non-regular>")
+                    digest.update(b"\0")
+                except OSError:
+                    digest.update(b"<unreadable>\0" + raw_path + b"\0")
+            content_hash = digest.hexdigest()
+    except (OSError, subprocess.TimeoutExpired):
+        content_hash = None
+    return {"commit": commit, "dirty": dirty, "worktree_content_sha256": content_hash}
+
+
+def _safe_evidence(value, key: str = ""):
+    """Allowlist evidence values and omit fields whose names imply secrets."""
+    if re.search(r"token|secret|password|credential|private[_-]?key", key, re.I):
+        return None
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return redact(value)[:2000]
+    if isinstance(value, (list, tuple)):
+        return [_safe_evidence(item) for item in value[:200]]
+    if isinstance(value, dict):
+        return {
+            str(name)[:100]: safe
+            for name, item in value.items()
+            if (safe := _safe_evidence(item, str(name))) is not None
+        }
+    return redact(str(value))[:2000]
+
+
+def record_evidence(record_id: str, kind: str, details: dict) -> None:
+    """Append one redacted, versioned scenario-evidence record for this run."""
+    path = os.environ.get("MDMA_TESTENV_EVIDENCE_FILE")
+    if not path:
+        return
+    record = {
+        "schema": EVIDENCE_SCHEMA,
+        "version": EVIDENCE_VERSION,
+        "id": redact(record_id)[:200],
+        "kind": redact(kind)[:100],
+        "details": _safe_evidence(details),
+    }
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as stream:
+        stream.write(json.dumps(record, sort_keys=True) + "\n")
+
+
+def read_evidence(path: str) -> tuple[list[dict], list[str]]:
+    """Read and validate scenario evidence without accepting malformed records."""
+    records = []
+    errors = []
+    if not os.path.exists(path):
+        return records, []
+    try:
+        with open(path, encoding="utf-8") as stream:
+            for line_no, line in enumerate(stream, 1):
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    errors.append(f"line {line_no}: invalid JSON")
+                    continue
+                if (
+                    record.get("schema") != EVIDENCE_SCHEMA
+                    or record.get("version") != EVIDENCE_VERSION
+                ):
+                    errors.append(f"line {line_no}: unsupported evidence schema")
+                    continue
+                if (
+                    not record.get("id")
+                    or not record.get("kind")
+                    or not isinstance(record.get("details"), dict)
+                ):
+                    errors.append(f"line {line_no}: id, kind and details are required")
+                    continue
+                records.append(record)
+    except OSError as exc:
+        errors.append(f"cannot read scenario evidence: {exc}")
+    return records, errors
 
 
 def sanitize_version(value: str | None) -> str | None:

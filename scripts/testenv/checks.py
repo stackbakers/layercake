@@ -126,9 +126,25 @@ def gjs_check() -> CheckResult:
     return tool_check("gjs", "gjs", ["gjs", "--version"])
 
 
+def desktop_python() -> str:
+    """Resolve the designated desktop interpreter.
+
+    Prefers ``MDMA_DESKTOP_PYTHON``, then the ``.venv-desktop`` created by
+    ``make bootstrap-desktop`` (distribution Python with
+    ``--system-site-packages``), then the system ``python3``.
+    """
+    explicit = os.environ.get("MDMA_DESKTOP_PYTHON")
+    if explicit:
+        return explicit
+    candidate = os.path.join(os.getcwd(), ".venv-desktop", "bin", "python")
+    if os.access(candidate, os.X_OK):
+        return candidate
+    return "python3"
+
+
 def gio_check(python: str | None = None) -> CheckResult:
     """Check that Gio (python3-gi) is importable with the given interpreter."""
-    interpreter = python or "python3"
+    interpreter = python or desktop_python()
     if shutil.which(interpreter) is None:
         return CheckResult(
             "gio", "missing", f"{interpreter} not found", action="run make bootstrap-desktop"

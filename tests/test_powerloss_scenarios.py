@@ -15,7 +15,9 @@ a restarted guest can never be left behind with unreachable locks.
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
 import sys
 import unittest
 import uuid
@@ -30,6 +32,7 @@ from testenv import (  # noqa: E402
     qemu,
     vmenv,
 )
+from testenv import report as evidence_report  # noqa: E402
 
 from tests.helpers import BaseCase  # noqa: E402
 
@@ -63,6 +66,15 @@ class PowerlossScenarioCase(BaseCase):
         # accessed via an instance; keep it as a staticmethod so
         # ``self.ssh(command)`` calls it with the command only.
         cls.ssh = staticmethod(powerloss._default_ssh(cls.environment))
+        fingerprint = cls.ssh(
+            "~/venv/bin/python -c 'import hashlib,pathlib,mdma; "
+            "p=pathlib.Path(mdma.__file__).parent; h=hashlib.sha256(); "
+            "[(h.update(x.relative_to(p).as_posix().encode()),h.update(x.read_bytes())) "
+            "for x in sorted(p.rglob(\"*.py\"))]; print(h.hexdigest())'"
+        )
+        if fingerprint.returncode != 0 or not fingerprint.stdout.strip():
+            raise _VmEnvironmentUnavailable("cannot fingerprint the installed guest mdma source")
+        cls.guest_code_sha256 = fingerprint.stdout.strip().splitlines()[-1]
         home = cls.ssh('printf %s "$HOME"')
         cls.home = home.stdout.strip() or "/home/mdmatest"
         cls.paths = powerloss.layout(
@@ -78,7 +90,24 @@ class PowerlossScenarioCase(BaseCase):
     @classmethod
     def tearDownClass(cls) -> None:
         if cls.handle is not None:
-            record = powerloss.finish(cls.handle)
+            handle = cls.handle
+            record = powerloss.finish(handle)
+            cleanup_status = "complete" if record["locks_released"] else "retained"
+            evidence_report.record_evidence(
+                "powerloss-cleanup",
+                "powerloss.cleanup",
+                {
+                    "status": cleanup_status,
+                    "retained": record["retained"],
+                    "locks_released": record["locks_released"],
+                    "guest_identity": {
+                        "name": handle.guest.name,
+                        "pid": handle.guest.pid,
+                        "process_start_ticks": handle.guest.process_start_ticks,
+                    },
+                    "action": record["detail"],
+                },
+            )
             if record["retained"]:
                 print(f"powerloss teardown retained: {record['retained']}")
             cls.handle = None
@@ -169,6 +198,7 @@ class PowerlossScenarioCase(BaseCase):
             harness_log=harness_log,
             mdma=f"{self.home}/venv/bin/mdma",
         )
+        storage_stack = self._storage_stack()
         result = powerloss.run_procedure(
             self.environment,
             self.handle,
@@ -180,10 +210,86 @@ class PowerlossScenarioCase(BaseCase):
             marker_dir=marker_dir,
             run_id=run_id,
             relaunch=lambda: qemu.relaunch(guest_name()),
+            storage_stack=storage_stack,
         )
         # The restarted guest (and its locks) stays with the suite.
         self.__class__.handle = result["handle"]
+        evidence_report.record_evidence(
+            f"powerloss-{boundary}", f"powerloss.{boundary}",
+            {
+                "boundary": result["boundary"],
+                "storage_stack": result["storage_stack"],
+                "guest_pid": result["handle"].guest.pid,
+                "disks": [os.path.basename(path) for path in result["handle"].guest.disks],
+                "guest_code_sha256": self.guest_code_sha256,
+                "scenarios": [
+                    {"id": item["id"], "status": item["status"], "detail": item.get("detail", "")}
+                    for item in result["scenarios"]
+                ],
+                "recovery": result["recovery"],
+            },
+        )
         return result
+
+    def _storage_stack(self) -> dict:
+        """Measure live target/state mounts and each persistent image format."""
+        mounts = self.ssh(
+            "printf 'TARGET\\t'; findmnt -n -T /srv/mdma-target -o TARGET,SOURCE,FSTYPE; "
+            "printf 'STATE\\t'; findmnt -n -T ~/.local/state -o TARGET,SOURCE,FSTYPE"
+        )
+        if mounts.returncode != 0:
+            raise _VmEnvironmentUnavailable(
+                f"cannot inspect target/state filesystems: {mounts.stderr.strip()}"
+            )
+        mount_rows = {}
+        for line in mounts.stdout.splitlines():
+            tag, _, value = line.partition("\t")
+            fields = value.split()
+            if tag in ("TARGET", "STATE") and len(fields) == 3:
+                mount_rows[tag.lower()] = {
+                    "mountpoint": fields[0], "source": fields[1], "filesystem": fields[2]
+                }
+        if set(mount_rows) != {"target", "state"}:
+            raise _VmEnvironmentUnavailable("target/state filesystem evidence is incomplete")
+
+        formats = {}
+        for disk in self.handle.guest.disks:
+            measured = subprocess.run(
+                # The guest owns a write lock while it is running.  `-U`
+                # allows qemu-img's read-only format inspection alongside
+                # that owner; it does not grant this process write access.
+                ["qemu-img", "info", "--force-share", "--output=json", disk],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if measured.returncode != 0:
+                raise _VmEnvironmentUnavailable(
+                    f"cannot inspect persistent disk image {os.path.basename(disk)}"
+                )
+            image_format = json.loads(measured.stdout).get("format")
+            if not image_format:
+                raise _VmEnvironmentUnavailable(
+                    f"disk image format is absent for {os.path.basename(disk)}"
+                )
+            formats[os.path.basename(disk)] = image_format
+        drive_mapping = [
+            os.path.basename(arg.split("=", 1)[1].split(",", 1)[0])
+            for arg in self.handle.guest.argv
+            if arg.startswith("file=")
+        ]
+        if not formats or len(drive_mapping) != len(self.handle.guest.disks):
+            raise _VmEnvironmentUnavailable("persistent QEMU disk mapping is incomplete")
+        return {
+            "filesystem": mount_rows,
+            "disk_mapping": {
+                "qemu_drive_order": drive_mapping,
+                "guest_mounts": mount_rows,
+            },
+            "disk_formats": formats,
+            "accelerator": self.handle.guest.accelerator,
+            "cache_mode": self.handle.guest.cache_mode,
+        }
 
     # -- scenarios ----------------------------------------------------------
 

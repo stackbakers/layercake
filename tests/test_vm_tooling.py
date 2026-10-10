@@ -1141,13 +1141,29 @@ class PowerlossHelperCase(BaseCase):
         case.home = "/home/mdmatest"
         case.paths = powerloss.layout("/controller/storage")
         case.environment = SimpleNamespace(client=SimpleNamespace(mount="/srv/archive"))
+        case.guest_code_sha256 = "a" * 64
         success = subprocess.CompletedProcess([], 0, "", "")
+        mock_handle = SimpleNamespace(
+            guest=SimpleNamespace(
+                pid=123,
+                disks=["/state/os.qcow2"],
+                name="powerloss",
+                process_start_ticks=456,
+            )
+        )
+        mock_result = {
+            "boundary": "publication",
+            "storage_stack": {"accelerator": "kvm", "cache_mode": "none"},
+            "handle": mock_handle,
+            "scenarios": [],
+            "recovery": "verified",
+        }
         with (
             patch.dict(os.environ, {}, clear=True),
             patch.object(case, "_prepare_source", return_value="/home/mdmatest/source"),
             patch.object(case, "ssh", return_value=success) as ssh,
             patch.object(PowerlossScenarioCase, "handle", None),
-            patch.object(powerloss, "run_procedure", return_value={"handle": None}) as procedure,
+            patch.object(powerloss, "run_procedure", return_value=mock_result) as procedure,
         ):
             case._procedure("publication")
         self.assertIn("/home/mdmatest/powerloss-runs", ssh.call_args.args[0])

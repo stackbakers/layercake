@@ -12,12 +12,14 @@ All server-side assertions go through the fixture interface in
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import time
 import unittest
+import uuid
 from unittest.mock import patch
 
 from mdma.ssh_target import (
@@ -370,6 +372,104 @@ class RealConnectionLossCase(ExternalServiceCase):
         )
         self.assertEqual(code, 0, err)
         external.remove_root(root)
+
+
+class RemoteAcknowledgementLossCase(ExternalServiceCase):
+    """Real transport loss after remote publication and receipt durability."""
+
+    def _backend_through_proxy(self, root: str, proxy):
+        known_hosts = self._proxy_known_hosts(proxy.bind, proxy.listen_port)
+        options = dict(self.external.options_for("testbash"))
+        options.update(
+            UserKnownHostsFile=known_hosts,
+            GlobalKnownHostsFile="/dev/null",
+            StrictHostKeyChecking="yes",
+        )
+        profile = SshTargetProfile.from_values(
+            proxy.bind, root, user="testbash", port=proxy.listen_port
+        )
+        return SshTargetBackend(profile, extra_options=tuple(options.items()))
+
+    def test_publish_and_receipt_ack_loss_reconcile_on_helper_free_server(self) -> None:
+        external = self.external
+
+        # Lose the publication response only after the final path is visible.
+        publish_root = external.create_root("publish-ack-loss")
+        self.addCleanup(external.remove_root, publish_root)
+        proxy = remote_ssh_fixture.CuttingProxy(external.host, external.port)
+        proxy.start()
+        destination = b"2026/01/ack-lost.jpg"
+        try:
+            backend = self._backend_through_proxy(publish_root, proxy)
+            job_id, attempt_id = str(uuid.uuid4()), str(uuid.uuid4())
+            staging = backend.create_staging(job_id, attempt_id)
+            backend.write(staging, b"durable publication payload")
+            backend.flush(staging)
+            final_path = os.path.join(publish_root, os.fsdecode(destination))
+            proxy.cut_when(
+                lambda _up, down: down > 0 and external.exists(final_path)
+            )
+            with self.assertRaises(SshConnectionError):
+                backend.publish_no_replace(staging, destination)
+            self.assertTrue(proxy.wait_for_cut(timeout=30), "publish ACK was not cut")
+            self.assertTrue(backend._attempts[attempt_id].ambiguous)
+        finally:
+            proxy.stop()
+        self.assertEqual(external.read_bytes(final_path), b"durable publication payload")
+        fresh = SshTargetBackend(
+            SshTargetProfile.from_values(
+                external.host, publish_root, "testbash", external.port
+            ),
+            extra_options=external.options_for("testbash"),
+        )
+        digest, size, _before, _after = fresh.hash(destination)
+        self.assertEqual(size, len(b"durable publication payload"))
+        self.assertEqual(
+            digest, hashlib.sha256(b"durable publication payload").hexdigest()
+        )
+
+        # Repeat for the receipt path; a fresh backend must see exactly one
+        # receipt with byte-identical contents after the response is dropped.
+        receipt_root = external.create_root("receipt-ack-loss")
+        self.addCleanup(external.remove_root, receipt_root)
+        receipt_proxy = remote_ssh_fixture.CuttingProxy(external.host, external.port)
+        receipt_proxy.start()
+        receipt_job, receipt_attempt = str(uuid.uuid4()), str(uuid.uuid4())
+        payload = json.dumps(
+            {"schema": "mdma.group-receipt", "job_id": receipt_job, "members": []},
+            separators=(",", ":"),
+        ).encode()
+        receipt_dir = os.path.join(receipt_root, ".mdma", "receipts", receipt_job)
+        try:
+            backend = self._backend_through_proxy(receipt_root, receipt_proxy)
+
+            def receipt_is_durable(_up: int, down: int) -> bool:
+                if not down or not external.exists(receipt_dir):
+                    return False
+                result = external.run_remote(
+                    f"find {receipt_dir} -type f -name '*.json' -print -quit"
+                )
+                return bool(result.stdout.strip())
+
+            receipt_proxy.cut_when(receipt_is_durable)
+            with self.assertRaises(SshConnectionError):
+                backend.write_receipt(
+                    receipt_job, "ack-loss", receipt_attempt, payload
+                )
+            self.assertTrue(
+                receipt_proxy.wait_for_cut(timeout=30), "receipt ACK was not cut"
+            )
+        finally:
+            receipt_proxy.stop()
+        fresh_receipts = SshTargetBackend(
+            SshTargetProfile.from_values(
+                external.host, receipt_root, "testbash", external.port
+            ),
+            extra_options=external.options_for("testbash"),
+        )
+        found = fresh_receipts.receipt_paths(receipt_job)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(fresh_receipts.read_receipt(found[0]), payload)
 
 
 class HostKeyAndCredentialCase(ExternalServiceCase):
