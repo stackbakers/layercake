@@ -1,4 +1,4 @@
 interface:
   display_name: "Delegate Change"
   short_description: "Changes delegieren, prüfen und mit DeepSeek committen"
-  default_prompt: "Nutze $delegate-change, um den genannten OpenSpec-Change vollständig umzusetzen, jeden Versuch durch GPT-6 Astra Medium prüfen zu lassen und nach bestandener Abnahme mit DeepSeek zu committen."
+  default_prompt: "Nutze $delegate-change, um den genannten OpenSpec-Change vollständig umzusetzen, maximal zehn DeepSeek-Versuche jeweils durch GPT-6.1 Sol Medium prüfen zu lassen, danach die Astra-Medium-Abnahme mit höchstens fünf Sol-Medium-Korrekturen durchzuführen und nach Abnahme mit DeepSeek zu committen."

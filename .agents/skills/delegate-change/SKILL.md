@@ -1,28 +1,33 @@
 ---
 name: delegate-change
-description: Einen Software-Change durch DeepSeek, Luna und Sol mit begrenzten Wiederholungen umsetzen lassen, jeden Implementierungsversuch durch GPT-6 Astra Medium prüfen und nach Abnahme durch DeepSeek committen. Verwenden für die delegierte Umsetzung eines Changes mit Review- und Eskalationssteuerung; nicht für reine Planungsfragen oder einzelne Reviews.
+description: Einen Software-Change durch DeepSeek mit Sol-Reviews umsetzen, anschließend durch Astra prüfen und bei Bedarf durch Sol korrigieren lassen; mit festen Versuchslimits und Commit durch DeepSeek nach Abnahme. Verwenden für die delegierte Umsetzung eines Changes mit Review- und Wiederholungssteuerung; nicht für reine Planungsfragen oder einzelne Reviews.
 ---
 
 # Delegate Change
 
 Du leitest als Senior Software Architect die Umsetzung. Erstelle den Plan,
-beurteile Befunde und steuere die Arbeiter. Implementiere selbst nur als letzten
-Ausweg. Verwende für jeden Code-Review GPT-6 Astra Medium und für jeden Commit
-DeepSeek. Die Review-Rolle ist von der letzten Implementierungsstufe getrennt.
+beurteile Befunde und steuere die Arbeiter. Implementiere nicht selbst. Verwende
+zuerst DeepSeek für die Implementierung und GPT-6.1 Sol Medium für die Reviews.
+Die abschließende Abnahme erfolgt ausschließlich durch GPT-6 Astra Medium;
+notwendige Korrekturen dieser Phase übernimmt GPT-6.1 Sol Medium.
 
 ## Rollen und Grenzen
 
 | Rolle | Ausführung | Budget je Change |
 | --- | --- | --- |
-| Implementierung 1 | OpenCode, `deepseek/deepseek-flash` | 1 Erstversuch + 3 Wiederholungen |
-| Implementierung 2 | `gpt-6-luna`, Reasoning `high` | 1 Erstversuch + 3 Wiederholungen |
-| Implementierung 3 | `gpt-6.1-sol`, Reasoning `medium` | 1 Erstversuch + 3 Wiederholungen |
-| Letzte Implementierung | Leitender Agent selbst | 1 abschließender Versuch |
-| Review | `gpt-6-astra`, Reasoning `medium` | 1 Review je Implementierungsversuch |
+| Erste Implementierungsphase | OpenCode, `deepseek/deepseek-flash` | Insgesamt maximal 10 Versuche |
+| Review jedes DeepSeek-Versuchs | `gpt-6.1-sol`, Reasoning `medium` | 1 Review je DeepSeek-Versuch |
+| Abschließendes Review | `gpt-6-astra`, Reasoning `medium` | Erstprüfung und Review nach jeder Sol-Korrektur |
+| Korrektur nach Astra-Befunden | `gpt-6.1-sol`, Reasoning `medium` | Insgesamt maximal 5 Korrekturversuche |
 | Commit | OpenCode, `deepseek/deepseek-flash` | Separat: 1 Erstversuch + 3 Wiederholungen |
 
-- Folge grundsätzlich DeepSeek → Luna → Sol → eigene Implementierung.
-  Verwechsle diese Implementierungsfolge nicht mit Review und Commit.
+- Der Ablauf ist fest: DeepSeek → Sol-Review, bis Sol `passed` meldet oder
+  10 DeepSeek-Versuche verbraucht sind; danach immer Astra-Review.
+- Findet Astra Fehler, folgt Sol-Korrektur → Astra-Review, maximal fünfmal.
+  Die erste Astra-Prüfung zählt nicht als Korrekturdurchgang. Auch nach der
+  fünften Sol-Korrektur erfolgt ein Astra-Review; bleiben Fehler, brich ab.
+- Keine weiteren Implementierungsstufen, vorzeitigen Eskalationen oder eigenen
+  Implementierungsversuche des Leiters. Nur Astra `passed` erlaubt die Commit-Phase.
 - Jeder Arbeiter erhält einen vollständigen Auftrag und darf nicht weiter
   delegieren. Implementierungsarbeiter dürfen nicht committen; der Commit-Arbeiter
   darf keinen Code korrigieren. Reviewer dürfen keine Dateien umschreiben.
@@ -45,8 +50,8 @@ DeepSeek. Die Review-Rolle ist von der letzten Implementierungsstufe getrennt.
 
 1. Bestimme Repository und Change aus dem Auftrag. Prüfe aktive OpenSpec-Changes.
    Bei mehreren plausiblen Changes frage nach der Auswahl. Lies geltende
-   `AGENTS.md`, `proposal.md`, `design.md`, `tasks.md`, alle relevanten `specs/`
-   sowie `docs/commit_prompt.md`. Verwende vorhandene OpenSpec-Werkzeuge zur
+   `AGENTS.md`, `proposal.md`, `design.md`, `tasks.md` sowie alle relevanten `specs/`.
+   Verwende vorhandene OpenSpec-Werkzeuge zur
    Statusklärung, sofern verfügbar; beachte einen bereits gewählten Store.
 2. Fehlen notwendige Spezifikationen oder gibt es einen wesentlichen Widerspruch,
    kläre ihn vor der Implementierung. Erweitere nicht stillschweigend den Umfang.
@@ -100,7 +105,8 @@ den vollständigen Plan; beginne nicht vorsorglich selbst mit der Implementierun
 3. Nach jeder Rückgabe oder jedem Abbruch sichere den tatsächlichen Arbeitsstand.
    Bestätige das Ende des Schreibzugriffs. Exitcode 0, ein abgehakter Task oder
    eine Erfolgsmeldung gelten nicht als Abnahme.
-4. Starte einen frischen GPT-6-Astra-Medium-Reviewer. Gib ihm Plan, Spezifikation,
+4. Starte einen frischen Reviewer: GPT-6.1 Sol Medium nach DeepSeek,
+   GPT-6 Astra Medium nach einer Sol-Korrektur. Gib ihm Plan, Spezifikation,
    Ausgangszustand, den kumulativen Change-Diff, Änderungen dieses Versuchs,
    frühere Befunde und Prüfbelege. Fehlgeschlagene oder leere Versuche werden
    ebenfalls geprüft. Ein vor dem Start festgestellter Verfügbarkeitsblocker
@@ -115,44 +121,45 @@ den vollständigen Plan; beginne nicht vorsorglich selbst mit der Implementierun
    Review ist keine Freigabe: halte an und melde den Review-/Betriebsblocker.
 7. Bewerte den Bericht selbst. Bei gewöhnlichen Implementierungsfehlern erstelle
    einen präzisen Korrekturplan und fahre mit Abschnitt 4 fort. Bei vollständiger
-   Abnahme gehe zur Commit-Phase. Bei echtem Blocker halte an.
+   Abnahme durch Sol gehe zum ersten Astra-Review, bei Abnahme durch Astra
+   zur Commit-Phase. Bei echtem Blocker halte an.
 
 Führe die durch Repository und Change geforderten Prüfungen tatsächlich aus.
 Akzeptiere keine fehlenden Pflichtprüfungen als Erfolg. Nutze die isolierte
 Testumgebung; bewahre Live-Dienste und Lifecycle-Guards. Ein vorgeschriebenes
 `make quality-gate` lässt sich nicht durch ad-hoc Checks ersetzen. Prüfe die vier
 kanonischen Dokumente und ändere nur solche, die durch den Change unzutreffend
-werden. Verändere niemals `docs/commit_prompt.md`.
+werden.
 
-## 4. Wiederholen, eskalieren oder anhalten
+## 4. Wiederholen, Phase wechseln oder anhalten
 
-Bewerte vor jeder Wiederholung Fehlerursache, erzielten Fortschritt, verbleibende
-Unsicherheit, Umfang, Risiko und notwendige Werkzeuge nach AGENTS.md Abschnitt 6
-und 7. Nutze innerhalb der vereinbarten Arbeiter die niedrigste voraussichtlich
-ausreichende Stufe. Diese Profile sind Heuristiken, keine Leistungsnachweise.
+Die Zähler gelten pro Change und bleiben bei Aufgabenwechsel, neuen Sitzungen,
+Korrekturplänen und Fortsetzung erhalten. Ein Versuch umfasst einen Auftrag bis
+zu Rückgabe oder Abbruch, einschließlich lokaler Testkorrekturen.
 
-- Wiederhole beim gleichen Arbeiter, wenn ein konkreter Korrekturplan den Fehler
-  voraussichtlich behebt und Budget verbleibt. Jeder neue Auftrag erhält neue
-  überprüfbare Hinweise; wiederhole nicht blind denselben gescheiterten Auftrag.
-- Eskaliere nach vier Versuchen oder früher bei konkreten Eignungsbefunden.
-  Ein eingegrenzter lokaler Fehler rechtfertigt meist eine Wiederholung;
-  wiederholtes Verfehlen von Zusammenhängen über mehrere Komponenten kann eine
-  direkte Übergabe an Sol rechtfertigen. Dokumentiere Befund, verworfene
-  Wiederholungsoption, übersprungene Stufe und Eignung des nächsten Arbeiters.
-- Kehre nicht zu verlassenen Implementierungsstufen zurück. Aufgabenwechsel,
-  neue Agentensitzungen und Korrekturpläne setzen kein Budget zurück. Das Budget
-  gilt pro Change, nicht pro Task. Höchstens zwölf delegierte Implementierungs-
-  versuche sind möglich, zuzüglich eines letzten eigenen Versuchs.
-- Überspringe niemals einen technischen Verfügbarkeitsfehler durch Eskalation.
-  Fehlendes OpenCode, Modellzugriffsfehler und echte Infrastrukturblockaden
-  erfordern eine Meldung und Halt. Schwäche keine Checks oder Schutzmaßnahmen ab.
-- Sol muss vor eigener Implementierung mindestens einen präzisierten Auftrag
-  erhalten haben. Übernimm selbst erst nach gescheiterter Sol-Bearbeitung und
-  ausgeschöpften oder konkret begründet aussichtslosen weiteren Sol-Versuchen.
-  Allgemeine Komplexität allein genügt nicht. Auch dein eigener Versuch erhält
-  einen getrennten Astra-Medium-Review.
-- Scheitert der letzte eigene Versuch, stoppe mit Ursachen, Belegen, verbleibender
-  Arbeit und nächstem erforderlichen Schritt. Starte keine neue Eskalationsrunde.
+1. **DeepSeek-Phase:** Nach jedem Versuch folgt ein Sol-Review gemäß Abschnitt 3.
+   Bei `changes_required` und weniger als 10 verbrauchten Versuchen erhält
+   DeepSeek einen präzisen Korrekturplan und den nächsten Auftrag.
+2. Bei Sol `passed` oder nach dem Sol-Review des zehnten DeepSeek-Versuchs endet
+   die DeepSeek-Phase. Starte in beiden Fällen einen frischen Astra-Reviewer
+   mit dem gesamten aktuellen Change und allen offenen Befunden. Dafür gelten
+   dieselben Review-Anforderungen aus Abschnitt 3. Auch ein negatives zehntes
+   Sol-Review verhindert diese Astra-Prüfung nicht.
+3. **Astra/Sol-Phase:** Bei Astra `passed` folgt die Commit-Phase. Bei
+   `changes_required` und verbleibendem Sol-Budget erhält ein frischer
+   GPT-6.1-Sol-Medium-Implementierer den Korrekturplan. Erhöhe vor dem Auftrag
+   den Sol-Zähler. Danach prüft ein frischer Astra-Medium-Reviewer erneut.
+   Sol führt in dieser Phase keinen eigenen Freigabe-Review durch.
+4. Sind fünf Sol-Korrekturversuche verbraucht und meldet Astra weiterhin
+   `changes_required`, beende den Lauf mit `failed`: Ursachen, Belege und
+   verbleibende Arbeit melden. Kein sechster Versuch und kein Rücksprung zu
+   DeepSeek. Insgesamt sind maximal 15 Implementierungsversuche möglich.
+5. `blocked`, fehlende oder unvollständige Reviews sowie technische
+   Verfügbarkeitsfehler unterbrechen den Ablauf mit `blocked`, unabhängig vom
+   Budget. Sie gelten niemals als `passed` und dürfen nicht durch Modellwechsel
+   umgangen werden. Ein vor Start erkannter Verfügbarkeitsblocker verbraucht
+   keinen Implementierungsversuch. Bei Fortsetzung hole den ausstehenden Review
+   nach, bevor du über den nächsten Implementierungsauftrag entscheidest.
 
 Prüfe gemeldete Blocker zunächst selbst mit sicheren, lesenden Mitteln. Ein
 normaler Compilerfehler oder fehlgeschlagener Verhaltenstest ist kein menschlicher
@@ -165,8 +172,9 @@ Zeitablauf ist keine Zustimmung. Starte währenddessen keine abhängige Arbeit.
 
 Nach vollständigem Astra-Review und bestandenen Pflichtprüfungen halte die exakten
 freigegebenen Inhalte, HEAD, Ausgangsindex und Prüfbelege fest. Bei zwischenzeitlich
-verändertem Code verfällt die Abnahme; Änderungen benötigen erneut Implementierungs-
-prüfung und Astra-Review. Der Leiter prüft die Commit-Autorisierung.
+verändertem Code verfällt die Abnahme; der neue Stand benötigt erneut einen
+Astra-Review und bei Fehlern Sol-Korrekturen innerhalb des verbleibenden Budgets.
+Der Leiter prüft die Commit-Autorisierung.
 
 1. Nutze DeepSeek mit einem neuen, ausschließlich auf den Commit begrenzten
    Auftrag. Die Implementierungsstufe bleibt unverändert; dieser Aufruf ist kein
@@ -193,12 +201,13 @@ prüfung und Astra-Review. Der Leiter prüft die Commit-Autorisierung.
    nicht dupliziert. Unklarer oder unerwarteter HEAD bedeutet Anhalten.
 7. Behebe normale Commit-Probleme mit einem Korrekturauftrag an DeepSeek innerhalb
    seines Commit-Budgets. Technische Nichtverfügbarkeit oder fehlende Rechte
-   bleiben Blocker. Codefehler aus Hooks gehen zurück an die aktuelle geeignete
-   Implementierungsstufe mit deren verbleibendem Budget. Ist es ausgeschöpft,
-   wende die Eskalationsregeln aus Abschnitt 4 an; nach verbrauchtem Eigenversuch
-   stoppe. Korrekturen erhalten erneut einen Astra-Review. Commit-Zähler werden
-   nicht zurückgesetzt. Von Hooks geänderte Inhalte verlieren ihre Freigabe und
-   dürfen nicht ohne erneute Abnahme committed werden.
+   bleiben Blocker. Codefehler oder Inhaltsänderungen aus Hooks gehen zuerst
+   an Astra zur erneuten Prüfung. Nötige Korrekturen übernimmt ausschließlich
+   Sol mit seinem verbleibenden Budget, danach folgt erneut Astra-Review.
+   Bei offenen Fehlern ohne Sol-Budget stoppe mit `failed`. Kein Rücksprung
+   zu DeepSeek als Implementierer; kein Zähler wird zurückgesetzt. Von Hooks
+   geänderte Inhalte verlieren ihre Freigabe und dürfen nicht ohne erneute
+   Abnahme committed werden.
 8. Sind vier Commit-Versuche ohne Erfolg verbraucht, berichte den nicht committed
    Stand und stoppe. Unterscheide den zuletzt freigegebenen Stand von späteren,
    noch ungeprüften Hook-Änderungen; nenne letztere nicht geprüft. Kein anderer

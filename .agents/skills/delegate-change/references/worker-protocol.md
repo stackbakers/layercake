@@ -17,14 +17,14 @@ Status: planning | implementing | reviewing | committing | blocked | failed | co
 Ausgangszustand: Arbeitsbaum, Index, unversionierte Dateien und Vergleichsbelege
 Autorisierung: Nutzerauftrag und vorhandene Commit-Autorisierung
 Plan: aktuelle Version und Pfad
-Implementierungsstufe: deepseek | luna | sol | supervisor
-Verbrauchte Implementierungsversuche: deepseek 0..4, luna 0..4, sol 0..4, supervisor 0..1
+Phase: deepseek_sol_review | astra_sol_correction | committing
+Verbrauchte Implementierungsversuche: deepseek 0..10, sol 0..5
 Verbrauchte Commit-Versuche: 0..4, unabhängig von Implementierung
 Laufende Arbeit: Rolle, Modell, Reasoning, Agent-/Prozess-/Sitzungs-ID, Startzeit
 Letztes Ergebnis: Bericht, Diff-Beleg, Prüfkommandos und Exitcodes
-Review: Versuch, Reviewer-ID, Urteil, offene Befunde und Freigabeumfang
-Entscheidung: wiederholen | eskalieren | committen | anhalten | abgeschlossen
-Begründung: Befunde, übersprungene Stufen, verbleibende Budgets
+Review: Phase, Versuch, Modell, Reviewer-ID, Urteil, offene Befunde und Freigabeumfang
+Entscheidung: deepseek_wiederholen | astra_review | sol_korrektur | committen | anhalten | abbrechen | abgeschlossen
+Begründung: Befunde, Phasenübergang, verbleibende Budgets
 Commit: erwarteter Parent, freigegebener Inhalt, Ergebnis-ID, Verifikationsbelege
 Fortsetzung: nächster Schritt, offener Blocker oder erforderliche Entscheidung
 ```
@@ -59,7 +59,7 @@ Annahmen und vor Beginn zu klärende Entscheidungen:
 Rolle: Implementierer; keine Delegation, kein Commit, kein Push.
 Repository und Arbeitsverzeichnis:
 Change/Store und Planversion:
-Aktuelle Stufe, Versuch n/4 (Leiter n/1), bereits verbrauchte Budgets:
+Aktuelle Phase, Versuch DeepSeek n/10 oder Sol n/5, verbrauchte Budgets:
 Vollständiger Plan bzw. zugänglicher Planpfad:
 Geltende Anweisungen und zwingend zu lesende Artefakte:
 Erlaubter Umfang und Schutz vorbestehender Änderungen:
@@ -85,10 +85,12 @@ Blocker: konkreter Befund und benötigte Entscheidung/externe Behebung
 Eigene Prozesse: beendet oder genaue IDs noch laufender Prozesse
 ```
 
-## Astra-Review-Auftrag
+## Review-Auftrag für Sol oder Astra
 
 ```text
-Rolle: Unabhängiger Code-Reviewer, GPT-6 Astra Medium.
+Rolle: Unabhängiger Code-Reviewer.
+Modell: GPT-6.1 Sol Medium nach DeepSeek; GPT-6 Astra Medium für die
+Erstprüfung nach Ende der DeepSeek-Phase und nach jeder Sol-Korrektur.
 Nicht implementieren, nicht delegieren, nicht committen und keine Dateien
 umschreiben. Nicht umschreibende Checks mit isolierten Testartefakten sind erlaubt.
 Repository, Change, Versuch und Planversion:
@@ -124,9 +126,9 @@ Konkrete Korrekturen innerhalb des bisherigen Umfangs:
 Reihenfolge und zu erhaltende bereits korrekte Teile:
 Erforderliche Tests und überprüfbare Abschlusskriterien:
 Gewählter Arbeiter, nächste Versuchsnummer, verbleibendes Budget:
-Begründung nach AGENTS.md 6/7: Umfang, Unsicherheit, Risiko, Fortschritt
-Bei Eskalation: warum Wiederholung/übersprungene Stufe nicht geeignet ist
-Bei eigener Umsetzung: gescheiterter Sol-Versuch und warum weitere nicht helfen
+Begründung des nächsten Schritts nach dem festen Ablauf:
+Sol passed oder DeepSeek-Limit → Astra; Astra-Befunde → Sol, falls Budget frei;
+Astra passed → Commit; Astra-Befunde nach fünf Sol-Versuchen → failed.
 ```
 
 ## DeepSeek-Commit-Auftrag
@@ -140,9 +142,11 @@ Nachweis der Commit-Autorisierung:
 Astra-Freigabe und bestandene Pflichtprüfungen:
 Exakte freigegebene Änderungen und Vergleichsbelege:
 Ausgangszustand, fremde Indexeinträge und zu erhaltende Arbeitsbaumänderungen:
-Lies und befolge docs/commit_prompt.md unverändert.
+Lies und befolge den commit-Skill unverändert.
 Prüfe vor dem Commit die tatsächlichen vorgesehenen Inhalte gegen die Freigabe.
-Stage und committe ausschließlich diese Inhalte, ohne fremde Einträge zu verlieren.
+Committe ausschließlich bereits gestagte, freigegebene Inhalte; nichts stagen.
+Bei leerem Index oder fremden/nicht freigegebenen Indexeinträgen anhalten.
+Den Index nicht umschreiben und fremde Änderungen erhalten.
 Bei einem früheren unklaren Commit-Ausgang prüfe zuerst, ob er bereits existiert.
 Melde Codefehler oder von Hooks veränderte Inhalte zurück; korrigiere sie nicht.
 Melde einen Blocker bei untrennbaren Änderungen oder fehlender Berechtigung.
