@@ -180,6 +180,12 @@ Set `MDMA_VM_STATE` consistently for all four commands if another
 persistent storage directory is needed.
 After a server restart, NFSv4 recovery can hold writes for its default
 90-second grace period; target initialization allows up to five minutes.
+If only the server has stopped, provisioning also restarts the dependent
+client on its existing disks to restore the private socket connection.
+Live guests are matched against their executable, complete command and
+recorded process generation before adoption or interruption; uncertain
+ownership preserves the process and storage. Verified legacy manifests
+are upgraded with process start time and host boot identity on adoption.
 
 The NFS guests have a private `192.168.76.0/24` network and separate
 controller-only SSH forwards on loopback ports 22221/22222. The manifest's

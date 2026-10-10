@@ -91,8 +91,8 @@ class ManifestCase(BaseCase):
         def fake_alive(pid):
             return alive[pid][0]
 
-        def fake_ours(pid):
-            return alive[pid][1]
+        def fake_ours(guest):
+            return alive[guest.pid][1]
 
         with patch.object(qemu, "_pid_alive", fake_alive), patch.object(
             qemu, "_process_is_ours", fake_ours
@@ -115,6 +115,51 @@ class ManifestCase(BaseCase):
 
 
 class AbruptStopCase(BaseCase):
+    def test_tagged_unrelated_process_is_preserved_by_vm_stop(self) -> None:
+        from testenv import vm_provision
+
+        child = subprocess.Popen([
+            sys.executable, "-c", "import time; time.sleep(30)",
+            "qemu", f"{qemu.PROCESS_TAG}-unrelated",
+        ])
+        state_root = self.path("state")
+        disk = self.path("disk.qcow2")
+        write(disk.encode(), b"preserve disk")
+        guest = qemu.GuestRecord(
+            name="powerloss", pid=child.pid, disks=[disk], qmp_socket=self.path("qmp.sock"),
+            argv=[qemu.QEMU_BINARY, "-name", f"{qemu.PROCESS_TAG}-powerloss"],
+        )
+        manifest = qemu.write_manifest(guest, state_root)
+        try:
+            with self.assertRaises(qemu.VmError):
+                vm_provision.main(["stop", "--state", state_root])
+            self.assertIsNone(child.poll())
+            self.assertTrue(os.path.isfile(manifest))
+            with open(disk, "rb") as stream:
+                self.assertEqual(stream.read(), b"preserve disk")
+        finally:
+            child.terminate()
+            child.wait(timeout=10)
+
+    def test_changed_generation_is_rejected_even_with_identical_arguments(self) -> None:
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        identity = qemu._process_identity(child.pid)
+        guest = qemu.GuestRecord(
+            name="owned", pid=child.pid, argv=child.args,
+            process_start_ticks=identity["process_start_ticks"] + 1,
+            boot_id=identity["boot_id"],
+        )
+        try:
+            with self.assertRaisesRegex(qemu.VmError, "ownership is uncertain"):
+                qemu.abrupt_stop(child.pid, guest=guest)
+            self.assertIsNone(child.poll())
+            guest.process_start_ticks = identity["process_start_ticks"]
+            guest.boot_id = "different host boot"
+            self.assertFalse(qemu._process_is_ours(guest))
+        finally:
+            child.terminate()
+            child.wait(timeout=10)
+
     def test_zombie_leader_with_a_live_io_thread_is_still_alive(self) -> None:
         with (
             patch.object(qemu.os, "kill"),
@@ -257,6 +302,28 @@ class LaunchLockCase(BaseCase):
                     pass
         finally:
             qemu.stop_guest(reacquired, state_root=state_root)
+
+    def test_verified_legacy_manifest_is_upgraded_before_stop(self) -> None:
+        guest = self._guest("legacy-vm")
+        state_root = self.path("state")
+        with patch.object(qemu, "QmpClient", self._running_qmp_stub()):
+            handle = qemu.launch(
+                guest, state_root=state_root,
+                qemu_argv=[sys.executable, "-c", "import time; time.sleep(30)"],
+            )
+        start_ticks = guest.process_start_ticks
+        guest.process_start_ticks = None
+        guest.boot_id = ""
+        qemu.write_manifest(guest, state_root)
+        handle.release_locks()
+        try:
+            reacquired = qemu.reattach("legacy-vm", state_root=state_root)
+            loaded = qemu.load_manifest("legacy-vm", state_root)
+            self.assertEqual(loaded.process_start_ticks, start_ticks)
+            self.assertTrue(loaded.boot_id)
+            self.assertTrue(qemu.stop_guest(reacquired, state_root=state_root)["exit_observed"])
+        finally:
+            qemu.abrupt_stop(guest.pid)
 
     def test_reattach_refuses_a_guest_that_is_no_longer_live(self) -> None:
         guest = self._guest("stale-vm")
@@ -761,6 +828,10 @@ class PowerlossProcedureCase(BaseCase):
             qmp_socket=self.path("pl.qmp"),
             disks=[self.path("dest.qcow2")],
         )
+        identity = qemu._process_identity(child.pid)
+        guest.argv = child.args
+        guest.process_start_ticks = identity["process_start_ticks"]
+        guest.boot_id = identity["boot_id"]
         return qemu.GuestHandle(guest=guest, locks=[]), child
 
     def _procedure(self, handle, ssh, relaunch, **overrides):

@@ -15,10 +15,76 @@ SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from testenv import vm_provision  # noqa: E402
+from testenv import qemu, vm_provision  # noqa: E402
 
 
 class VmProvisionCase(unittest.TestCase):
+    def test_running_server_keeps_the_live_client_running(self):
+        records = {
+            role: qemu.GuestRecord(name=role, pid=number)
+            for number, role in enumerate(vm_provision.NAMES, 100)
+        }
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(vm_provision, "image", return_value=Path(directory) / "base"),
+            patch.object(qemu, "load_manifest", side_effect=lambda name, root: records[name]),
+            patch.object(qemu, "_pid_alive", return_value=True),
+            patch.object(
+                qemu, "reattach", side_effect=lambda name, **kw: qemu.GuestHandle(records[name], [])
+            ),
+            patch.object(qemu, "abrupt_stop") as stopping,
+            patch.object(qemu, "relaunch") as restarting,
+            patch.object(
+                vm_provision, "wait_ready", side_effect=vm_provision.ProvisionError("ready")
+            ),
+        ):
+            with self.assertRaisesRegex(vm_provision.ProvisionError, "ready"):
+                vm_provision.provision(Path(directory))
+        stopping.assert_not_called()
+        restarting.assert_not_called()
+
+    def test_server_restart_restarts_live_client_on_the_same_disks(self):
+        from dataclasses import replace
+
+        records = {
+            role: qemu.GuestRecord(name=role, pid=number, argv=["qemu"], disks=[role + ".qcow2"])
+            for number, role in enumerate(vm_provision.NAMES, 100)
+        }
+        alive = {100: False, 101: True, 102: True}
+
+        def attach(name, **kwargs):
+            return qemu.GuestHandle(records[name], [])
+
+        def stop(pid, *, guest):
+            self.assertIs(guest, records["nfs-client"])
+            alive[pid] = False
+            return {"exit_observed": True}
+
+        def restart(name, **kwargs):
+            fresh = replace(records[name], pid=records[name].pid + 10)
+            alive[fresh.pid] = True
+            return qemu.GuestHandle(fresh, [])
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(vm_provision, "image", return_value=Path(directory) / "base"),
+            patch.object(qemu, "load_manifest", side_effect=lambda name, root: records[name]),
+            patch.object(qemu, "_pid_alive", side_effect=lambda pid: alive[pid]),
+            patch.object(qemu, "reattach", side_effect=attach),
+            patch.object(qemu, "abrupt_stop", side_effect=stop) as stopping,
+            patch.object(qemu, "relaunch", side_effect=restart) as restarting,
+            patch.object(
+                vm_provision, "wait_ready", side_effect=vm_provision.ProvisionError("ready")
+            ),
+        ):
+            with self.assertRaisesRegex(vm_provision.ProvisionError, "ready"):
+                vm_provision.provision(Path(directory))
+        self.assertEqual(stopping.call_count, 1)
+        self.assertEqual(
+            [call.args[0] for call in restarting.call_args_list], ["nfs-server", "nfs-client"]
+        )
+        self.assertEqual(records["nfs-client"].disks, ["nfs-client.qcow2"])
+
     def test_failed_guest_command_is_reported_instead_of_ready(self):
         failure = subprocess.CompletedProcess([], 1, "", "guest provisioning failed")
         with patch.object(vm_provision.subprocess, "run", return_value=failure):

@@ -315,9 +315,23 @@ def provision(root: Path) -> None:
             raise ProvisionError(f"missing {binary}; rebuild the controller tools image")
     base = image(root)
     handles = []
+    server_restarted = False
     try:
         for role in NAMES:
             existing = qemu.load_manifest(role, str(root))
+            was_running = bool(existing and existing.pid and qemu._pid_alive(existing.pid))
+            if (
+                role == "nfs-client" and server_restarted
+                and existing and existing.pid and qemu._pid_alive(existing.pid)
+            ):
+                # The socket netdev cannot reconnect to a replaced server.
+                # Reboot the dependent client with the SAME persistent disks.
+                client = qemu.reattach(role, state_root=str(root))
+                stopped = qemu.abrupt_stop(client.pid, guest=client.guest)
+                if not stopped["exit_observed"]:
+                    raise ProvisionError("nfs-client: exit unproven; guest retained")
+                client.release_locks()
+                print("nfs-client: restarting private connection after server restart", flush=True)
             if existing and existing.pid and qemu._pid_alive(existing.pid):
                 handle = qemu.reattach(role, state_root=str(root))
                 print(f"{role}: reusing owned running guest", flush=True)
@@ -339,6 +353,8 @@ def provision(root: Path) -> None:
                 argv += ["-serial", f"file:{root / role / 'console.log'}"]
                 handle = qemu.launch(guest, state_root=str(root), qemu_argv=argv)
                 print(f"{role}: KVM guest started", flush=True)
+            if role == "nfs-server":
+                server_restarted = not was_running
             handles.append(handle)
         for role in NAMES:
             wait_ready(root, role)

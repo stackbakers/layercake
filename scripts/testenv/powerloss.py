@@ -387,7 +387,7 @@ def run_procedure(
     )
     if not confirmed:
         # No fabricated progress: stop the guest, keep ambiguity documented.
-        stop = qemu.abrupt_stop(handle.pid)
+        stop = qemu.abrupt_stop(handle.pid, guest=handle.guest)
         if stop["exit_observed"]:
             handle.release_locks()
         return _procedure_result(
@@ -400,7 +400,7 @@ def run_procedure(
         )
 
     # 6. Abrupt stop WITHOUT guest shutdown; exit must be proven.
-    stop = qemu.abrupt_stop(handle.pid)
+    stop = qemu.abrupt_stop(handle.pid, guest=handle.guest)
     results.append(
         scenario(
             f"powerloss.abrupt-stop:{boundary}",

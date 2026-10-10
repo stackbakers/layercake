@@ -184,6 +184,8 @@ class GuestRecord:
     #: Exact QEMU command line used at launch, so an abrupt-restart
     #: procedure can restart the SAME guest with the SAME persistent disks.
     argv: list[str] = field(default_factory=list)
+    process_start_ticks: int | None = None
+    boot_id: str = ""
 
 
 def state_path(name: str, state_root: str = STATE_ROOT) -> str:
@@ -206,6 +208,8 @@ def write_manifest(guest: GuestRecord, state_root: str = STATE_ROOT) -> str:
         "cache_mode": guest.cache_mode,
         "argv": guest.argv,
         "owner_tag": PROCESS_TAG,
+        "process_start_ticks": guest.process_start_ticks,
+        "boot_id": guest.boot_id,
     }
     with open(path, "w", encoding="utf-8") as stream:
         json.dump(payload, stream, indent=2, sort_keys=True)
@@ -221,6 +225,8 @@ def load_manifest(name: str, state_root: str = STATE_ROOT) -> GuestRecord | None
         payload = json.load(stream)
     if payload.get("schema") != MANIFEST_SCHEMA:
         raise VmError(f"{path} is not a VM run manifest")
+    if payload.get("owner_tag") != PROCESS_TAG or payload.get("guest") != name:
+        raise VmError(f"{path} has unknown guest ownership")
     return GuestRecord(
         name=payload["guest"],
         pid=payload.get("pid"),
@@ -231,19 +237,63 @@ def load_manifest(name: str, state_root: str = STATE_ROOT) -> GuestRecord | None
         accelerator=payload.get("accelerator", "kvm"),
         cache_mode=payload.get("cache_mode", "none"),
         argv=list(payload.get("argv", [])),
+        process_start_ticks=payload.get("process_start_ticks"),
+        boot_id=payload.get("boot_id", ""),
     )
 
 
 # --- process reconciliation -----------------------------------------------------
 
 
-def _process_is_ours(pid: int) -> bool:
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as stream:
-            cmdline = stream.read()
-    except OSError:
+def _process_identity(pid: int) -> dict:
+    with open(f"/proc/{pid}/stat", "rb") as stream:
+        start_ticks = int(stream.read().rpartition(b")")[2].split()[19])
+    with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as stream:
+        boot_id = stream.read().strip()
+    with open(f"/proc/{pid}/cmdline", "rb") as stream:
+        argv = [os.fsdecode(value) for value in stream.read().split(b"\0") if value]
+    return {
+        "process_start_ticks": start_ticks,
+        "boot_id": boot_id,
+        "argv": argv,
+        "executable": os.readlink(f"/proc/{pid}/exe"),
+    }
+
+
+def _process_is_ours(guest: GuestRecord) -> bool:
+    """Match the concrete process and resources, including legacy manifests.
+
+    Legacy manifests can be adopted only with an exact command/executable
+    match. Reattach then persists the generation before returning a handle.
+    """
+    if not guest.pid or not guest.argv:
         return False
-    return PROCESS_TAG.encode("ascii") in cmdline and b"qemu" in cmdline.lower()
+    try:
+        identity = _process_identity(guest.pid)
+        executable = os.path.realpath(shutil.which(guest.argv[0]) or guest.argv[0])
+        if identity["argv"] != guest.argv or identity["executable"] != executable:
+            return False
+        if guest.process_start_ticks is not None and (
+            identity["process_start_ticks"] != guest.process_start_ticks
+            or identity["boot_id"] != guest.boot_id
+        ):
+            return False
+        if os.path.basename(executable).startswith("qemu-system-"):
+            argv = guest.argv
+            if argv[argv.index("-name") + 1] != f"{PROCESS_TAG}-{guest.name}":
+                return False
+            if argv[argv.index("-qmp") + 1] != f"unix:{guest.qmp_socket},server,nowait":
+                return False
+            drives = [argv[i + 1] for i, value in enumerate(argv) if value == "-drive"]
+            expected = [
+                f"file={disk},format=qcow2,if=virtio,cache={guest.cache_mode}"
+                for disk in guest.disks
+            ]
+            if drives != expected:
+                return False
+        return True
+    except (OSError, ValueError, IndexError):
+        return False
 
 
 def _pid_alive(pid: int) -> bool:
@@ -294,10 +344,10 @@ def reconcile(state_root: str = STATE_ROOT) -> dict:
         guest = load_manifest(name, state_root)
         if guest is None:
             continue
-        if guest.pid and _pid_alive(guest.pid) and _process_is_ours(guest.pid):
+        if guest.pid and _pid_alive(guest.pid) and _process_is_ours(guest):
             report["live"].append(guest.name)
             continue
-        if guest.pid and _pid_alive(guest.pid) and not _process_is_ours(guest.pid):
+        if guest.pid and _pid_alive(guest.pid) and not _process_is_ours(guest):
             # The recorded pid now belongs to a different program; the
             # ownership is uncertain, so nothing destructive happens.
             report["unknown"].append(guest.name)
@@ -437,7 +487,9 @@ def launch(
     if not guest.disks:
         raise VmError("refusing to start a guest without explicit test disks")
     existing = load_manifest(guest.name, state_root)
-    if existing and existing.pid and _pid_alive(existing.pid) and _process_is_ours(existing.pid):
+    if existing and existing.pid and _pid_alive(existing.pid):
+        if not _process_is_ours(existing):
+            raise VmError(f"guest {guest.name!r} ownership is uncertain; refusing startup")
         raise DiskBusy(
             f"guest {guest.name} is already running (pid {existing.pid}); "
             "refusing duplicate startup"
@@ -459,6 +511,9 @@ def launch(
                 argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True
             )
         guest.pid = process.pid
+        identity = _process_identity(process.pid)
+        guest.process_start_ticks = identity["process_start_ticks"]
+        guest.boot_id = identity["boot_id"]
         write_manifest(guest, state_root)
         # Confirm the guest actually started under KVM; no TCG fallback.
         deadline = time.monotonic() + timeout
@@ -482,7 +537,10 @@ def launch(
         # Never release the disk locks while a started guest might still be
         # running: stop it first and require a PROVEN exit.
         if process is not None and guest.pid is not None:
-            stop = abrupt_stop(guest.pid)
+            stop = (
+                {"exit_observed": True} if process.poll() is not None
+                else abrupt_stop(guest.pid, guest=guest)
+            )
             if not stop["exit_observed"]:
                 raise VmError(
                     f"guest {guest.name} failed to start and its exit could not be "
@@ -496,7 +554,7 @@ def launch(
 
 def stop_guest(handle: GuestHandle, *, state_root: str = STATE_ROOT) -> dict:
     """Abruptly stop the guest; release its locks only after proven exit."""
-    stop = abrupt_stop(handle.pid)
+    stop = abrupt_stop(handle.pid, guest=handle.guest)
     if stop["exit_observed"]:
         handle.release_locks()
         manifest_path = state_path(handle.guest.name, state_root)
@@ -516,10 +574,16 @@ def reattach(name: str, *, state_root: str = STATE_ROOT) -> GuestHandle:
     guest = load_manifest(name, state_root)
     if guest is None:
         raise VmError(f"no run manifest for guest {name!r}")
-    if not guest.pid or not _pid_alive(guest.pid) or not _process_is_ours(guest.pid):
+    if not guest.pid or not _pid_alive(guest.pid) or not _process_is_ours(guest):
         raise VmError(
             f"guest {name!r} is not live (pid {guest.pid}); reconcile first"
         )
+    if guest.process_start_ticks is None:
+        identity = _process_identity(guest.pid)
+        guest.process_start_ticks = identity["process_start_ticks"]
+        guest.boot_id = identity["boot_id"]
+    if not _process_is_ours(guest):
+        raise VmError(f"guest {name!r} changed during ownership verification")
     locks: list[DiskLock] = []
     try:
         for disk in guest.disks:
@@ -530,6 +594,7 @@ def reattach(name: str, *, state_root: str = STATE_ROOT) -> GuestHandle:
         for lock in locks:
             lock.release()
         raise
+    write_manifest(guest, state_root)
     return GuestHandle(guest=guest, locks=locks)
 
 
@@ -545,7 +610,9 @@ def relaunch(name: str, *, state_root: str = STATE_ROOT, timeout: float = 120.0)
         raise VmError(f"no run manifest for guest {name!r}")
     if not guest.argv:
         raise VmError(f"guest {name!r} has no recorded command line to restart with")
-    if guest.pid and _pid_alive(guest.pid) and _process_is_ours(guest.pid):
+    if guest.pid and _pid_alive(guest.pid):
+        if not _process_is_ours(guest):
+            raise VmError(f"guest {name!r} ownership is uncertain; refusing restart")
         raise DiskBusy(f"guest {name!r} is still running; stop it first")
     fresh = GuestRecord(
         name=guest.name,
@@ -582,7 +649,9 @@ def qmp_resume(qmp_socket: str) -> None:
             raise VmError(f"QMP cont failed: {result}")
 
 
-def abrupt_stop(pid: int | None, timeout: float = 30.0) -> dict:
+def abrupt_stop(
+    pid: int | None, timeout: float = 30.0, *, guest: GuestRecord | None = None
+) -> dict:
     """Stop one guest process WITHOUT guest shutdown and observe its exit.
 
     This is the interruption primitive for abrupt-restart acceptance: the
@@ -592,9 +661,20 @@ def abrupt_stop(pid: int | None, timeout: float = 30.0) -> dict:
     if pid is None or not _pid_alive(pid):
         return {"stopped": False, "exit_observed": False, "detail": "process not running"}
     try:
-        os.kill(pid, signal.SIGKILL)
+        pidfd = os.pidfd_open(pid)
     except ProcessLookupError:
-        return {"stopped": True, "exit_observed": True, "detail": "already gone"}
+        return {"stopped": False, "exit_observed": True, "detail": "already gone"}
+    try:
+        if guest is not None and (guest.pid != pid or not _process_is_ours(guest)):
+            raise VmError(
+                f"guest {guest.name!r} ownership is uncertain; refusing to stop pid {pid}"
+            )
+        try:
+            signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+        except ProcessLookupError:
+            return {"stopped": True, "exit_observed": True, "detail": "already gone"}
+    finally:
+        os.close(pidfd)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if not _pid_alive(pid):
