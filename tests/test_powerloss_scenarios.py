@@ -188,16 +188,24 @@ class PowerlossScenarioCase(BaseCase):
     def test_abrupt_restart_at_publication_boundary(self) -> None:
         result = self._procedure("publication")
         statuses = {s["id"]: s["status"] for s in result["scenarios"]}
-        self.assertEqual(statuses["powerloss.guest-live:publication"], "passed")
-        self.assertEqual(statuses["powerloss.measure:source-before"], "passed")
-        self.assertEqual(statuses["powerloss.measure:target-before"], "passed")
-        self.assertEqual(statuses["powerloss.boundary:publication"], "passed")
-        self.assertEqual(statuses["powerloss.abrupt-stop:publication"], "passed")
-        self.assertEqual(statuses["powerloss.restart:publication"], "passed")
-        self.assertEqual(statuses["powerloss.recovery:source-unchanged"], "passed")
-        self.assertEqual(statuses["powerloss.recovery:no-overwrite"], "passed")
-        self.assertEqual(statuses["powerloss.recovery:fresh-verification"], "passed")
-        self.assertEqual(statuses["powerloss.report-scope"], "passed")
+        # The overall outcome and EVERY required recovery step must pass -
+        # a boundary test must never pass with incomplete recovery.
+        self.assertEqual(result["status"], "passed", result["scenarios"])
+        required = (
+            "powerloss.guest-live:publication",
+            "powerloss.measure:source-before",
+            "powerloss.measure:target-before",
+            "powerloss.boundary:publication",
+            "powerloss.abrupt-stop:publication",
+            "powerloss.restart:publication",
+            "powerloss.recovery:source-unchanged",
+            "powerloss.recovery:no-overwrite",
+            "powerloss.recovery:fresh-verification",
+            "powerloss.recovery:receipt-reconciliation",
+            "powerloss.report-scope",
+        )
+        for scenario_id in required:
+            self.assertEqual(statuses.get(scenario_id), "passed", (scenario_id, statuses))
         # The restarted guest is handed over to the next scenario.
         self.assertIsNotNone(result["handle"])
         self.assertEqual(result["handle"], self.handle)

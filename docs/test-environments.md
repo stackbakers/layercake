@@ -171,16 +171,25 @@ real acceptance counts.
   installation into `~/venv`. mdma never runs as root.
 * `infra/vm/powerloss-harness.sh` - the in-guest boundary harness for the
   abrupt-restart procedure (shipped into the guest by the suite, or copied
-  manually). It is started ASYNCHRONOUSLY (`nohup ... &`) with the
-  selected boundary and proves a **confirmed barrier**: it captures the
-  job id DURABLY and early from the persistent state database (so
-  recovery works even when the import is stopped before the CLI can print
-  its JSON result), snapshots the existing archive content (only files NEW
-  to this import count), stops the import (`SIGSTOP`) on detection and
-  CONFIRMS the stopped state from `/proc`. Only then does it write the
-  run-scoped marker with the confirmation token (`held`, or `exited` for
-  `local-commit`) and hold the guest in exactly that state; an import that
-  already exited yields an `.unconfirmed` note and no acceptable marker.
+  manually; requires `python3` in the client guest). It is started
+  ASYNCHRONOUSLY (`nohup ... &`) with the selected boundary and proves a
+  **deterministic barrier at that persistence operation**: it captures the
+  job id DURABLY and early from the persistent state database (so recovery
+  works even when the import is stopped before the CLI can print its JSON
+  result), snapshots the existing archive content (only files NEW to this
+  import count), stops the import (`SIGSTOP`) on detection and CONFIRMS the
+  stopped state from `/proc` - and then VALIDATES the durable state against
+  the selected boundary before writing any marker:
+  * `publication` is accepted only when NO group is receipted/committed yet
+    (otherwise the receipt/commit phase had already started and the boundary
+    was passed),
+  * `target-receipt` is accepted only when a receipt exists AND the job has
+    not completed locally,
+  * `local-commit` is accepted when the import exited normally.
+
+  The accepted marker carries the confirmation token (`held`/`exited`);
+  every other case yields an `.unconfirmed` note and no acceptable marker,
+  so the controller rejects the run instead of assuming an interruption.
 * Run manifest: the operator or controller writes an environment manifest
   (`mdma.vmenv.manifest`) with both guests' SSH endpoints, the matching
   test identity and `designated_disposable: true`; point
@@ -241,7 +250,10 @@ retention reporting).
    being read as "no files".
 3. The controller abruptly kills the guest QEMU process (no guest
    shutdown), observes its exit and restarts the SAME persistent disks
-   from the recorded command line.
+   from the recorded command line. Every boundary scenario asserts the
+   OVERALL outcome and every required recovery step (source preservation,
+   no overwrite, fresh verification AND receipt/journal reconciliation) -
+   a boundary can never be reported as passed with incomplete recovery.
 4. After the restart it verifies independently: unchanged source hashes,
    no overwritten existing files, fresh `mdma verify` and receipt/journal
    reconciliation (`mdma resume`) before confirmation.

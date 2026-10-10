@@ -84,6 +84,35 @@ if row:
 PY
 }
 
+db_scalar() {
+    # $1 = SQL with a single parameter, $2 = parameter value.
+    [ -f "$state_db" ] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    python3 - "$state_db" "$1" "$2" <<'PY' 2>/dev/null
+import sqlite3, sys
+path, sql, parameter = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+    row = connection.execute(sql, (parameter,)).fetchone()
+    connection.close()
+except sqlite3.Error:
+    sys.exit(1)
+print("" if not row or row[0] is None else row[0])
+PY
+}
+
+receipted_groups() {
+    id=$(cat "$marker_dir/$run_id/job-id" 2>/dev/null || echo "")
+    [ -n "$id" ] || return 1
+    db_scalar "SELECT COUNT(*) FROM groups WHERE job_id=? AND (receipt_path IS NOT NULL OR state='confirmed')" "$id"
+}
+
+job_status() {
+    id=$(cat "$marker_dir/$run_id/job-id" 2>/dev/null || echo "")
+    [ -n "$id" ] || return 1
+    db_scalar "SELECT status FROM jobs WHERE job_id=?" "$id"
+}
+
 job_before=$(latest_job_id || true)
 rm -f "$marker_dir/$run_id/job-id"
 
@@ -176,21 +205,50 @@ while :; do
         publication)
             found=$(new_since_snapshot "$work/pre-media.txt" "$target_dir" media)
             if [ -n "$found" ]; then
-                if confirm_stop "$import_pid"; then
-                    write_marker publication held "new media file: $found"
-                    hold_forever
+                confirm_stop "$import_pid" || reject_unconfirmed \
+                    "import was not running at the publication boundary"
+                # A publication marker is only valid while the receipt/commit
+                # phase has NOT started: otherwise the boundary was already
+                # passed and the run cannot prove a publication interrupt.
+                receipted=$(receipted_groups 2>/dev/null || echo unreadable)
+                [ -n "$receipted" ] || receipted=unreadable
+                if [ "$receipted" = "unreadable" ]; then
+                    reject_unconfirmed \
+                        "receipt/commit state is not verifiable for this run"
                 fi
-                reject_unconfirmed "import was not running at the publication boundary"
+                if [ "$receipted" != "0" ]; then
+                    reject_unconfirmed \
+                        "$receipted group(s) already receipted/committed: the \
+publication boundary was already passed"
+                fi
+                write_marker publication held "new media file: $found"
+                hold_forever
             fi
             ;;
         target-receipt)
             found=$(new_since_snapshot "$work/pre-receipts.txt" "$target_dir" receipts)
             if [ -n "$found" ]; then
-                if confirm_stop "$import_pid"; then
-                    write_marker target-receipt held "new receipt: $found"
-                    hold_forever
+                confirm_stop "$import_pid" || reject_unconfirmed \
+                    "import was not running at the target-receipt boundary"
+                receipted=$(receipted_groups 2>/dev/null || echo unreadable)
+                [ -n "$receipted" ] || receipted=unreadable
+                if [ "$receipted" = "unreadable" ]; then
+                    reject_unconfirmed \
+                        "receipt state is not verifiable for this run"
                 fi
-                reject_unconfirmed "import was not running at the target-receipt boundary"
+                if [ "$receipted" = "0" ]; then
+                    reject_unconfirmed \
+                        "no receipt recorded yet: the target-receipt boundary \
+was not reached"
+                fi
+                status=$(job_status 2>/dev/null || echo unreadable)
+                if [ "$status" = "completed" ]; then
+                    reject_unconfirmed \
+                        "the job already completed locally: the target-receipt \
+boundary was already passed"
+                fi
+                write_marker target-receipt held "new receipt: $found"
+                hold_forever
             fi
             ;;
         local-commit)
@@ -218,5 +276,5 @@ while :; do
         set -e
         exit 5
     fi
-    sleep 0.2
+    sleep 0.05
 done

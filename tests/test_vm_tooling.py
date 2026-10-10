@@ -626,6 +626,29 @@ class NfsOutageScenarioCase(BaseCase):
         self.assertIn("still present", result["detail"])
 
 
+class HarnessContractCase(BaseCase):
+    """The shipped harness must keep its proven contract."""
+
+    def test_harness_validates_the_selected_boundary_durably(self) -> None:
+        path = os.path.join(WORKSPACE, "infra", "vm", "powerloss-harness.sh")
+        with open(path, encoding="utf-8") as stream:
+            content = stream.read()
+        for token in (
+            "MDMA_STATE_DB",
+            "receipted_groups",
+            "job_status",
+            "confirm_stop",
+            "reject_unconfirmed",
+            "comm -13",
+            "SIGSTOP",
+        ):
+            self.assertIn(token, content, token)
+        # The marker is written AFTER the confirmed stop, never before.
+        stop_index = content.index("confirm_stop \"$import_pid\"")
+        marker_index = content.index('write_marker publication held')
+        self.assertLess(stop_index, marker_index)
+
+
 class PowerlossProcedureCase(BaseCase):
     """The procedure observes real markers and verifies recovery."""
 
@@ -635,6 +658,7 @@ class PowerlossProcedureCase(BaseCase):
         self,
         marker_seen: bool = True,
         verify_rc: int = 0,
+        resume_rc: int = 0,
         measure_ok: bool = True,
         job_id: str = "job-1",
         token: str = "held",
@@ -679,7 +703,7 @@ class PowerlossProcedureCase(BaseCase):
             if command.startswith("~/venv/bin/mdma verify"):
                 return subprocess.CompletedProcess([], verify_rc, "{}", "")
             if command.startswith("~/venv/bin/mdma resume"):
-                return subprocess.CompletedProcess([], 0, "{}", "")
+                return subprocess.CompletedProcess([], resume_rc, "{}", "")
             return subprocess.CompletedProcess([], 0, "", "")
 
         return ssh
@@ -789,6 +813,23 @@ class PowerlossProcedureCase(BaseCase):
         self.assertEqual(
             statuses["powerloss.recovery:fresh-verification"], "failed"
         )
+        self.assertEqual(result["status"], "incomplete")
+
+    def test_failed_receipt_reconciliation_is_reported(self) -> None:
+        handle, child = self._running_handle()
+        try:
+            result = self._procedure(
+                handle, self._fake_ssh(resume_rc=5), lambda: handle
+            )
+        finally:
+            qemu.abrupt_stop(child.pid)
+            child.wait(timeout=10)
+        statuses = {s["id"]: s["status"] for s in result["scenarios"]}
+        self.assertEqual(
+            statuses["powerloss.recovery:receipt-reconciliation"], "failed"
+        )
+        # The boundary tests require the overall outcome, so an incomplete
+        # reconciliation can never be reported as a passed boundary.
         self.assertEqual(result["status"], "incomplete")
 
     def test_guest_that_is_not_running_is_refused_up_front(self) -> None:
