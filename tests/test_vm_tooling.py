@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import socket
@@ -114,6 +115,30 @@ class ManifestCase(BaseCase):
 
 
 class AbruptStopCase(BaseCase):
+    def test_zombie_leader_with_a_live_io_thread_is_still_alive(self) -> None:
+        with (
+            patch.object(qemu.os, "kill"),
+            patch.object(qemu.os, "listdir", return_value=["42", "43"]),
+            patch("builtins.open", side_effect=[
+                io.BytesIO(b"42 (qemu) Z 0"),
+                io.BytesIO(b"42 (qemu) Z 0"),
+                io.BytesIO(b"43 (qemu-io) D 0"),
+            ]),
+        ):
+            self.assertTrue(qemu._pid_alive(42))
+
+    def test_zombie_leader_with_only_dead_threads_has_exited(self) -> None:
+        with (
+            patch.object(qemu.os, "kill"),
+            patch.object(qemu.os, "listdir", return_value=["42", "43"]),
+            patch("builtins.open", side_effect=[
+                io.BytesIO(b"42 (qemu) Z 0"),
+                io.BytesIO(b"42 (qemu) Z 0"),
+                io.BytesIO(b"43 (qemu-io) X 0"),
+            ]),
+        ):
+            self.assertFalse(qemu._pid_alive(42))
+
     def test_abrupt_stop_observes_the_exit_of_a_real_process(self) -> None:
         child = subprocess.Popen(
             [sys.executable, "-c", "import time; time.sleep(60)"],
@@ -578,7 +603,7 @@ class NfsOutageScenarioCase(BaseCase):
 
         def fake_client_command(_environment, command, timeout=30.0):
             calls.append(command)
-            if command.startswith("umount"):
+            if command.startswith("sudo -n umount"):
                 return subprocess.CompletedProcess([], 0, "", "")
             if command.startswith("findmnt -kn -- "):
                 # After the umount the mount is absent; after the remount it
@@ -597,8 +622,8 @@ class NfsOutageScenarioCase(BaseCase):
                 self._environment(), lambda: rejected
             )
         self.assertEqual(result["status"], "passed", result["detail"])
-        self.assertTrue(any(command.startswith("umount") for command in calls))
-        self.assertTrue(any(command.startswith("mount -t nfs4") for command in calls))
+        self.assertTrue(any(command.startswith("sudo -n umount") for command in calls))
+        self.assertTrue(any(command.startswith("sudo -n mount -t nfs4") for command in calls))
 
     def test_missing_mount_fails_when_the_export_cannot_be_unmounted(self) -> None:
         failure = subprocess.CompletedProcess([], 1, "", "target is busy")
@@ -1036,6 +1061,48 @@ class ObjectEnvironment:
 
 
 class PowerlossHelperCase(BaseCase):
+    def test_guest_harness_paths_do_not_use_absolute_controller_storage(self) -> None:
+        from types import SimpleNamespace
+
+        from tests.test_powerloss_scenarios import PowerlossScenarioCase
+
+        case = PowerlossScenarioCase()
+        case.home = "/home/mdmatest"
+        case.paths = powerloss.layout("/controller/storage")
+        case.environment = SimpleNamespace(client=SimpleNamespace(mount="/srv/archive"))
+        success = subprocess.CompletedProcess([], 0, "", "")
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(case, "_prepare_source", return_value="/home/mdmatest/source"),
+            patch.object(case, "ssh", return_value=success) as ssh,
+            patch.object(PowerlossScenarioCase, "handle", None),
+            patch.object(powerloss, "run_procedure", return_value={"handle": None}) as procedure,
+        ):
+            case._procedure("publication")
+        self.assertIn("/home/mdmatest/powerloss-runs", ssh.call_args.args[0])
+        arguments = procedure.call_args.kwargs
+        self.assertEqual(arguments["marker_dir"], "/home/mdmatest/powerloss-runs/markers")
+        self.assertTrue(arguments["import_log"].startswith("/home/mdmatest/powerloss-runs/"))
+        self.assertNotIn("/controller/storage", arguments["start_command"])
+
+    def test_unwritable_guest_harness_directory_fails_before_start(self) -> None:
+        from tests.test_powerloss_scenarios import (
+            PowerlossScenarioCase,
+            _VmEnvironmentUnavailable,
+        )
+
+        case = PowerlossScenarioCase()
+        case.home = "/home/mdmatest"
+        failure = subprocess.CompletedProcess([], 1, "", "permission denied")
+        with (
+            patch.object(case, "_prepare_source", return_value="/home/mdmatest/source"),
+            patch.object(case, "ssh", return_value=failure),
+            patch.object(powerloss, "run_procedure") as procedure,
+        ):
+            with self.assertRaisesRegex(_VmEnvironmentUnavailable, "permission denied"):
+                case._procedure("publication")
+        procedure.assert_not_called()
+
     def test_barrier_directory_matches_the_shipped_harness(self) -> None:
         # The controller and the harness must agree on one handshake path.
         barrier = powerloss.barrier_directory("/data/markers", "run-1")

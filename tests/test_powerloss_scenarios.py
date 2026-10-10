@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+import uuid
 
 WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(WORKSPACE, "scripts")
@@ -123,12 +124,13 @@ class PowerlossScenarioCase(BaseCase):
         source_dir = os.environ.get("MDMA_POWERLOSS_SOURCE")
         if source_dir:
             return source_dir
-        source_dir = f"{self.home}/powerloss-source-{boundary}"
+        token = uuid.uuid4().hex
+        source_dir = f"{self.home}/powerloss-source-{boundary}-{token}"
         media = f"{source_dir}/DCIM/{boundary}.ARW"
-        payload = f"powerloss-{boundary}-payload"
+        payload = f"powerloss-{boundary}-payload-{token}"
         prepared = self.ssh(
             f"rm -rf {source_dir} && mkdir -p {source_dir}/DCIM && "
-            f"printf '%s' '{payload}' > {media}"
+            f"printf '%s' '{payload}' > {media} && sync -f {media}"
         )
         if prepared.returncode != 0:
             raise _VmEnvironmentUnavailable(
@@ -141,12 +143,18 @@ class PowerlossScenarioCase(BaseCase):
     def _procedure(self, boundary: str) -> dict:
         run_id = powerloss.new_run_id()
         marker_dir = os.environ.get(
-            "MDMA_POWERLOSS_MARKER_DIR", os.path.join(self.paths["base"], "markers")
+            "MDMA_POWERLOSS_MARKER_DIR", f"{self.home}/powerloss-runs/markers"
         )
         source_dir = self._prepare_source(boundary)
-        import_log = f"{self.paths['results_dir']}/import-{boundary}-{run_id}.log"
-        harness_log = f"{self.paths['results_dir']}/harness-{boundary}-{run_id}.log"
-        self.ssh(f"mkdir -p {self.paths['results_dir']} {marker_dir}")
+        # Controller disk paths may be absolute and do not exist in the guest.
+        results_dir = f"{self.home}/powerloss-runs/results"
+        import_log = f"{results_dir}/import-{boundary}-{run_id}.log"
+        harness_log = f"{results_dir}/harness-{boundary}-{run_id}.log"
+        prepared = self.ssh(f"mkdir -p {results_dir} {marker_dir}")
+        if prepared.returncode != 0:
+            raise _VmEnvironmentUnavailable(
+                f"cannot prepare guest harness paths: {prepared.stderr.strip()}"
+            )
         # The harness must run ASYNCHRONOUSLY: it holds the guest at the
         # selected boundary so the controller's abrupt stop interrupts a
         # genuinely in-flight import instead of one that already finished.

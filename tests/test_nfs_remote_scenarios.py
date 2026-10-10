@@ -19,6 +19,7 @@ import os
 import subprocess
 import sys
 import unittest
+import uuid
 from types import SimpleNamespace
 
 SCRIPTS = os.path.join(
@@ -98,6 +99,7 @@ class RemoteNfsScenarioCase(BaseCase):
 
     def setUp(self) -> None:
         super().setUp()
+        self.token = uuid.uuid4().hex
         self._write_configs()
 
     # -- helpers -----------------------------------------------------------
@@ -105,12 +107,13 @@ class RemoteNfsScenarioCase(BaseCase):
     def _write_configs(self) -> None:
         client = self.environment.client
         server = self.environment.server
+        server_host = server.nfs_host or server.host
         self._write_guest_config(
             self.config_path,
             NFS_PROFILE_TEMPLATE.format(
                 mount=client.mount,
-                server_host=server.host,
-                export=f"{server.host}:{server.archive}",
+                server_host=server_host,
+                export=f"{server_host}:{server.archive}",
                 server_root=server.archive,
             ),
         )
@@ -118,8 +121,8 @@ class RemoteNfsScenarioCase(BaseCase):
             self.wrong_config_path,
             NFS_PROFILE_TEMPLATE.format(
                 mount=client.mount,
-                server_host=server.host,
-                export=f"{server.host}:{server.archive}",
+                server_host=server_host,
+                export=f"{server_host}:{server.archive}",
                 server_root=f"{server.archive}/definitely-not-the-mount-root",
             ),
         )
@@ -127,8 +130,8 @@ class RemoteNfsScenarioCase(BaseCase):
             self.soft_config_path,
             SOFT_PROFILE_TEMPLATE.format(
                 soft_mount=f"{client.mount}-soft",
-                server_host=server.host,
-                export=f"{server.host}:{server.archive}",
+                server_host=server_host,
+                export=f"{server_host}:{server.archive}",
                 server_root=server.archive,
             ),
         )
@@ -186,16 +189,20 @@ class RemoteNfsScenarioCase(BaseCase):
         self.assertIn(archive_leaf, self.identity["source"])
 
     def test_shared_import_index_verify_eligible_flow(self) -> None:
-        source = f"{self.home}/nfs-source-fixture"
-        media = f"{source}/DCIM/DSC0001.ARW"
+        source = f"{self.home}/nfs-source-fixture-{self.token}"
+        media = f"{source}/DCIM/DSC0001-{self.token}.ARW"
         self.nfs.run_on_client(f"mkdir -p '{source}/DCIM'")
-        self.nfs.run_on_client(f"printf photo-bytes > '{media}'")
+        self.nfs.run_on_client(f"printf photo-bytes-{self.token} > '{media}'")
 
         imported = self._mdma("import", source)
         self.assertEqual(imported.returncode, 0, imported.stderr)
         result = json.loads(imported.stdout)
         self.assertEqual(result["status"], "completed")
         job_id = result["job_id"]
+
+        resumed = self.nfs.run_mdma("resume", job_id, "--json")
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertEqual(json.loads(resumed.stdout)["status"], "completed")
 
         indexed = self._mdma("index-target")
         self.assertEqual(indexed.returncode, 0, indexed.stderr)
@@ -227,9 +234,10 @@ class RemoteNfsScenarioCase(BaseCase):
         self.assertEqual(result["status"], "passed", result["detail"])
 
     def test_same_size_server_corruption_is_detected(self) -> None:
-        source = f"{self.home}/corruption-source"
+        source = f"{self.home}/corruption-source-{self.token}"
         self.nfs.run_on_client(f"mkdir -p '{source}/DCIM'")
-        self.nfs.run_on_client(f"printf corruptible > '{source}/DCIM/BIG.ARW'")
+        payload = f"corruptible-{self.token}"
+        self.nfs.run_on_client(f"printf {payload} > '{source}/DCIM/BIG-{self.token}.ARW'")
         before = self._media_relative_paths()
         imported = self._mdma("import", source)
         self.assertEqual(imported.returncode, 0, imported.stderr)
@@ -239,7 +247,7 @@ class RemoteNfsScenarioCase(BaseCase):
         corrupted = nfs_scenarios.same_size_corruption_scenario(
             self.environment,
             self._server_path_for(relative),
-            size=len(b"corruptible"),
+            size=len(payload),
         )
         self.assertEqual(corrupted["status"], "passed", corrupted["detail"])
 
@@ -255,9 +263,11 @@ class RemoteNfsScenarioCase(BaseCase):
                 "no server QMP socket declared (set it in the VM environment "
                 "manifest to run the hard-mount outage scenario)"
             )
-        source = f"{self.home}/outage-source"
+        source = f"{self.home}/outage-source-{self.token}"
         self.nfs.run_on_client(f"mkdir -p '{source}/DCIM'")
-        self.nfs.run_on_client(f"printf outage-media > '{source}/DCIM/OUT.ARW'")
+        self.nfs.run_on_client(
+            f"printf outage-media-{self.token} > '{source}/DCIM/OUT-{self.token}.ARW'"
+        )
         # The worker is a REAL import with its required source argument.
         ssh_argv = nfs_scenarios._ssh_argv(
             self.environment.client,

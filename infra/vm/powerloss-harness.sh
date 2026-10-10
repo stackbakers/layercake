@@ -80,6 +80,9 @@ barrier_seconds=${MDMA_HARNESS_BARRIER_SECONDS:-3600}
 write_marker() {
     # $1 = boundary, $2 = confirmation token, $3 = detail
     printf '%s\n%s\n%s\n' "$run_id" "$2" "$3" > "$run_dir/$1"
+    # Flush only the filesystem carrying harness evidence (not destination
+    # or journal disks), including directory entries needed after restart.
+    sync -f "$run_dir/$1"
 }
 
 reject_unconfirmed() {
@@ -140,6 +143,7 @@ capture_job_id() {
     id=$(latest_job_id || true)
     if [ -n "$id" ] && [ "$id" != "$job_before" ]; then
         printf '%s\n' "$id" > "$run_dir/job-id"
+        sync -f "$run_dir/job-id"
         return 0
     fi
     return 1

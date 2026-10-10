@@ -34,6 +34,7 @@ RUN apt-get update \
     docker-compose-plugin \
     qemu-system-x86 \
     qemu-utils \
+    genisoimage \
     ipxe-qemu \
     && docker --version \
     && docker buildx version \

@@ -251,15 +251,29 @@ def _pid_alive(pid: int) -> bool:
         os.kill(pid, 0)
     except OSError as exc:
         return exc.errno == errno.EPERM
-    # A SIGKILLed child stays visible as a zombie until reaped; a guest
-    # whose exit we must observe is dead once its state is Z.
+    # A zombie group leader may still have I/O threads exiting. Those
+    # threads can retain disk/PID-file locks, so inspect the whole group.
     try:
         with open(f"/proc/{pid}/stat", "rb") as stream:
             stat = stream.read()
         state = stat.rpartition(b")")[2].split()[0]
-        return state != b"Z"
-    except (OSError, IndexError):  # procfs entry vanished: exited
+        if state != b"Z":
+            return True
+        for tid in os.listdir(f"/proc/{pid}/task"):
+            try:
+                with open(f"/proc/{pid}/task/{tid}/stat", "rb") as stream:
+                    thread_state = stream.read().rpartition(b")")[2].split()[0]
+                if thread_state not in (b"Z", b"X"):
+                    return True
+            except FileNotFoundError:
+                continue
+            except (OSError, IndexError):
+                return True  # Exit remains unproven when a task cannot be inspected.
         return False
+    except FileNotFoundError:  # procfs entry vanished: exited
+        return False
+    except (OSError, IndexError):
+        return True  # An inspection failure cannot establish exit.
 
 
 def reconcile(state_root: str = STATE_ROOT) -> dict:
@@ -441,7 +455,9 @@ def launch(
         os.makedirs(os.path.dirname(guest.qmp_socket), exist_ok=True)
         log_path = os.path.join(os.path.dirname(guest.qmp_socket), f"{guest.name}.qemu.log")
         with open(log_path, "ab") as log:
-            process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            process = subprocess.Popen(
+                argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True
+            )
         guest.pid = process.pid
         write_manifest(guest, state_root)
         # Confirm the guest actually started under KVM; no TCG fallback.

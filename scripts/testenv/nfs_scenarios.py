@@ -104,7 +104,7 @@ def missing_mount_scenario(
     """
     mount = environment.client.mount
     server_root = environment.server.archive
-    unmounted = _client_command(environment, f"umount {mount}")
+    unmounted = _client_command(environment, f"sudo -n umount {mount}")
     if unmounted.returncode != 0:
         return scenario(
             "nfs.mount-missing",
@@ -131,7 +131,8 @@ def missing_mount_scenario(
         )
     finally:
         # Controlled restore: remount the same export at the same path.
-        remount = f"mount -t nfs4 -o vers=4.2,hard {environment.server.host}:{server_root} {mount}"
+        host = environment.server.nfs_host or environment.server.host
+        remount = f"sudo -n mount -t nfs4 -o vers=4.2,hard {host}:{server_root} {mount}"
         _client_command(environment, remount)
         restored = _client_command(environment, f"findmnt -kn -- {mount}")
         if restored.returncode != 0 or not restored.stdout.strip():
@@ -164,8 +165,9 @@ def soft_mount_rejected_scenario(
     soft_mount = f"{mount}-soft"
     created = _client_command(
         environment,
-        f"mkdir -p {soft_mount} && mount -t nfs4 -o vers=4.2,soft "
-        f"{environment.server.host}:{environment.server.archive} {soft_mount}",
+        f"sudo -n mkdir -p {soft_mount} && sudo -n mount -t nfs4 -o vers=4.2,soft "
+        f"{environment.server.nfs_host or environment.server.host}:"
+        f"{environment.server.archive} {soft_mount}",
     )
     if created.returncode != 0:
         return scenario(
@@ -197,7 +199,7 @@ def soft_mount_rejected_scenario(
             "mdma rejected the real soft mount for the soft-mount policy",
         )
     finally:
-        _client_command(environment, f"umount {soft_mount}")
+        _client_command(environment, f"sudo -n umount {soft_mount}")
 
 
 def same_size_corruption_scenario(

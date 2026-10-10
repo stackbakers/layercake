@@ -157,6 +157,51 @@ fixture suite is unchanged and remains the daily-driver path.
 
 ## 4. Disposable NFS environment (disposable VMs)
 
+### Reproducible controller provisioning
+
+With the optional controller enabled (Docker and usable KVM), run inside
+the controller:
+
+```sh
+make vm-provision
+make test-vm-nfs
+make test-vm-powerloss
+```
+
+`vm-provision` downloads the pinned Debian 13 genericcloud image from the
+official Debian archive and checks its SHA512 before booting. It uses
+`genisoimage` (included in the tools image) for NoCloud seeds with generated
+test credentials and pinned host keys. It boots `nfs-server`, `nfs-client`
+and `powerloss` with mandatory KVM and records owned guest manifests under
+`.run/vm/`. A repeated invocation reuses the owned persistent disks and
+installs a newly built wheel of the current checkout; existing unowned
+disks and image checksum mismatches are rejected.
+Set `MDMA_VM_STATE` consistently for all four commands if another
+persistent storage directory is needed.
+After a server restart, NFSv4 recovery can hold writes for its default
+90-second grace period; target initialization allows up to five minutes.
+
+The NFS guests have a private `192.168.76.0/24` network and separate
+controller-only SSH forwards on loopback ports 22221/22222. The manifest's
+`nfs_host` identifies the archive address inside the client; `host`/`port`
+identify management SSH from the controller. mdma runs as `mdmatest`
+(UID/GID 4242); privileged mount/export operations use sudo only inside
+these disposable guests. The powerloss guest uses port 22223 and separate
+ext4 destination/state disks with QEMU cache mode `none`.
+
+The manifests are `.run/vm/nfs-environment.json` and
+`.run/vm/powerloss-environment.json`. The two `test-vm-*` targets select
+them automatically. Image/wheel hashes, guest package versions and kernel
+versions are recorded in `.run/vm/provision-evidence.json`. Generated private
+keys and cloud-init seeds have mode 0600; guest directories have mode 0700.
+Keys and seeds are never report content. `make vm-stop` stops only the
+named owned guests and preserves their disks and evidence; it does not
+delete storage. The
+powerloss suite stops its own guest after completing its scenario chain;
+run `make vm-provision` again to restart it for another acceptance run.
+
+### Manual provisioning
+
 The real NFS acceptance needs a genuine hard mount between two disposable
 VMs; mocks and synthetic mounts cannot establish it and are excluded from
 real acceptance counts.

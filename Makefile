@@ -6,6 +6,7 @@ export CONTAINER_SHELL TMUX
 PYTHON          ?= $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; else echo python3; fi)
 DESKTOP_PYTHON  ?= $(shell if [ -x .venv-desktop/bin/python ]; then echo .venv-desktop/bin/python; else echo python3; fi)
 SUITE           ?= core
+MDMA_VM_STATE   ?= .run/vm
 
 .DEFAULT_GOAL := build
 
@@ -102,6 +103,19 @@ test-nfs:
 test-powerloss:
 	$(TESTENV_RUN) run powerloss
 
+# Explicit external provisioning; never part of ordinary container startup.
+vm-provision:
+	MDMA_VM_STATE="$(abspath $(MDMA_VM_STATE))" PYTHONPATH=scripts $(PYTHON) -m testenv.vm_provision provision
+
+vm-stop:
+	MDMA_VM_STATE="$(abspath $(MDMA_VM_STATE))" PYTHONPATH=scripts $(PYTHON) -m testenv.vm_provision stop
+
+test-vm-nfs:
+	MDMA_NFS_ENVIRONMENT="$(abspath $(MDMA_VM_STATE))/nfs-environment.json" $(MAKE) test-nfs
+
+test-vm-powerloss:
+	MDMA_VM_STATE="$(abspath $(MDMA_VM_STATE))" MDMA_VM_ENVIRONMENT="$(abspath $(MDMA_VM_STATE))/powerloss-environment.json" $(MAKE) test-powerloss
+
 test-dbus:
 	$(TESTENV_RUN) run dbus
 
@@ -128,4 +142,4 @@ build-package:
 check: lint test
 	$(PYTHON) -m compileall -q src/mdma
 
-.PHONY: all init build up recreate stop host-check down config shell tmux bootstrap bootstrap-desktop smoke-ssh test-env test-core test-ssh test-ssh-remote test-nfs test-powerloss test-dbus test-desktop test test-plain lint build-package check
+.PHONY: all init build up recreate stop host-check down config shell tmux bootstrap bootstrap-desktop smoke-ssh test-env test-core test-ssh test-ssh-remote test-nfs test-powerloss test-dbus test-desktop test test-plain lint build-package check vm-provision vm-stop test-vm-nfs test-vm-powerloss

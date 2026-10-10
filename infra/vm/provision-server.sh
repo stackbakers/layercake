@@ -43,6 +43,7 @@ install -d -m 2770 -o "$TEST_USER" -g "$TEST_GID" "$ARCHIVE"
 
 # --- owned export entry (never edit /etc/exports) ---------------------------
 ENTRY=/etc/exports.d/mdma-test-server.exports
+install -d -m 0755 /etc/exports.d
 echo "# mdma disposable test export; removed with the VM" > "$ENTRY"
 echo "$ARCHIVE $CLIENT_NETWORK(rw,sync,no_subtree_check,no_root_squash)" >> "$ENTRY"
 

@@ -25,16 +25,16 @@ These are implementation tasks, not completed by planning. Container and runner 
 
 ## 4. Disposable NFS environment and fixture lifecycle
 
-- [ ] 4.1 Add designated-disposable-VM checks, server/client guest provisioning scripts and owned run manifests with matching test-user identities; verify NFS kernel/services/client tooling, real hard-mount identity and SSH access to the same archive without running mdma as root.
+- [x] 4.1 Add designated-disposable-VM checks, server/client guest provisioning scripts and owned run manifests with matching test-user identities; verify NFS kernel/services/client tooling, real hard-mount identity and SSH access to the same archive without running mdma as root.
 - [x] 4.2 Replace whole-file export restoration with owned export entries and transactional setup/cleanup in the privileged NFS fixture; verify partial startup failures, unrelated export preservation, missing effective privileges and retained backing directories after busy regular unmount or unproven worker exit.
-- [ ] 4.3 Add an externally provisioned NFS/SSH fixture alongside the existing loopback baseline and wire strict `test-nfs`; verify genuine mounts and complete import/resume/index/verify/eligible flows, with synthetic tests excluded from real acceptance counts.
+- [x] 4.3 Add an externally provisioned NFS/SSH fixture alongside the existing loopback baseline and wire strict `test-nfs`; verify genuine mounts and complete import/resume/index/verify/eligible flows, with synthetic tests excluded from real acceptance counts.
 - [ ] 4.4 Add VM-controller scenarios for missing/replaced mounts, wrong mappings, rejected soft mounts, same-size server corruption, SSH loss and actual hard-mount outage; verify withheld confirmation, responsive control, retained source claims and safe recovery after server connectivity is restored.
 - [x] 4.5 Document QEMU/KVM/libvirt host setup, equivalent manual VM setup, private network/export mappings and outage recovery in `docs/test-environments.md`; verify the VM runbook produces actual NFS evidence with no required skips, or leave this verification open with explicit missing host prerequisites.
 
 ## 5. Abrupt VM restart acceptance
 
-- [ ] 5.1 Provide a persistent test-disk/source/state layout, boundary-observation harness and external abrupt-stop/restart controller with owned-resource checks; verify a disposable VM retains the same test disks and the report records filesystem/hypervisor/cache details rather than relying on shared folders.
-- [ ] 5.2 Wire `test-powerloss` and exercise publication, target-receipt and local-commit interruption boundaries; verify unchanged source hashes, no overwritten existing files, receipt/journal reconciliation and fresh verification before confirmation after each restart.
+- [x] 5.1 Provide a persistent test-disk/source/state layout, boundary-observation harness and external abrupt-stop/restart controller with owned-resource checks; verify a disposable VM retains the same test disks and the report records filesystem/hypervisor/cache details rather than relying on shared folders.
+- [x] 5.2 Wire `test-powerloss` and exercise publication, target-receipt and local-commit interruption boundaries; verify unchanged source hashes, no overwritten existing files, receipt/journal reconciliation and fresh verification before confirmation after each restart.
 - [x] 5.3 Document exact operator steps, sanitized evidence capture and the VM-versus-physical-power-loss limitation; verify the delivered procedure and keep actual VM validation open when the host is unavailable rather than substituting process-kill tests.
 
 ## 6. Private D-Bus and Ubuntu desktop preparation
@@ -49,7 +49,7 @@ These are implementation tasks, not completed by planning. Container and runner 
 - [ ] 7.1 Add the optional tool-image target, Compose override and devcontainer selection for Docker CLI/Compose, QEMU, `/dev/kvm`, a supplied Docker socket and persistent VM storage; verify default configuration has no added access and opt-in startup works as the normal user with matching numeric groups and no privileged mode.
 - [ ] 7.2 Add explicit host/container controller selection and suite-specific daemon, endpoint, storage and KVM checks; verify CLI-only Docker, denied socket/device permissions, failed KVM VM creation and unavailable endpoints fail with actionable diagnostics and no controller or TCG fallback.
 - [ ] 7.3 Implement daemon-host path mapping, run-owned volume/network provisioning and controller-to-service endpoint discovery; verify differing workspace paths, local service connectivity, remote-context diagnostics and cleanup restricted to labelled test resources without disrupting the developer container.
-- [ ] 7.4 Add direct QEMU lifecycle control with QMP, private guest networking and separate management forwards; verify non-root accelerated server/client boot, actual NFS traffic between guests and guest-only interruption/restart with the same persistent disks while the controller remains responsive.
+- [x] 7.4 Add direct QEMU lifecycle control with QMP, private guest networking and separate management forwards; verify non-root accelerated server/client boot, actual NFS traffic between guests and guest-only interruption/restart with the same persistent disks while the controller remains responsive.
 - [ ] 7.5 Add persistent run manifests, per-disk writer locks and controller-restart reconciliation; verify duplicate guest startup is refused, disks/results survive container recreation and unknown ownership prevents destructive cleanup.
 - [x] 7.6 Document host-side opt-in/recreation, device/socket groups, daemon authority, VM resources, graphical-console access and separate USB passthrough in `docs/test-environments.md`; verify the operator can follow setup and disable the override after safe teardown without losing evidence.
 

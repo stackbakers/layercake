@@ -38,6 +38,9 @@ class Guest:
     #: Optional QMP socket of a guest the controller may suspend/resume
     #: (server guests for the hard-mount outage scenario).
     qmp_socket: str = ""
+    #: Address of the export as seen inside the client guest; management
+    #: SSH may use a different controller-only endpoint.
+    nfs_host: str = ""
 
 
 @dataclass(frozen=True)
@@ -171,6 +174,7 @@ def write_environment_manifest(
             "archive": server.archive,
             "known_hosts": server.known_hosts,
             "qmp_socket": server.qmp_socket,
+            "nfs_host": server.nfs_host,
         },
         "client": {
             "host": client.host,
