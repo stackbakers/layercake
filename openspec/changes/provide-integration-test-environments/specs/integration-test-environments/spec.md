@@ -125,7 +125,7 @@ The project SHALL provide an operator-controlled disposable VM procedure that ab
 
 ### Requirement: Synchronized persistence boundaries
 
-The project SHALL synchronize each abrupt-restart interruption at the selected persistence operation - publication, target receipt or local commit - and validate the durable artifacts of that operation. The procedure SHALL reject an observation whose durable state belongs to a different persistence step instead of counting it as a boundary interrupt.
+The project SHALL synchronize each abrupt-restart interruption at the selected persistence operation - publication, target receipt or local commit - and validate the durable artifacts of that operation, so that a publication interrupt requires the absence of any target receipt and of any local commit. The procedure SHALL reject an observation whose durable state belongs to a different persistence step instead of counting it as a boundary interrupt.
 
 #### Scenario: Interrupt at the receipt boundary
 

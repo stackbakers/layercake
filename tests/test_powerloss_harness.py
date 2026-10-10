@@ -236,6 +236,18 @@ class HarnessBoundaryCase(BaseCase):
         )
         self.assertEqual(result.returncode, 6, result.stderr)
         self.assertEqual(marker, [])
+        self.assertIn("persisted=1, committed=0", unconfirmed[1])
+        self.assertIn("publication boundary was already passed", unconfirmed[1])
+
+    def test_a_committed_group_is_rejected_at_publication(self) -> None:
+        # 1 persisted receipt and 1 local commit are past BOTH operations;
+        # equal counters must never satisfy the publication boundary.
+        _run_id, result, marker, unconfirmed = self._run(
+            "publication", state="local-commit", announce="publication"
+        )
+        self.assertEqual(result.returncode, 6, result.stderr)
+        self.assertEqual(marker, [])
+        self.assertIn("persisted=1, committed=1", unconfirmed[1])
         self.assertIn("publication boundary was already passed", unconfirmed[1])
 
     def test_the_same_state_is_accepted_at_the_receipt_boundary(self) -> None:

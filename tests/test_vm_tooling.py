@@ -652,9 +652,12 @@ class HarnessContractCase(BaseCase):
         # The boundary is signalled by the persistence operation itself, not
         # inferred from a file that merely appeared.
         self.assertIn('MDMA_PERSISTENCE_BARRIER="$boundary"', content)
-        # Publication rejects a state that already persisted a receipt, and
-        # the receipt boundary requires EXACTLY ONE uncommitted receipt.
-        self.assertIn('if [ "$receipts" != "$committed" ]; then', content)
+        # Publication rejects ANY persisted receipt or local commit (both
+        # counters must be zero); the receipt boundary requires EXACTLY ONE
+        # uncommitted receipt.
+        self.assertIn(
+            'if [ "$receipts" != "0" ] || [ "$committed" != "0" ]; then', content
+        )
         self.assertIn("expected=$((committed + 1))", content)
         # The marker is written AFTER the confirmed stop, never before.
         stop_index = content.index("confirm_stop \"$import_pid\"")

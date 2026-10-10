@@ -15,8 +15,9 @@
 #      and CONFIRMS the stopped state from /proc,
 #   4. it VALIDATES the durable state against the selected operation and
 #      REJECTS a state that belongs to a different persistence step:
-#        publication    - a destination file of THIS run exists and NO receipt
-#                         of this job is persisted yet,
+#        publication    - a destination file of THIS run exists, NO target
+#                         receipt of this job is persisted and NO group is
+#                         committed locally,
 #        target-receipt - EXACTLY ONE persisted receipt of this job has no
 #                         local commit (receipt durable, local commit
 #                         missing); a state without a receipt AND a state that
@@ -262,7 +263,7 @@ wait_for_barrier() {
 
 validate_publication() {
     # Publication is proven by a NEW destination file of this run AND by the
-    # fact that NO receipt of this job is persisted: a persisted receipt -
+    # ABSENCE of any target receipt and any local commit: a persisted receipt -
     # even without a local commit - means this boundary was already passed.
     published_file=$(new_media_file)
     [ -n "$published_file" ] || reject_unconfirmed \
@@ -272,9 +273,9 @@ validate_publication() {
     if [ "$receipts" = "unreadable" ] || [ "$committed" = "unreadable" ]; then
         reject_unconfirmed "receipt and commit state is not verifiable for this run"
     fi
-    if [ "$receipts" != "$committed" ]; then
+    if [ "$receipts" != "0" ] || [ "$committed" != "0" ]; then
         reject_unconfirmed \
-            "a receipt of this run is already persisted without the matching local commit ($receipts persisted, $committed committed): the publication boundary was already passed"
+            "a target receipt or a local commit of this run already exists (persisted=$receipts, committed=$committed): the publication boundary was already passed"
     fi
 }
 

@@ -187,8 +187,8 @@ real acceptance counts.
   of the selected operation before writing any marker. The three states are
   separated by the receipt/commit gap (persisted target receipts of this job
   versus locally committed groups):
-  * `publication` requires a new destination file of this run and
-    `persisted receipts == committed groups`: an already persisted receipt -
+  * `publication` requires a new destination file of this run AND
+    `persisted receipts = 0` and `committed groups = 0`: a persisted receipt -
     even without a local commit - means the boundary was passed and is
     REJECTED,
   * `target-receipt` requires `persisted receipts == committed groups + 1`:
