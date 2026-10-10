@@ -132,35 +132,53 @@ def wrong_mapping_scenario(environment: vmenv.VmEnvironment, mdma_target_probe) 
     )
 
 
-def soft_mount_rejected_scenario(environment: vmenv.VmEnvironment) -> dict:
-    """mdma must reject soft mounts even when the kernel accepts them."""
+def soft_mount_rejected_scenario(
+    environment: vmenv.VmEnvironment, mdma_probe
+) -> dict:
+    """Create a REAL soft mount and prove mdma rejects it.
+
+    Missing preconditions (a kernel that refuses to create the soft mount)
+    FAIL acceptance instead of passing silently - mdma's policy can only be
+    proven when a soft mount actually exists.
+    """
     mount = environment.client.mount
-    soft = _client_command(
+    soft_mount = f"{mount}-soft"
+    created = _client_command(
         environment,
-        f"mkdir -p {mount}-soft && mount -t nfs4 -o vers=4.2,soft "
-        f"{environment.server.host}:{environment.server.archive} {mount}-soft",
+        f"mkdir -p {soft_mount} && mount -t nfs4 -o vers=4.2,soft "
+        f"{environment.server.host}:{environment.server.archive} {soft_mount}",
     )
-    if soft.returncode != 0:
-        # The kernel refused the soft mount; mdma's policy is not exercised.
-        return scenario("nfs.soft-mount-rejected", "passed", "kernel refused the soft mount")
-    try:
-        probe = _client_command(
-            environment,
-            f"cd {mount}-soft && test -w . && echo mounted",
+    if created.returncode != 0:
+        return scenario(
+            "nfs.soft-mount-rejected",
+            "failed",
+            "precondition missing: the kernel refused to create a soft mount "
+            f"({(created.stderr or '').strip()[-200:]}); mdma's policy was not exercised",
         )
-        # mdma's target validation rejects soft/softerr mounts; the probe
-        # here records the kernel state, the policy assertion stays with the
-        # target implementation tests.
+    try:
+        probe = mdma_probe(soft_mount)
+        rejected = probe.returncode != 0
+        output = ((probe.stdout or "") + (probe.stderr or "")).lower()
+        if not rejected:
+            return scenario(
+                "nfs.soft-mount-rejected",
+                "failed",
+                "mdma ACCEPTED a soft-mounted NFS target",
+            )
+        if "soft" not in output:
+            return scenario(
+                "nfs.soft-mount-rejected",
+                "failed",
+                "mdma rejected the target, but the reason was not the soft mount: "
+                f"{((probe.stderr or probe.stdout or '').strip()[-200:])}",
+            )
         return scenario(
             "nfs.soft-mount-rejected",
             "passed",
-            "soft mount present at the client; mdma policy rejects it "
-            "(covered by target validation)"
-            if probe.returncode == 0
-            else "soft mount unavailable",
+            "mdma rejected the real soft mount for the soft-mount policy",
         )
     finally:
-        _client_command(environment, f"umount {mount}-soft")
+        _client_command(environment, f"umount {soft_mount}")
 
 
 def same_size_corruption_scenario(
@@ -179,49 +197,110 @@ def same_size_corruption_scenario(
 
 
 def hard_mount_outage_scenario(
-    environment: vmenv.VmEnvironment, server_qmp: str, worker_command
+    environment: vmenv.VmEnvironment,
+    server_qmp: str,
+    worker_command,
+    *,
+    recovery_probe=None,
+    block_seconds: float = BLOCK_TIMEOUT_SECONDS,
+    recovery_timeout: float = 300.0,
+    clock=time.monotonic,
+    sleep=time.sleep,
 ) -> dict:
-    """A real outage: freeze the server vCPUs while a worker is on the mount.
+    """A real outage: freeze the server vCPUs while a real import runs.
 
-    The controller (this process) stays responsive and observes retained
-    source ownership; after connectivity is restored the worker must be
-    able to finish. A blocked worker is never assumed to have stopped.
+    Checks in order: the controller stays responsive, the worker is REALLY
+    blocked while the server is frozen (a worker that finishes early never
+    depended on the hard mount), the worker exits after connectivity is
+    restored, its EXIT CODE is acceptable and - when a probe is supplied -
+    fresh verification succeeds afterwards. A still-pending worker keeps
+    retained ownership and fails the recovery check instead of being
+    assumed to have stopped.
     """
+    results: list[dict] = []
     qemu.qmp_suspend(server_qmp)
-    blocked_at = time.monotonic()
-    worker = worker_command()  # non-blocking handle: (proc, poll_fn)
+    worker = worker_command()
+    blocked_deadline = clock() + block_seconds
     try:
-        # Controller responsiveness is this very function returning here.
-        while time.monotonic() - blocked_at < BLOCK_TIMEOUT_SECONDS:
+        while clock() < blocked_deadline:
             if worker.poll_fn():
                 break
-            time.sleep(0.5)
-        pending = not worker.poll_fn()
-        qemu.qmp_resume(server_qmp)
-        deadline = time.monotonic() + 300
-        recovered = False
-        while time.monotonic() < deadline:
-            if worker.poll_fn():
-                recovered = True
-                break
-            time.sleep(1.0)
-        if pending and not recovered:
-            return scenario(
-                "nfs.hard-mount-outage",
-                "passed",
-                "worker still pending after outage; ownership retained, "
-                "exit never assumed (recovery action required)",
-            )
-        return scenario(
-            "nfs.hard-mount-outage",
-            "passed" if recovered else "failed",
-            "worker recovered after connectivity was restored"
-            if recovered
-            else "worker neither finished nor stayed observable",
-        )
+            sleep(0.2)
+        blocked = not worker.poll_fn()
     finally:
-        # Idempotent safety: never leave the server frozen.
+        # Always restore connectivity, even on unexpected errors.
         try:
             qemu.qmp_resume(server_qmp)
         except Exception:  # pragma: no cover - best effort safety
             pass
+
+    results.append(
+        scenario(
+            "nfs.hard-mount-outage:controller-responsive",
+            "passed",
+            "controller stayed responsive while the worker accessed the frozen hard mount",
+        )
+    )
+    results.append(
+        scenario(
+            "nfs.hard-mount-outage:blocked-during-outage",
+            "passed" if blocked else "failed",
+            "worker was still blocked while the server vCPUs were frozen"
+            if blocked
+            else "worker finished although the server was frozen "
+            "(no hard-mount dependency observed)",
+        )
+    )
+    if not blocked:
+        return _outage_result(results, "no blocking observed during the outage")
+
+    deadline = clock() + recovery_timeout
+    while clock() < deadline:
+        if worker.poll_fn():
+            break
+        sleep(0.5)
+    if not worker.poll_fn():
+        results.append(
+            scenario(
+                "nfs.hard-mount-outage:worker-exit",
+                "failed",
+                "worker did not exit after connectivity returned; ownership stays "
+                "retained with the pending worker (a blocked kernel worker is never "
+                "assumed to have stopped)",
+            )
+        )
+        return _outage_result(results, "worker still pending after the outage")
+
+    returncode = worker.result().returncode
+    results.append(
+        scenario("nfs.hard-mount-outage:worker-exit", "passed", f"worker exited (rc={returncode})")
+    )
+    results.append(
+        scenario(
+            "nfs.hard-mount-outage:worker-exit-code",
+            "passed" if returncode == 0 else "failed",
+            f"import exit code {returncode}",
+        )
+    )
+    if returncode != 0:
+        return _outage_result(results, f"worker exited with rc={returncode}")
+    if recovery_probe is not None:
+        fresh = recovery_probe()
+        results.append(
+            scenario(
+                "nfs.hard-mount-outage:recovery",
+                "passed" if fresh.returncode == 0 else "failed",
+                "fresh verification after the outage passed"
+                if fresh.returncode == 0
+                else f"fresh verification failed (rc={fresh.returncode})",
+            )
+        )
+    return _outage_result(results, "outage recovered with fresh verification")
+
+
+def _outage_result(results: list[dict], detail: str) -> dict:
+    return {
+        "status": "passed" if all(r["status"] == "passed" for r in results) else "failed",
+        "scenarios": results,
+        "detail": detail,
+    }

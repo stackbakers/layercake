@@ -409,21 +409,178 @@ class NfsScenarioHelperCase(BaseCase):
         self.assertEqual(result["status"], "failed")
 
 
+class NfsOutageScenarioCase(BaseCase):
+    """The outage and soft-mount scenarios check real prerequisites and mdma."""
+
+    def _environment(self):
+        server = vmenv.Guest(
+            role="server",
+            host="server",
+            port=22,
+            user="root",
+            key="k",
+            archive="/srv/archive",
+        )
+        client = vmenv.Guest(
+            role="client",
+            host="client",
+            port=22,
+            user="root",
+            key="k",
+            mount="/mnt/archive",
+        )
+        return vmenv.VmEnvironment(
+            server=server, client=client, controller_mode="host", source="unit"
+        )
+
+    # -- soft mount --------------------------------------------------------
+
+    def test_soft_mount_precondition_failure_prevents_acceptance(self) -> None:
+        failure = subprocess.CompletedProcess([], 32, "", "permission denied")
+        with patch.object(nfs_scenarios, "_client_command", return_value=failure):
+            result = nfs_scenarios.soft_mount_rejected_scenario(
+                self._environment(), lambda _mount: None
+            )
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("precondition", result["detail"])
+
+    def test_soft_mount_accepted_by_mdma_fails(self) -> None:
+        ok = subprocess.CompletedProcess([], 0, "", "")
+        accepted = subprocess.CompletedProcess([], 0, "{}", "")
+        with patch.object(nfs_scenarios, "_client_command", return_value=ok):
+            result = nfs_scenarios.soft_mount_rejected_scenario(
+                self._environment(), lambda _mount: accepted
+            )
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("ACCEPTED", result["detail"])
+
+    def test_soft_mount_rejected_for_an_unrelated_reason_fails(self) -> None:
+        ok = subprocess.CompletedProcess([], 0, "", "")
+        unrelated = subprocess.CompletedProcess([], 2, "", "route mapping mismatch")
+        with patch.object(nfs_scenarios, "_client_command", return_value=ok):
+            result = nfs_scenarios.soft_mount_rejected_scenario(
+                self._environment(), lambda _mount: unrelated
+            )
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("not the soft mount", result["detail"])
+
+    def test_soft_mount_rejected_for_the_soft_policy_passes(self) -> None:
+        ok = subprocess.CompletedProcess([], 0, "", "")
+        rejected = subprocess.CompletedProcess(
+            [], 3, "", "soft mounts are not supported for imports"
+        )
+        with patch.object(nfs_scenarios, "_client_command", return_value=ok):
+            result = nfs_scenarios.soft_mount_rejected_scenario(
+                self._environment(), lambda _mount: rejected
+            )
+        self.assertEqual(result["status"], "passed")
+
+    # -- hard-mount outage -------------------------------------------------
+
+    class _Worker:
+        def __init__(self, finish_after_calls: int | None, returncode: int = 0):
+            self.calls = 0
+            self.finish_after_calls = finish_after_calls
+            self.returncode = returncode
+
+        def poll_fn(self) -> bool:
+            self.calls += 1
+            if self.finish_after_calls is None:
+                return False
+            return self.calls > self.finish_after_calls
+
+        def result(self):
+            return subprocess.CompletedProcess([], self.returncode, "{}", "")
+
+    def _run_outage(self, worker, recovery_ok: bool = True):
+        clock_values = iter(float(i) for i in range(0, 10000))
+        with patch.object(nfs_scenarios.qemu, "qmp_suspend"), patch.object(
+            nfs_scenarios.qemu, "qmp_resume"
+        ):
+            return nfs_scenarios.hard_mount_outage_scenario(
+                self._environment(),
+                "/run/server.qmp",
+                lambda: worker,
+                recovery_probe=lambda: subprocess.CompletedProcess(
+                    [], 0 if recovery_ok else 1, "", ""
+                ),
+                block_seconds=1.0,
+                recovery_timeout=1.0,
+                clock=lambda: next(clock_values),
+                sleep=lambda _seconds: None,
+            )
+
+    def test_worker_that_finishes_during_the_outage_fails(self) -> None:
+        result = self._run_outage(self._Worker(finish_after_calls=0))
+        statuses = {s["id"]: s["status"] for s in result["scenarios"]}
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(
+            statuses["nfs.hard-mount-outage:blocked-during-outage"], "failed"
+        )
+        self.assertIn(
+            "no hard-mount dependency",
+            next(
+                s["detail"]
+                for s in result["scenarios"]
+                if s["id"] == "nfs.hard-mount-outage:blocked-during-outage"
+            ),
+        )
+        self.assertIn("no blocking observed", result["detail"])
+
+    def test_worker_exit_code_and_recovery_are_checked(self) -> None:
+        result = self._run_outage(self._Worker(finish_after_calls=1))
+        statuses = {s["id"]: s["status"] for s in result["scenarios"]}
+        self.assertEqual(result["status"], "passed", result["scenarios"])
+        self.assertEqual(statuses["nfs.hard-mount-outage:worker-exit-code"], "passed")
+        self.assertEqual(statuses["nfs.hard-mount-outage:recovery"], "passed")
+
+    def test_nonzero_worker_exit_fails_acceptance(self) -> None:
+        result = self._run_outage(self._Worker(finish_after_calls=1, returncode=3))
+        statuses = {s["id"]: s["status"] for s in result["scenarios"]}
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(
+            statuses["nfs.hard-mount-outage:worker-exit-code"], "failed"
+        )
+
+    def test_never_exiting_worker_reports_retained_ownership(self) -> None:
+        result = self._run_outage(self._Worker(finish_after_calls=None))
+        statuses = {s["id"]: s["status"] for s in result["scenarios"]}
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(statuses["nfs.hard-mount-outage:worker-exit"], "failed")
+        self.assertIn("never", result["scenarios"][-1]["detail"])
+
+    def test_failed_fresh_verification_after_recovery_fails(self) -> None:
+        result = self._run_outage(self._Worker(finish_after_calls=1), recovery_ok=False)
+        statuses = {s["id"]: s["status"] for s in result["scenarios"]}
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(statuses["nfs.hard-mount-outage:recovery"], "failed")
+
+
 class PowerlossProcedureCase(BaseCase):
     """The procedure observes real markers and verifies recovery."""
 
-    def _fake_ssh(self, marker_seen: bool = True, verify_rc: int = 0):
+    DIGEST = "a" * 64
+
+    def _fake_ssh(
+        self,
+        marker_seen: bool = True,
+        verify_rc: int = 0,
+        measure_ok: bool = True,
+        job_id: str = "job-1",
+    ):
         def ssh(command: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
+            if command.startswith("rm -f "):
+                return subprocess.CompletedProcess([], 0, "", "")
             if command.startswith("test -f "):
                 return subprocess.CompletedProcess([], 0 if marker_seen else 1, "", "")
             if "sha256sum" in command:
+                if not measure_ok:
+                    return subprocess.CompletedProcess([], 1, "", "measurement failed")
                 return subprocess.CompletedProcess(
-                    [], 0, "abcd1234  ./DCIM/DSC0001.ARW\n", ""
+                    [], 0, f"{self.DIGEST}  ./DCIM/DSC0001.ARW\n", ""
                 )
             if "grep -o" in command:
-                return subprocess.CompletedProcess(
-                    [], 0, '"job_id": "job-1"', ""
-                )
+                return subprocess.CompletedProcess([], 0, f'"job_id": "{job_id}"', "")
             if command.startswith("~/venv/bin/mdma verify"):
                 return subprocess.CompletedProcess([], verify_rc, "{}", "")
             if command.startswith("~/venv/bin/mdma resume"):
@@ -446,8 +603,8 @@ class PowerlossProcedureCase(BaseCase):
         )
         return qemu.GuestHandle(guest=guest, locks=[]), child
 
-    def _procedure(self, handle, ssh, relaunch):
-        return powerloss.run_procedure(
+    def _procedure(self, handle, ssh, relaunch, **overrides):
+        arguments = dict(
             environment=ObjectEnvironment(),
             handle=handle,
             boundary="publication",
@@ -455,12 +612,14 @@ class PowerlossProcedureCase(BaseCase):
             import_log="/tmp/import.log",
             source_dir="/src",
             target_dir="/dest",
-            marker_dir="/markers",
+            marker_dir=os.path.join(self.root, "markers"),
             relaunch=relaunch,
             ssh=ssh,
             poll_timeout=5.0,
             poll_interval=0.01,
         )
+        arguments.update(overrides)
+        return powerloss.run_procedure(**arguments)
 
     def test_happy_path_observes_marker_stops_and_verifies_recovery(self) -> None:
         handle, child = self._running_handle()
@@ -544,6 +703,84 @@ class PowerlossProcedureCase(BaseCase):
         statuses = {s["id"]: s["status"] for s in result["scenarios"]}
         self.assertEqual(statuses["powerloss.guest-live:publication"], "failed")
         self.assertEqual(result["status"], "incomplete")
+
+    def test_failed_hash_measurements_never_prove_an_unchanged_source(self) -> None:
+        handle, child = self._running_handle()
+        try:
+            result = self._procedure(
+                handle, self._fake_ssh(measure_ok=False), lambda: handle
+            )
+        finally:
+            qemu.abrupt_stop(child.pid)
+            child.wait(timeout=10)
+        statuses = {s["id"]: s["status"] for s in result["scenarios"]}
+        self.assertEqual(statuses["powerloss.measure:source-before"], "failed")
+        self.assertEqual(statuses["powerloss.measure:target-before"], "failed")
+        self.assertEqual(result["status"], "incomplete")
+        # No recovery claim may be derived from broken measurements.
+        self.assertNotIn("powerloss.recovery:source-unchanged", statuses)
+
+    def test_result_hands_the_restarted_handle_back_to_the_caller(self) -> None:
+        handle, child = self._running_handle()
+        restarted = qemu.GuestHandle(guest=handle.guest, locks=[])
+        try:
+            result = self._procedure(handle, self._fake_ssh(), lambda: restarted)
+        finally:
+            qemu.abrupt_stop(child.pid)
+            child.wait(timeout=10)
+        # The caller owns the restarted guest (and its locks) after the run.
+        self.assertIs(result["handle"], restarted)
+
+    def test_finish_stops_the_guest_and_releases_the_locks(self) -> None:
+        handle, child = self._running_handle()
+        disk_path = self.path("lockdisk.qcow2")
+        write(disk_path.encode(), b"")
+        handle.locks = [qemu.DiskLock(disk_path)]
+        handle.locks[0].acquire()
+        try:
+            record = powerloss.finish(handle, state_root=self.path("state"))
+        finally:
+            child.wait(timeout=10)
+        self.assertTrue(record["exit_observed"])
+        self.assertTrue(record["locks_released"])
+        self.assertEqual(record["retained"], [])
+        # The disk is free for the next writer.
+        with qemu.DiskLock(disk_path):
+            pass
+
+    def test_markers_are_scoped_to_the_current_run(self) -> None:
+        marker_dir = os.path.join(self.root, "markers")
+        stale = powerloss.marker_path(marker_dir, "publication", "old-run")
+        os.makedirs(os.path.dirname(stale))
+        with open(stale, "w", encoding="utf-8") as stream:
+            stream.write("stale\n")
+        seen: list[str] = []
+        base_ssh = self._fake_ssh()
+
+        def ssh(command: str, timeout: float = 120.0):
+            seen.append(command)
+            if command.startswith("test -f "):
+                # The stale marker is NOT at the current run's path, so the
+                # boundary is never observed for this run.
+                return subprocess.CompletedProcess([], 1, "", "")
+            return base_ssh(command, timeout)
+
+        handle, child = self._running_handle()
+        try:
+            result = self._procedure(
+                handle, ssh, lambda: handle, run_id="current-run"
+            )
+        finally:
+            qemu.abrupt_stop(child.pid)
+            child.wait(timeout=10)
+        statuses = {s["id"]: s["status"] for s in result["scenarios"]}
+        self.assertEqual(statuses["powerloss.boundary:publication"], "failed")
+        # The polling used the current run's path, not the stale one.
+        self.assertTrue(
+            any("current-run/publication" in command for command in seen),
+            seen,
+        )
+        self.assertFalse(any("old-run/publication" in command for command in seen))
 
 
 class ObjectEnvironment:

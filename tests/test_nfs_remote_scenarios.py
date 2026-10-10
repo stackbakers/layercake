@@ -45,6 +45,19 @@ server_root = "{server_root}"
 timeout_seconds = 60.0
 """
 
+SOFT_PROFILE_TEMPLATE = """version = 1
+
+[profiles.nfs.target]
+kind = "nfs"
+root = "{soft_mount}"
+host = "{server_host}"
+export = "{export}"
+server_root = "{server_root}"
+
+[profiles.nfs.transfer]
+timeout_seconds = 60.0
+"""
+
 
 class _RemoteNfsUnavailable(unittest.SkipTest):
     pass
@@ -56,6 +69,7 @@ class RemoteNfsScenarioCase(BaseCase):
     home = ""
     config_path = ""
     wrong_config_path = ""
+    soft_config_path = ""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -71,11 +85,14 @@ class RemoteNfsScenarioCase(BaseCase):
         cls.home = home.stdout.strip() or "/home/mdmatest"
         cls.config_path = f"{cls.home}/mdma-nfs-acceptance.toml"
         cls.wrong_config_path = f"{cls.home}/mdma-nfs-wrong-mapping.toml"
+        cls.soft_config_path = f"{cls.home}/mdma-nfs-soft-mount.toml"
 
     @classmethod
     def tearDownClass(cls) -> None:
         if cls.nfs is not None and cls.home:
-            cls.nfs.run_on_client(f"rm -f {cls.config_path} {cls.wrong_config_path}")
+            cls.nfs.run_on_client(
+                f"rm -f {cls.config_path} {cls.wrong_config_path} {cls.soft_config_path}"
+            )
         cls.nfs = None
         cls.environment = None
 
@@ -106,6 +123,15 @@ class RemoteNfsScenarioCase(BaseCase):
                 server_root=f"{server.archive}/definitely-not-the-mount-root",
             ),
         )
+        self._write_guest_config(
+            self.soft_config_path,
+            SOFT_PROFILE_TEMPLATE.format(
+                soft_mount=f"{client.mount}-soft",
+                server_host=server.host,
+                export=f"{server.host}:{server.archive}",
+                server_root=server.archive,
+            ),
+        )
 
     def _write_guest_config(self, path: str, content: str) -> None:
         quoted = path.replace("'", "'\\''")
@@ -129,12 +155,24 @@ class RemoteNfsScenarioCase(BaseCase):
             config=self.wrong_config_path if wrong_mapping else self.config_path,
         )
 
-    def _find_landed_file(self, name: str) -> str:
+    def _find_landed_relative_path(self, name: str) -> str:
+        """Locate a landed file through the CLIENT view of the archive.
+
+        The server archive path is not visible on the client, so the
+        relative path is determined through the client's mount and then
+        mapped onto the server-side archive before server operations.
+        """
+        mount = self.environment.client.mount
         result = self.nfs.run_on_client(
-            f"find '{self.environment.server.archive}' -name '{name}' -type f "
-            "-not -path '*/.mdma/*' | head -n 1"
+            f"find '{mount}' -name '{name}' -type f -not -path '*/.mdma/*' | head -n 1"
         )
-        return result.stdout.strip()
+        found = result.stdout.strip()
+        if not found:
+            return ""
+        return found[len(mount):].lstrip("/")
+
+    def _server_path_for(self, relative: str) -> str:
+        return f"{self.environment.server.archive.rstrip('/')}/{relative}"
 
     # -- scenarios ---------------------------------------------------------
 
@@ -176,7 +214,13 @@ class RemoteNfsScenarioCase(BaseCase):
         self.assertEqual(result["status"], "passed", result["detail"])
 
     def test_soft_mount_is_not_accepted(self) -> None:
-        result = nfs_scenarios.soft_mount_rejected_scenario(self.environment)
+        def soft_probe(soft_mount: str):
+            self.assertEqual(soft_mount, f"{self.environment.client.mount}-soft")
+            return self._mdma("doctor", config=self.soft_config_path)
+
+        result = nfs_scenarios.soft_mount_rejected_scenario(
+            self.environment, soft_probe
+        )
         self.assertEqual(result["status"], "passed", result["detail"])
 
     def test_same_size_server_corruption_is_detected(self) -> None:
@@ -187,10 +231,12 @@ class RemoteNfsScenarioCase(BaseCase):
         self.assertEqual(imported.returncode, 0, imported.stderr)
         job_id = json.loads(imported.stdout)["job_id"]
 
-        landed = self._find_landed_file("BIG.ARW")
-        self.assertTrue(landed, "the imported file must be present under the archive")
+        relative = self._find_landed_relative_path("BIG.ARW")
+        self.assertTrue(relative, "the imported file must be present through the client view")
         corrupted = nfs_scenarios.same_size_corruption_scenario(
-            self.environment, landed, size=len(b"corruptible")
+            self.environment,
+            self._server_path_for(relative),
+            size=len(b"corruptible"),
         )
         self.assertEqual(corrupted["status"], "passed", corrupted["detail"])
 
@@ -209,21 +255,43 @@ class RemoteNfsScenarioCase(BaseCase):
         source = f"{self.home}/outage-source"
         self.nfs.run_on_client(f"mkdir -p '{source}/DCIM'")
         self.nfs.run_on_client(f"printf outage-media > '{source}/DCIM/OUT.ARW'")
+        # The worker is a REAL import with its required source argument.
         ssh_argv = nfs_scenarios._ssh_argv(
             self.environment.client,
-            f"~/venv/bin/mdma import --profile nfs --config {self.config_path} --json",
+            f"~/venv/bin/mdma import {source} --profile nfs "
+            f"--config {self.config_path} --json",
         )
 
         def worker_command():
             process = subprocess.Popen(
                 ssh_argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
             )
-            return SimpleNamespace(poll_fn=lambda: process.poll() is not None)
+            holder: dict = {}
+
+            def result():
+                if "completed" not in holder:
+                    out, err = process.communicate()
+                    holder["completed"] = subprocess.CompletedProcess(
+                        ssh_argv, process.returncode, out, err
+                    )
+                return holder["completed"]
+
+            return SimpleNamespace(
+                poll_fn=lambda: process.poll() is not None, result=result
+            )
+
+        def recovery_probe():
+            # A fresh import after the outage proves the environment and the
+            # source claims recovered; withheld confirmation is never assumed.
+            return self._mdma("import", source)
 
         result = nfs_scenarios.hard_mount_outage_scenario(
-            self.environment, server_qmp, worker_command
+            self.environment,
+            server_qmp,
+            worker_command,
+            recovery_probe=recovery_probe,
         )
-        self.assertEqual(result["status"], "passed", result["detail"])
+        self.assertEqual(result["status"], "passed", result["scenarios"])
 
 
 if __name__ == "__main__":

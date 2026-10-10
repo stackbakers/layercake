@@ -255,12 +255,16 @@ class RealConnectionLossCase(ExternalServiceCase):
         proxy = remote_ssh_fixture.CuttingProxy(external.host, external.port)
         proxy.start()
         try:
-            # Deterministic barrier: once the server-side staging holds a
-            # file larger than the barrier, the writer is demonstrably
-            # active and the relay cuts the live connection.
+            # Deterministic barrier: only a connection that actually
+            # uploads payload (the writer) may be cut; capability/identity
+            # connections of the same SSH client stay untouched. The cut
+            # additionally requires the server-side staging to demonstrably
+            # hold an in-flight file.
             checked = {"last": 0.0}
 
             def barrier(up_bytes: int, down_bytes: int) -> bool:
+                if up_bytes < 512 * 1024:
+                    return False  # idle/preflight connection: never cut
                 now = time.monotonic()
                 if now - checked["last"] < 0.2:
                     return False

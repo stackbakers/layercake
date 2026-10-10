@@ -169,6 +169,14 @@ real acceptance counts.
 * `infra/vm/provision-client.sh` - run **inside the client VM as root**:
   nfs-common, hard mount (`vers=4.2,hard`), test user, optional mdma
   installation into `~/venv`. mdma never runs as root.
+* `infra/vm/powerloss-harness.sh` - the in-guest boundary harness for the
+  abrupt-restart procedure (shipped into the guest by the suite, or copied
+  manually). It runs the import in the background and writes RUN-SCOPED
+  markers under `<marker-dir>/<run-id>/` (`publication` when the first
+  media file lands, `target-receipt` when the first receipt appears,
+  `local-commit` when the import exits, plus the extracted `job-id`); it
+  clears its own marker directory first so a leftover marker can never be
+  mistaken for the current run.
 * Run manifest: the operator or controller writes an environment manifest
   (`mdma.vmenv.manifest`) with both guests' SSH endpoints, the matching
   test identity and `designated_disposable: true`; point
@@ -178,11 +186,19 @@ real acceptance counts.
 Suites then run real scenarios from the controller (outside the guests):
 missing/replaced mounts, wrong route mapping, rejected soft mounts,
 same-size server corruption, SSH loss and a **real hard-mount outage**
-(server vCPUs frozen via QMP while a worker is on the mount). The
-controller stays responsive, source claims are retained, and confirmation
-is withheld until the worker exit is proven; a blocked worker is never
-assumed to have stopped, and connectivity is always restored before
-cleanup.
+(server vCPUs frozen via QMP while a worker is on the mount). Result
+locations are always mapped between the client view and the server
+archive: the relative path is determined through the client's mount and
+then addressed on the server. The hard-mount outage check requires a real
+worker that is demonstrably BLOCKED while the server is frozen (a worker
+that finishes early never depended on the mount), then requires its exit
+after connectivity returns, an acceptable EXIT CODE and a successful
+fresh verification; a still-pending worker retains ownership and fails
+the recovery check instead of being assumed to have stopped. The soft-mount
+scenario creates a real soft mount and requires mdma to reject it FOR THE
+SOFT POLICY - a failed mount attempt or an unrelated rejection fails
+acceptance. The controller stays responsive, source claims are retained,
+and confirmation is withheld until the worker exit is proven.
 
 Host prerequisites: any Linux virtualization on the operator's host -
 default examples use QEMU/KVM, manual setup for libvirt or equivalent
@@ -206,10 +222,12 @@ retention reporting).
    `MDMA_VM_STATE`) - shared folders and ephemeral storage are rejected.
 2. The controller takes over the ACTUALLY STARTED guest (the documented
    QEMU tooling launches it; the suite reattaches via
-   `MDMA_POWERLOSS_GUEST`, default `powerloss`), starts the import in the
-   background inside the guest and waits for the REAL boundary marker
-   written by the in-guest harness on the persistent disk - an
-   unobserved marker is reported as failed, never assumed.
+   `MDMA_POWERLOSS_GUEST`, default `powerloss`), keeps its handle across
+   all boundary scenarios (so the restarted guest's disk locks are never
+   orphaned) and starts the shipped harness, which writes the run-scoped
+   boundary marker on the persistent disk - an unobserved or stale marker
+   is reported as failed, never assumed. Hash measurements that fail are
+   rejected instead of being read as "no files".
 3. The controller abruptly kills the guest QEMU process (no guest
    shutdown), observes its exit and restarts the SAME persistent disks
    from the recorded command line.

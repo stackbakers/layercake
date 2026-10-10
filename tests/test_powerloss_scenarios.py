@@ -6,11 +6,11 @@ skips as a whole when no environment is declared; the strict ``powerloss``
 suite already fails earlier in that case, so these skips never downgrade
 required acceptance.
 
-Each scenario drives ``scripts/testenv/powerloss.run_procedure`` against
-one interruption boundary: the in-guest harness runs the import in the
-background and writes boundary markers on the persistent test disks while
-this controller abruptly stops the guest without guest shutdown, restarts
-the same disks and verifies recovery independently.
+The suite takes over the ACTUALLY STARTED guest once, keeps its handle
+(including the disk locks) for the whole class, ships the boundary harness
+into the guest and drives one abrupt-restart procedure per boundary. The
+handle returned by each procedure becomes the handle for the next one, so
+a restarted guest can never be left behind with unreachable locks.
 """
 
 from __future__ import annotations
@@ -19,23 +19,36 @@ import os
 import sys
 import unittest
 
-SCRIPTS = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"
-)
+WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS = os.path.join(WORKSPACE, "scripts")
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from testenv import powerloss, vmenv  # noqa: E402
+from testenv import (  # noqa: E402
+    powerloss,
+    qemu,
+    vmenv,
+)
 
 from tests.helpers import BaseCase  # noqa: E402
+
+HARNESS_SOURCE = os.path.join(WORKSPACE, "infra", "vm", "powerloss-harness.sh")
 
 
 class _VmEnvironmentUnavailable(unittest.SkipTest):
     pass
 
 
+def guest_name() -> str:
+    return os.environ.get("MDMA_POWERLOSS_GUEST", "powerloss")
+
+
 class PowerlossScenarioCase(BaseCase):
     environment = None
+    ssh = None
+    handle = None
+    home = ""
+    paths: dict = {}
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -45,100 +58,121 @@ class PowerlossScenarioCase(BaseCase):
             )
         except vmenv.VmEnvironmentError as exc:
             raise _VmEnvironmentUnavailable(str(exc)) from exc
+        cls.ssh = powerloss._default_ssh(cls.environment)
+        home = cls.ssh('printf %s "$HOME"')
+        cls.home = home.stdout.strip() or "/home/mdmatest"
+        cls.paths = powerloss.layout(
+            os.environ.get("MDMA_VM_STATE", os.path.join(".run", "vm"))
+        )
+        try:
+            powerloss.validate_layout(cls.paths)
+        except powerloss.PowerlossEnvironmentError as exc:
+            raise _VmEnvironmentUnavailable(str(exc)) from exc
+        cls._ship_harness()
+        cls.handle = cls._attach_guest()
 
     @classmethod
     def tearDownClass(cls) -> None:
+        if cls.handle is not None:
+            record = powerloss.finish(cls.handle)
+            if record["retained"]:
+                print(f"powerloss teardown retained: {record['retained']}")
+            cls.handle = None
         cls.environment = None
+        cls.ssh = None
 
-    def _guest_record(self):
-        from testenv import qemu
+    # -- setup helpers ------------------------------------------------------
 
-        paths = powerloss.layout(
-            os.environ.get("MDMA_VM_STATE", os.path.join(".run", "vm"))
+    @classmethod
+    def _ship_harness(cls) -> None:
+        with open(HARNESS_SOURCE, encoding="utf-8") as stream:
+            content = stream.read()
+        written = cls.ssh(
+            f"cat > {cls.home}/powerloss-harness.sh <<'MDMAEOF'\n{content}MDMAEOF\n"
+            f"chmod +x {cls.home}/powerloss-harness.sh"
         )
-        powerloss.validate_layout(paths)
-        return qemu.GuestRecord(
-            name=self._guest_name(),
-            qmp_socket=os.path.join(paths["marker_dir"], "powerloss.qmp"),
-            disks=[paths["destination_disk"], paths["state_disk"]],
-        )
+        if written.returncode != 0:
+            raise _VmEnvironmentUnavailable(
+                f"cannot ship the boundary harness into the guest: {written.stderr.strip()}"
+            )
 
-    @staticmethod
-    def _guest_name() -> str:
-        return os.environ.get("MDMA_POWERLOSS_GUEST", "powerloss")
-
-    def _live_guest(self):
+    @classmethod
+    def _attach_guest(cls):
         """Take over the ACTUALLY started guest; skip when none is live."""
-        from testenv import qemu
-
+        name = guest_name()
         try:
-            return qemu.reattach(self._guest_name())
+            return qemu.reattach(name)
         except qemu.VmError as exc:
             raise _VmEnvironmentUnavailable(
-                f"no live power-loss guest {self._guest_name()!r}: {exc}; "
-                "start the disposable client VM with the documented QEMU tooling first"
+                f"no live power-loss guest {name!r}: {exc}; start the disposable "
+                "client VM with the documented QEMU tooling first"
             ) from exc
 
-    def _procedure(self, boundary: str) -> dict:
-        from testenv import qemu
+    # -- procedure driver ---------------------------------------------------
 
-        paths = powerloss.layout(
-            os.environ.get("MDMA_VM_STATE", os.path.join(".run", "vm"))
-        )
-        handle = self._live_guest()
+    def _procedure(self, boundary: str) -> dict:
+        run_id = powerloss.new_run_id()
         marker_dir = os.environ.get(
-            "MDMA_POWERLOSS_MARKER_DIR", os.path.join(paths["base"], "markers")
+            "MDMA_POWERLOSS_MARKER_DIR", os.path.join(self.paths["base"], "markers")
         )
-        start_command = os.environ.get(
-            "MDMA_POWERLOSS_START_COMMAND",
-            "nohup ~/venv/bin/mdma import "
-            f"--profile powerloss --json > {paths['results_dir']}/import.log 2>&1 & echo $!",
+        source_dir = os.environ.get(
+            "MDMA_POWERLOSS_SOURCE", f"{self.home}/source"
         )
-        return powerloss.run_procedure(
+        import_log = f"{self.paths['results_dir']}/import-{boundary}-{run_id}.log"
+        self.ssh(f"mkdir -p {self.paths['results_dir']} {marker_dir}")
+        start_command = (
+            f"{self.home}/powerloss-harness.sh {run_id} {source_dir} {marker_dir} "
+            f"{self.environment.client.mount} {import_log} -- "
+            f"{self.home}/venv/bin/mdma import {source_dir} --profile powerloss --json"
+        )
+        result = powerloss.run_procedure(
             self.environment,
-            handle,
+            self.handle,
             boundary,
             start_command=start_command,
-            import_log=os.path.join(paths["results_dir"], "import.log"),
-            source_dir=os.environ.get("MDMA_POWERLOSS_SOURCE", "~/source"),
+            import_log=import_log,
+            source_dir=source_dir,
             target_dir=self.environment.client.mount,
             marker_dir=marker_dir,
-            relaunch=lambda: qemu.relaunch(self._guest_name()),
+            run_id=run_id,
+            relaunch=lambda: qemu.relaunch(guest_name()),
         )
+        # The restarted guest (and its locks) stays with the suite.
+        self.__class__.handle = result["handle"]
+        return result
+
+    # -- scenarios ----------------------------------------------------------
 
     def test_layout_is_persistent_and_complete(self) -> None:
-        paths = powerloss.layout(
-            os.environ.get("MDMA_VM_STATE", os.path.join(".run", "vm"))
-        )
-        powerloss.validate_layout(paths)
-        self.assertIn("destination_disk", paths)
-        self.assertIn("state_disk", paths)
-        self.assertIn("source_dir", paths)
+        powerloss.validate_layout(self.paths)
+        self.assertIn("destination_disk", self.paths)
+        self.assertIn("state_disk", self.paths)
+        self.assertIn("source_dir", self.paths)
 
     def test_abrupt_restart_at_publication_boundary(self) -> None:
-        results = self._procedure("publication")
-        statuses = {s["id"]: s["status"] for s in results["scenarios"]}
+        result = self._procedure("publication")
+        statuses = {s["id"]: s["status"] for s in result["scenarios"]}
         self.assertEqual(statuses["powerloss.guest-live:publication"], "passed")
+        self.assertEqual(statuses["powerloss.measure:source-before"], "passed")
+        self.assertEqual(statuses["powerloss.measure:target-before"], "passed")
         self.assertEqual(statuses["powerloss.boundary:publication"], "passed")
         self.assertEqual(statuses["powerloss.abrupt-stop:publication"], "passed")
-        # Restart and independent recovery verification are required parts.
         self.assertEqual(statuses["powerloss.restart:publication"], "passed")
         self.assertEqual(statuses["powerloss.recovery:source-unchanged"], "passed")
         self.assertEqual(statuses["powerloss.recovery:no-overwrite"], "passed")
-        self.assertEqual(
-            statuses["powerloss.recovery:fresh-verification"], "passed"
-        )
-        # The report scope scenario keeps VM interruption distinct from
-        # physical-device power-loss evidence.
+        self.assertEqual(statuses["powerloss.recovery:fresh-verification"], "passed")
         self.assertEqual(statuses["powerloss.report-scope"], "passed")
+        # The restarted guest is handed over to the next scenario.
+        self.assertIsNotNone(result["handle"])
+        self.assertEqual(result["handle"], self.handle)
 
     def test_abrupt_restart_at_target_receipt_boundary(self) -> None:
-        results = self._procedure("target-receipt")
-        self.assertEqual(results["status"], "passed", results["scenarios"])
+        result = self._procedure("target-receipt")
+        self.assertEqual(result["status"], "passed", result["scenarios"])
 
     def test_abrupt_restart_at_local_commit_boundary(self) -> None:
-        results = self._procedure("local-commit")
-        self.assertEqual(results["status"], "passed", results["scenarios"])
+        result = self._procedure("local-commit")
+        self.assertEqual(result["status"], "passed", result["scenarios"])
 
 
 if __name__ == "__main__":

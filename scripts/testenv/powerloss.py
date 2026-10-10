@@ -82,9 +82,9 @@ def write_layout_manifest(paths: dict, guest: qemu.GuestRecord, storage_stack: d
     return paths["manifest"]
 
 
-def read_boundary_marker(marker_dir: str, boundary: str) -> dict | None:
+def read_boundary_marker(marker_dir: str, boundary: str, run_id: str | None = None) -> dict | None:
     """Read a marker written by the in-guest harness after a boundary."""
-    path = os.path.join(marker_dir, f"{boundary}.json")
+    path = marker_path(marker_dir, boundary, run_id)
     if not os.path.isfile(path):
         return None
     try:
@@ -94,8 +94,22 @@ def read_boundary_marker(marker_dir: str, boundary: str) -> dict | None:
         return None
 
 
-def marker_path(marker_dir: str, boundary: str) -> str:
+def marker_path(marker_dir: str, boundary: str, run_id: str | None = None) -> str:
+    """Marker path for a boundary, scoped to one run when a run id is given.
+
+    A run-scoped path prevents a marker left over from an earlier import
+    from being mistaken for the CURRENT run's boundary observation.
+    """
+    if run_id:
+        return os.path.join(marker_dir, run_id, boundary)
     return os.path.join(marker_dir, f"{boundary}.json")
+
+
+def new_run_id() -> str:
+    import secrets
+    import time
+
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(4)
 
 
 def wait_for_boundary(
@@ -162,20 +176,30 @@ def _default_ssh(environment: vmenv.VmEnvironment):
     return run
 
 
-def _remote_sha256(ssh, base_dir: str) -> dict[str, str]:
-    """Hashes of every file under a guest path (independent verification)."""
+def _remote_sha256(ssh, base_dir: str) -> tuple[bool, dict[str, str]]:
+    """Hashes of every file under a guest path, with a measurement flag.
+
+    A failed or unusable measurement is reported as such; missing output is
+    NEVER silently treated as "no files" (two failed measurements must not
+    look like an unchanged source).
+    """
     from mdma.ssh_target import posix_quote
 
     quoted = posix_quote(base_dir).decode()
     result = ssh(
         f"cd {quoted} 2>/dev/null && find . -type f -print0 | sort -z | xargs -0 sha256sum"
     )
+    if result.returncode != 0 or not (result.stdout or "").strip():
+        return False, {}
     hashes: dict[str, str] = {}
-    for line in (result.stdout or "").splitlines():
+    for line in result.stdout.splitlines():
         digest, _, name = line.partition("  ")
-        if name:
-            hashes[name.removeprefix("./")] = digest
-    return hashes
+        if not name or len(digest) != 64:
+            return False, {}
+        hashes[name.removeprefix("./")] = digest
+    if not hashes:
+        return False, {}
+    return True, hashes
 
 
 def _remote_job_id(ssh, import_log: str) -> str | None:
@@ -200,6 +224,7 @@ def run_procedure(
     target_dir: str,
     marker_dir: str,
     relaunch,
+    run_id: str | None = None,
     ssh=None,
     poll_timeout: float = 600.0,
     poll_interval: float = 1.0,
@@ -208,17 +233,20 @@ def run_procedure(
     """One abrupt-restart run at the requested boundary, with recovery.
 
     Takes over the ACTUALLY STARTED guest (``handle``), starts the import
-    inside the guest, waits for the real boundary marker written by the
-    in-guest harness, abruptly stops the guest without shutdown, restarts
-    the SAME persistent disks and verifies recovery independently. Nothing
-    here claims an observation it did not make: an unobserved marker or an
-    unproven exit ends the procedure with retained ownership.
+    through the shipped in-guest harness, waits for the boundary marker
+    that belongs to THIS run (pre-existing markers are removed first and
+    the path is run-scoped), abruptly stops the guest without shutdown,
+    restarts the SAME persistent disks and verifies recovery
+    independently. The result carries the CURRENT guest handle back to the
+    caller, so ownership of the restarted guest (and its disk locks) never
+    gets lost. Nothing here claims an observation it did not make.
     """
     if boundary not in BOUNDARIES:
         raise PowerlossEnvironmentError(
             f"unknown boundary {boundary!r}; expected one of {', '.join(BOUNDARIES)}"
         )
     ssh = ssh or _default_ssh(environment)
+    run_id = run_id or new_run_id()
     results: list[dict] = []
 
     # 1. The guest must actually be running.
@@ -230,7 +258,7 @@ def run_procedure(
                 f"guest pid {handle.pid!r} is not running; start the guest first",
             )
         )
-        return _procedure_result(boundary, handle, results, "guest not running")
+        return _procedure_result(boundary, handle, results, "guest not running", run_id)
 
     results.append(
         scenario(
@@ -240,11 +268,33 @@ def run_procedure(
         )
     )
 
-    # 2. Independent pre-state: source hashes and the existing target files.
-    source_before = _remote_sha256(ssh, source_dir)
-    target_before = _remote_sha256(ssh, target_dir)
+    # 2. Independent pre-state; measurement failures are explicit.
+    source_ok_before, source_before = _remote_sha256(ssh, source_dir)
+    target_ok_before, target_before = _remote_sha256(ssh, target_dir)
+    for name, ok in (
+        ("source-before", source_ok_before),
+        ("target-before", target_ok_before),
+    ):
+        results.append(
+            scenario(
+                f"powerloss.measure:{name}",
+                "passed" if ok else "failed",
+                "independent hash inventory captured"
+                if ok
+                else "hash inventory could not be measured; recovery cannot be proven",
+            )
+        )
+    if not source_ok_before or not target_ok_before:
+        return _procedure_result(
+            boundary, handle, results, "pre-state measurement failed", run_id
+        )
 
-    # 3. Start the import in the background inside the guest.
+    # 3. The marker path belongs to THIS run only; stale markers are removed
+    #    so an earlier run can never be mistaken for the current boundary.
+    marker = marker_path(marker_dir, boundary, run_id)
+    ssh(f"rm -f {marker} {marker_path(marker_dir, 'job-id', run_id)}")
+
+    # 4. Start the import through the shipped harness (writes the marker).
     started = ssh(start_command, timeout=60.0)
     if started.returncode != 0:
         results.append(
@@ -254,10 +304,9 @@ def run_procedure(
                 f"cannot start the import: {(started.stderr or '').strip()[-200:]}",
             )
         )
-        return _procedure_result(boundary, handle, results, "import start failed")
+        return _procedure_result(boundary, handle, results, "import start failed", run_id)
 
-    # 4. Observe the REAL boundary marker; never assert it blindly.
-    marker = marker_path(marker_dir, boundary)
+    # 5. Observe the REAL, run-scoped boundary marker; never assert blindly.
     deadline = clock() + poll_timeout
     observed = False
     while clock() < deadline:
@@ -269,9 +318,9 @@ def run_procedure(
         scenario(
             f"powerloss.boundary:{boundary}",
             "passed" if observed else "failed",
-            f"marker {marker} observed on the persistent disk"
+            f"marker {marker} observed for run {run_id}"
             if observed
-            else f"marker {marker} was never observed",
+            else f"marker {marker} was never observed for run {run_id}",
         )
     )
     if not observed:
@@ -279,9 +328,11 @@ def run_procedure(
         stop = qemu.abrupt_stop(handle.pid)
         if stop["exit_observed"]:
             handle.release_locks()
-        return _procedure_result(boundary, handle, results, "boundary not observed")
+        return _procedure_result(
+            boundary, handle, results, "boundary not observed", run_id
+        )
 
-    # 5. Abrupt stop WITHOUT guest shutdown; exit must be proven.
+    # 6. Abrupt stop WITHOUT guest shutdown; exit must be proven.
     stop = qemu.abrupt_stop(handle.pid)
     results.append(
         scenario(
@@ -292,11 +343,11 @@ def run_procedure(
     )
     if not stop["exit_observed"]:
         return _procedure_result(
-            boundary, handle, results, "guest exit unproven; locks retained"
+            boundary, handle, results, "guest exit unproven; locks retained", run_id
         )
     handle.release_locks()
 
-    # 6. Restart the SAME persistent disks and wait for the guest again.
+    # 7. Restart the SAME persistent disks and wait for the guest again.
     restarted = relaunch()
     reachable = False
     deadline = clock() + poll_timeout
@@ -315,30 +366,43 @@ def run_procedure(
         )
     )
     if not reachable:
-        return _procedure_result(boundary, restarted, results, "restart unreachable")
+        return _procedure_result(
+            boundary, restarted or handle, results, "restart unreachable", run_id
+        )
 
-    # 7. Independent recovery verification after the restart.
-    source_after = _remote_sha256(ssh, source_dir)
+    # 8. Independent recovery verification after the restart.
+    source_ok_after, source_after = _remote_sha256(ssh, source_dir)
+    source_unchanged = source_ok_after and source_after == source_before
     results.append(
         scenario(
             "powerloss.recovery:source-unchanged",
-            "passed" if source_after == source_before else "failed",
-            "source hashes unchanged" if source_after == source_before else "source changed",
+            "passed" if source_unchanged else "failed",
+            "source hashes measured and unchanged"
+            if source_unchanged
+            else "source changed or the post-restart measurement failed",
         )
     )
-    target_after = _remote_sha256(ssh, target_dir)
-    overwritten = [
+    target_ok_after, target_after = _remote_sha256(ssh, target_dir)
+    missing = [name for name in target_before if name not in target_after]
+    changed = [
         name
         for name, digest in target_before.items()
         if name in target_after and target_after[name] != digest
     ]
+    no_overwrite = target_ok_after and not missing and not changed
+    if not target_ok_after:
+        detail = "post-restart target measurement failed"
+    elif missing:
+        detail = "missing previously existing files: " + ", ".join(sorted(missing))
+    elif changed:
+        detail = "overwritten previously existing files: " + ", ".join(sorted(changed))
+    else:
+        detail = f"all {len(target_before)} pre-existing files unchanged"
     results.append(
         scenario(
             "powerloss.recovery:no-overwrite",
-            "passed" if not overwritten else "failed",
-            "no existing file was overwritten"
-            if not overwritten
-            else "overwritten files: " + ", ".join(sorted(overwritten)),
+            "passed" if no_overwrite else "failed",
+            detail,
         )
     )
 
@@ -370,11 +434,34 @@ def run_procedure(
                 + ("completed" if resume.returncode == 0 else "reported pending work"),
             )
         )
-    return _procedure_result(boundary, restarted or handle, results, "recovery verified")
+    return _procedure_result(
+        boundary, restarted or handle, results, "recovery verified", run_id
+    )
+
+
+def finish(handle: qemu.GuestHandle, *, state_root: str = qemu.STATE_ROOT) -> dict:
+    """Safely complete a procedure chain: stop the guest, release its locks.
+
+    The last scenario's handle is stopped with a PROVEN exit so the disk
+    locks are released; an unproven exit keeps the locks and reports the
+    retained state instead of pretending the guest is gone.
+    """
+    stop = qemu.stop_guest(handle, state_root=state_root)
+    return {
+        **stop,
+        "locks_released": bool(stop["exit_observed"]),
+        "retained": (
+            [] if stop["exit_observed"] else [f"guest {handle.guest.name} pid {handle.pid}"]
+        ),
+    }
 
 
 def _procedure_result(
-    boundary: str, handle: qemu.GuestHandle, results: list[dict], detail: str
+    boundary: str,
+    handle: qemu.GuestHandle,
+    results: list[dict],
+    detail: str,
+    run_id: str | None = None,
 ) -> dict:
     guest = getattr(handle, "guest", None)
     statuses = [item["status"] for item in results]
@@ -387,6 +474,8 @@ def _procedure_result(
     )
     return {
         "boundary": boundary,
+        "run_id": run_id,
+        "handle": handle,
         "scenarios": results,
         "status": "passed" if all(s == "passed" for s in statuses) else "incomplete",
         "detail": detail,

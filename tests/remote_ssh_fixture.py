@@ -169,13 +169,15 @@ class ExternalSshServer(LocalRootAccess):
 
 
 class CuttingProxy:
-    """One-shot local TCP relay that can cut the live connection.
+    """Local TCP relay that serves MANY connections and can cut the writer.
 
-    The proxy forwards a single client connection to the real endpoint.
-    ``cut_when`` receives ``(up_bytes, down_bytes)`` whenever a chunk is
-    relayed; once it returns True, both directions are closed, severing a
-    live SSH connection mid-exchange. Server-side writer exit is NOT
-    observed, which is exactly the ambiguity remote acceptance must face.
+    SSH uses several connections for capability/identity queries before the
+    actual write, so the relay keeps accepting; each connection gets its own
+    counters. The cut condition is evaluated per connection against that
+    connection's own byte counts, so only the ACTIVE WRITING connection is
+    severed - idle capability connections are never cut. Server-side writer
+    exit is NOT observed, which is exactly the ambiguity remote acceptance
+    must face.
     """
 
     def __init__(self, target_host: str, target_port: int, bind: str = "127.0.0.1"):
@@ -186,17 +188,19 @@ class CuttingProxy:
         self.up_bytes = 0
         self.down_bytes = 0
         self.cut = threading.Event()
+        self.connections = 0
         self._condition = lambda up, down: False
         self._server: socket.socket | None = None
         self._thread: threading.Thread | None = None
-        self._served = threading.Event()
+        self._active: list[socket.socket] = []
+        self._lock = threading.Lock()
 
     def start(self) -> tuple[str, int]:
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._server.bind((self.bind, 0))
         self.listen_port = self._server.getsockname()[1]
-        self._server.listen(1)
+        self._server.listen(16)
         self._thread = threading.Thread(target=self._accept_loop, daemon=True)
         self._thread.start()
         return self.bind, self.listen_port
@@ -214,47 +218,57 @@ class CuttingProxy:
             except OSError:  # pragma: no cover - defensive
                 pass
             self._server = None
+        with self._lock:
+            for sock in list(self._active):
+                self._sever(sock)
 
     def _accept_loop(self) -> None:
         assert self._server is not None
-        try:
-            client, _addr = self._server.accept()
-        except OSError:  # pragma: no cover - stopped before a connection
-            return
-        self._served.set()
-        try:
-            upstream = socket.create_connection((self.target_host, self.target_port), timeout=10)
-        except OSError:
-            client.close()
-            return
-        pumps = [
-            threading.Thread(
-                target=self._pump,
-                args=(client, upstream, "up"),
-                daemon=True,
-            ),
-            threading.Thread(
-                target=self._pump,
-                args=(upstream, client, "down"),
-                daemon=True,
-            ),
-        ]
-        for pump in pumps:
-            pump.start()
-        for pump in pumps:
-            pump.join(timeout=600)
+        while True:
+            try:
+                client, _addr = self._server.accept()
+            except OSError:  # listener closed: stop serving
+                return
+            with self._lock:
+                self.connections += 1
+                self._active.append(client)
+            try:
+                upstream = socket.create_connection(
+                    (self.target_host, self.target_port), timeout=10
+                )
+            except OSError:
+                client.close()
+                continue
+            with self._lock:
+                self._active.append(upstream)
+            pumps = [
+                threading.Thread(target=self._pump, args=(client, upstream, "up"), daemon=True),
+                threading.Thread(target=self._pump, args=(upstream, client, "down"), daemon=True),
+            ]
+            for pump in pumps:
+                pump.start()
 
     def _pump(self, source: socket.socket, sink: socket.socket, direction: str) -> None:
+        """Relay one direction with per-connection counters.
+
+        Each connection starts with its own up/down counts so the cut
+        condition applies to the connection that is actually writing, not
+        to the aggregate traffic of all SSH connections.
+        """
+        connection_up = 0
+        connection_down = 0
         try:
             while True:
                 chunk = source.recv(65536)
                 if not chunk:
                     break
                 if direction == "up":
+                    connection_up += len(chunk)
                     self.up_bytes += len(chunk)
                 else:
+                    connection_down += len(chunk)
                     self.down_bytes += len(chunk)
-                if not self.cut.is_set() and self._condition(self.up_bytes, self.down_bytes):
+                if not self.cut.is_set() and self._condition(connection_up, connection_down):
                     self.cut.set()
                     self._sever(source, sink)
                     return
@@ -262,8 +276,14 @@ class CuttingProxy:
         except OSError:
             pass
         finally:
+            with self._lock:
+                self._active = [s for s in self._active if s is not source and s is not sink]
             try:
                 sink.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            try:
+                source.close()
             except OSError:
                 pass
 

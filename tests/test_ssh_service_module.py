@@ -353,6 +353,39 @@ class CuttingProxyCase(BaseCase):
             proxy.stop()
             server.close()
 
+    def test_proxy_serves_many_connections_and_cuts_only_the_writer(self) -> None:
+        server, port = self._echo_server()
+        proxy = CuttingProxy("127.0.0.1", port)
+        bind_host, bind_port = proxy.start()
+        # Only connections that actually write more than the barrier may be
+        # cut; capability/identity connections stay untouched.
+        proxy.cut_when(lambda up, down: up >= 32)
+        try:
+            # Capability-style connection: small request, keeps working.
+            probe = socket.create_connection((bind_host, bind_port), timeout=10)
+            probe.settimeout(10)
+            probe.sendall(b"probe")
+            self.assertEqual(probe.recv(16), b"probe")
+            # A second connection proves the relay keeps accepting.
+            probe2 = socket.create_connection((bind_host, bind_port), timeout=10)
+            probe2.sendall(b"probe2")
+            self.assertEqual(probe2.recv(16), b"probe2")
+            self.assertFalse(proxy.cut.is_set())
+            self.assertGreaterEqual(proxy.connections, 2)
+
+            writer = socket.create_connection((bind_host, bind_port), timeout=10)
+            writer.sendall(b"x" * 64)
+            self.assertTrue(proxy.wait_for_cut(timeout=10))
+            # The probe connections were not severed; the relay is still up
+            # for pre-flight traffic.
+            probe.sendall(b"still-alive")
+            self.assertEqual(probe.recv(32), b"still-alive")
+        finally:
+            proxy.stop()
+            probe.close()
+            probe2.close()
+            server.close()
+
 
 class ExternalInterfaceStubCase(BaseCase):
     """The external interface executes real commands through the ssh stub."""
