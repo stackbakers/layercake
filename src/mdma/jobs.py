@@ -12,6 +12,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from mdma import barriers
 from mdma.config import EffectiveConfig, Target
 from mdma.grouping import classify_files
 from mdma.inventory import scan_tree
@@ -917,6 +918,10 @@ def resume_job(
                     )
                     attempt_verified[mapping.source_rel] = (verified.size, copied)
                     emit_progress("file-verified")
+                    # Test-only synchronization point: a destination file of
+                    # this run is published and verified, no target receipt of
+                    # this group exists yet.
+                    barriers.reach(barriers.PUBLICATION)
                 else:
                     message = str(last_error or "transfer did not produce verified content")
                     issues.append(f"{mapping.source_rel!r}: {message}")
@@ -974,6 +979,9 @@ def resume_job(
             try:
                 confirm_group(store, backend, job_id, group_key, str(uuid.uuid4()))
                 emit_progress("group-confirmed")
+                # Test-only synchronization point: the local journal commit of
+                # this group is durable and the job is not finalized yet.
+                barriers.reach(barriers.LOCAL_COMMIT)
             except Exception as exc:
                 issues.append(f"group {group_key}: {exc}")
                 emit_progress("group-incomplete", "incomplete", [str(exc)])

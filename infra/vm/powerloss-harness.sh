@@ -1,22 +1,41 @@
 #!/bin/sh
 # In-guest boundary harness for abrupt-restart acceptance.
 #
-# The harness proves a CONFIRMED barrier at the selected import boundary:
+# The harness proves a CONFIRMED barrier at the SELECTED PERSISTENCE
+# OPERATION instead of recalling an interrupt point from timing:
 #
-#   1. it captures the job id DUPLICABLY and early (from the persistent
-#      state database) so recovery/verification has it even when the
-#      import is interrupted before the CLI can print its JSON result,
-#   2. it watches for the boundary using a snapshot diff, so only files NEW
-#      to this import count (pre-existing archive content never does),
-#   3. on detection it STOPS the import (SIGSTOP) and CONFIRMS the stopped
-#      state from /proc; only then does it write the marker, which carries
-#      the confirmation token (`held`), or `exited` for local-commit,
-#   4. it keeps holding - the controller kills the whole VM.
+#   1. it starts the import with the opt-in persistence barrier of the test
+#      package (MDMA_PERSISTENCE_BARRIER / MDMA_PERSISTENCE_BARRIER_DIR), so
+#      the import itself announces the durable result of the selected
+#      operation in <barrier>/<boundary>.reached (see mdma.barriers),
+#   2. it captures the job id DUPLICABLY and early (from the persistent state
+#      database), so recovery/verification has it even when the import is
+#      interrupted before the CLI can print its JSON result,
+#   3. it STOPS the import (SIGSTOP) as soon as the operation was announced
+#      and CONFIRMS the stopped state from /proc,
+#   4. it VALIDATES the durable state against the selected operation and
+#      REJECTS a state that belongs to a different persistence step:
+#        publication    - a destination file of THIS run exists and NO receipt
+#                         of this job is persisted yet,
+#        target-receipt - EXACTLY ONE persisted receipt of this job has no
+#                         local commit (receipt durable, local commit
+#                         missing); a state without a receipt AND a state that
+#                         already committed locally are both rejected,
+#        local-commit   - the local journal commit is durable; the import is
+#                         then released and must exit successfully,
+#      so publication can never observe a state that already persisted a
+#      receipt, and target-receipt can never be confused with the local
+#      commit,
+#   5. only then does it write the run-scoped marker carrying the confirmation
+#      token (`held`, or `exited` for local-commit) and holds the guest in
+#      exactly that state - the controller kills the whole VM.
 #
-# If the import already exited when the boundary is detected (or the stop
-# cannot be confirmed), the harness writes NO acceptable marker: it records
-# an `.unconfirmed` note and exits non-zero, so the controller rejects the
-# observation instead of accepting a run that was never really interrupted.
+# If the import exits before the selected operation was announced, the
+# announced operation is not the selected boundary, or the durable state does
+# not match that operation, the harness writes NO acceptable marker: it
+# records an `.unconfirmed` note and exits non-zero, so the controller rejects
+# the observation instead of accepting a run that was never really interrupted
+# at that boundary.
 #
 # Usage (normally started in the background by the suite):
 #   powerloss-harness.sh <run-id> <boundary> <source> <marker-dir> \
@@ -47,17 +66,23 @@ if [ -z "$state_db" ]; then
     fi
 fi
 
+run_dir="$marker_dir/$run_id"
+barrier_dir="$run_dir/barrier"
 work="$marker_dir/$run_id.work"
-rm -rf "$marker_dir/$run_id" "$marker_dir/$run_id.work"
-mkdir -p "$marker_dir/$run_id" "$work"
+rm -rf "$run_dir" "$work"
+mkdir -p "$run_dir" "$barrier_dir" "$work"
+
+hold_seconds=${MDMA_HARNESS_HOLD_SECONDS:-3600}
+watch_seconds=${MDMA_HARNESS_WATCH_SECONDS:-600}
+barrier_seconds=${MDMA_HARNESS_BARRIER_SECONDS:-3600}
 
 write_marker() {
     # $1 = boundary, $2 = confirmation token, $3 = detail
-    printf '%s\n%s\n%s\n' "$run_id" "$2" "$3" > "$marker_dir/$run_id/$1"
+    printf '%s\n%s\n%s\n' "$run_id" "$2" "$3" > "$run_dir/$1"
 }
 
 reject_unconfirmed() {
-    printf '%s\n%s\n' "$run_id" "$1" > "$marker_dir/$run_id/$boundary.unconfirmed"
+    printf '%s\n%s\n' "$run_id" "$1" > "$run_dir/$boundary.unconfirmed"
     echo "harness: boundary '$boundary' not confirmed: $1" >&2
     exit 6
 }
@@ -101,31 +126,56 @@ print("" if not row or row[0] is None else row[0])
 PY
 }
 
+job_id_of_run() {
+    cat "$run_dir/job-id" 2>/dev/null || true
+}
+
+job_before=$(latest_job_id || true)
+
+capture_job_id() {
+    # Writes the job id as soon as a NEW job exists - long before the CLI
+    # prints its JSON result at the end of the import.
+    [ -f "$run_dir/job-id" ] && return 0
+    id=$(latest_job_id || true)
+    if [ -n "$id" ] && [ "$id" != "$job_before" ]; then
+        printf '%s\n' "$id" > "$run_dir/job-id"
+        return 0
+    fi
+    return 1
+}
+
+require_job_id() {
+    [ -f "$run_dir/job-id" ] || reject_unconfirmed \
+        "the job id of this run is not durably recorded; the boundary state can not be verified"
+}
+
 receipted_groups() {
-    id=$(cat "$marker_dir/$run_id/job-id" 2>/dev/null || echo "")
+    # Locally committed groups of THIS job: a receipt_path is recorded inside
+    # the local commit transaction only.
+    id=$(job_id_of_run)
     [ -n "$id" ] || return 1
     db_scalar "SELECT COUNT(*) FROM groups WHERE job_id=? AND (receipt_path IS NOT NULL OR state='confirmed')" "$id"
 }
 
 job_status() {
-    id=$(cat "$marker_dir/$run_id/job-id" 2>/dev/null || echo "")
+    id=$(job_id_of_run)
     [ -n "$id" ] || return 1
     db_scalar "SELECT status FROM jobs WHERE job_id=?" "$id"
 }
 
-job_before=$(latest_job_id || true)
-rm -f "$marker_dir/$run_id/job-id"
+receipt_files() {
+    # Persisted target receipts of THIS job. They are published BEFORE the
+    # local commit, so they are the artifact that separates the receipt
+    # boundary from the commit boundary.
+    id=$(job_id_of_run)
+    [ -n "$id" ] || return 1
+    find "$target_dir/.mdma/receipts/$id" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' '
+}
 
-capture_job_id() {
-    # Writes the job id as soon as a NEW job exists - long before the CLI
-    # prints its JSON result at the end of the import.
-    [ -f "$marker_dir/$run_id/job-id" ] && return 0
-    id=$(latest_job_id || true)
-    if [ -n "$id" ] && [ "$id" != "$job_before" ]; then
-        printf '%s\n' "$id" > "$marker_dir/$run_id/job-id"
-        return 0
-    fi
-    return 1
+first_receipt() {
+    id=$(job_id_of_run)
+    [ -n "$id" ] || return 0
+    find "$target_dir/.mdma/receipts/$id" -type f -name '*.json' 2>/dev/null | head -n 1
 }
 
 # --- confirmed barrier ------------------------------------------------------
@@ -154,9 +204,8 @@ confirm_stop() {
 }
 
 hold_forever() {
-    limit=${MDMA_HARNESS_HOLD_SECONDS:-3600}
     elapsed=0
-    while [ "$elapsed" -lt "$limit" ]; do
+    while [ "$elapsed" -lt "$hold_seconds" ]; do
         sleep 1
         elapsed=$((elapsed + 1))
     done
@@ -164,117 +213,196 @@ hold_forever() {
     exit 3
 }
 
-# --- boundary detection -----------------------------------------------------
+# --- synchronized barrier ---------------------------------------------------
 
 list_media() {
     find "$1" -type f -not -path '*/.mdma/*' 2>/dev/null | sort
 }
 
-list_receipts() {
-    find "$1/.mdma/receipts" -type f 2>/dev/null | sort
+new_media_file() {
+    list_media "$target_dir" > "$work/now-media.txt"
+    comm -13 "$work/pre-media.txt" "$work/now-media.txt" | head -n 1
 }
+
+barrier_outcome=""
+wait_for_barrier() {
+    # $1 = boundary. Sets barrier_outcome to announced|exited|mismatch|timeout.
+    ticks=$((watch_seconds * 20))
+    elapsed=0
+    while [ "$elapsed" -lt "$ticks" ]; do
+        announced_file=""
+        for candidate in "$barrier_dir"/*.reached; do
+            [ -e "$candidate" ] || continue
+            announced_file="$candidate"
+            break
+        done
+        if [ -n "$announced_file" ]; then
+            announced=$(head -n 1 "$announced_file" 2>/dev/null || echo "")
+            announced_name=$(basename "$announced_file")
+            if [ "$announced" = "$1" ] && [ "$announced_name" = "$1.reached" ]; then
+                barrier_outcome=announced
+            else
+                barrier_outcome=mismatch
+            fi
+            return 0
+        fi
+        if ! kill -0 "$import_pid" 2>/dev/null; then
+            barrier_outcome=exited
+            return 0
+        fi
+        capture_job_id || true
+        sleep 0.05
+        elapsed=$((elapsed + 1))
+    done
+    barrier_outcome=timeout
+    return 0
+}
+
+# --- boundary validation ----------------------------------------------------
+
+validate_publication() {
+    # Publication is proven by a NEW destination file of this run AND by the
+    # fact that NO receipt of this job is persisted: a persisted receipt -
+    # even without a local commit - means this boundary was already passed.
+    published_file=$(new_media_file)
+    [ -n "$published_file" ] || reject_unconfirmed \
+        "no destination file of this run was published"
+    receipts=$(receipt_files 2>/dev/null || echo unreadable)
+    committed=$(receipted_groups 2>/dev/null || echo unreadable)
+    if [ "$receipts" = "unreadable" ] || [ "$committed" = "unreadable" ]; then
+        reject_unconfirmed "receipt and commit state is not verifiable for this run"
+    fi
+    if [ "$receipts" != "$committed" ]; then
+        reject_unconfirmed \
+            "a receipt of this run is already persisted without the matching local commit ($receipts persisted, $committed committed): the publication boundary was already passed"
+    fi
+}
+
+validate_target_receipt() {
+    # The receipt boundary is exactly the state between the two operations:
+    # the target receipt is durable and the local commit is MISSING. Both a
+    # missing receipt and an already committed group are rejected.
+    receipts=$(receipt_files 2>/dev/null || echo unreadable)
+    committed=$(receipted_groups 2>/dev/null || echo unreadable)
+    status=$(job_status 2>/dev/null || echo unreadable)
+    if [ "$receipts" = "unreadable" ] || [ "$committed" = "unreadable" ] || \
+        [ "$status" = "unreadable" ]; then
+        reject_unconfirmed "receipt, commit and job state is not verifiable for this run"
+    fi
+    if [ "$status" = "completed" ]; then
+        reject_unconfirmed \
+            "the job already completed locally: the target-receipt boundary was already passed"
+    fi
+    case "$committed" in
+        ''|*[!0-9]*) reject_unconfirmed "the local commit count is not readable for this run" ;;
+    esac
+    expected=$((committed + 1))
+    if [ "$receipts" != "$expected" ]; then
+        reject_unconfirmed \
+            "the target-receipt boundary requires one persisted receipt without a local commit (persisted=$receipts, committed=$committed)"
+    fi
+    persisted_receipt=$(first_receipt)
+}
+
+validate_local_commit() {
+    committed=$(receipted_groups 2>/dev/null || echo unreadable)
+    receipts=$(receipt_files 2>/dev/null || echo unreadable)
+    if [ "$committed" = "unreadable" ] || [ "$receipts" = "unreadable" ]; then
+        reject_unconfirmed "receipt and commit state is not verifiable for this run"
+    fi
+    case "$committed" in
+        ''|*[!0-9]*) reject_unconfirmed "the local commit count is not readable for this run" ;;
+    esac
+    if [ "$committed" -lt 1 ]; then
+        reject_unconfirmed \
+            "no local commit is durable for this run: the local-commit boundary was not reached"
+    fi
+    if [ "$receipts" != "$committed" ]; then
+        reject_unconfirmed \
+            "a persisted receipt is not reconciled locally (persisted=$receipts, committed=$committed)"
+    fi
+}
+
+# --- run --------------------------------------------------------------------
 
 list_media "$target_dir" > "$work/pre-media.txt"
-list_receipts "$target_dir" > "$work/pre-receipts.txt"
 
-new_since_snapshot() {
-    # $1 = snapshot file, $2 = dir, $3 = media|receipts
-    case "$3" in
-        media) list_media "$2" > "$work/now.txt" ;;
-        receipts) list_receipts "$2" > "$work/now.txt" ;;
-    esac
-    comm -13 "$1" "$work/now.txt" | head -n 1
-}
-
-watch_timeout=${MDMA_HARNESS_WATCH_SECONDS:-600}
-watch_elapsed=0
-
+MDMA_PERSISTENCE_BARRIER="$boundary" \
+MDMA_PERSISTENCE_BARRIER_DIR="$barrier_dir" \
+MDMA_PERSISTENCE_BARRIER_TIMEOUT="$barrier_seconds" \
 "$@" < /dev/null > "$log" 2>&1 &
 import_pid=$!
 
-while :; do
-    capture_job_id || true
-    watch_elapsed=$((watch_elapsed + 1))
-    if [ "$watch_elapsed" -gt "$watch_timeout" ]; then
-        echo "harness: boundary '$boundary' not reached within ${watch_timeout}s" >&2
-        kill "$import_pid" 2>/dev/null || true
-        exit 4
-    fi
-
-    case "$boundary" in
-        publication)
-            found=$(new_since_snapshot "$work/pre-media.txt" "$target_dir" media)
-            if [ -n "$found" ]; then
-                confirm_stop "$import_pid" || reject_unconfirmed \
-                    "import was not running at the publication boundary"
-                # A publication marker is only valid while the receipt/commit
-                # phase has NOT started: otherwise the boundary was already
-                # passed and the run cannot prove a publication interrupt.
-                receipted=$(receipted_groups 2>/dev/null || echo unreadable)
-                [ -n "$receipted" ] || receipted=unreadable
-                if [ "$receipted" = "unreadable" ]; then
-                    reject_unconfirmed \
-                        "receipt/commit state is not verifiable for this run"
-                fi
-                if [ "$receipted" != "0" ]; then
-                    reject_unconfirmed \
-                        "$receipted group(s) already receipted/committed: the \
-publication boundary was already passed"
-                fi
-                write_marker publication held "new media file: $found"
-                hold_forever
-            fi
+if [ "$boundary" = "local-commit" ]; then
+    wait_for_barrier local-commit
+    case "$barrier_outcome" in
+        announced) ;;
+        exited)
+            echo "harness: import exited before the local-commit boundary" >&2
+            exit 5
             ;;
-        target-receipt)
-            found=$(new_since_snapshot "$work/pre-receipts.txt" "$target_dir" receipts)
-            if [ -n "$found" ]; then
-                confirm_stop "$import_pid" || reject_unconfirmed \
-                    "import was not running at the target-receipt boundary"
-                receipted=$(receipted_groups 2>/dev/null || echo unreadable)
-                [ -n "$receipted" ] || receipted=unreadable
-                if [ "$receipted" = "unreadable" ]; then
-                    reject_unconfirmed \
-                        "receipt state is not verifiable for this run"
-                fi
-                if [ "$receipted" = "0" ]; then
-                    reject_unconfirmed \
-                        "no receipt recorded yet: the target-receipt boundary \
-was not reached"
-                fi
-                status=$(job_status 2>/dev/null || echo unreadable)
-                if [ "$status" = "completed" ]; then
-                    reject_unconfirmed \
-                        "the job already completed locally: the target-receipt \
-boundary was already passed"
-                fi
-                write_marker target-receipt held "new receipt: $found"
-                hold_forever
-            fi
+        mismatch)
+            reject_unconfirmed \
+                "the announced operation '$announced' is not the selected boundary"
             ;;
-        local-commit)
-            if ! kill -0 "$import_pid" 2>/dev/null; then
-                capture_job_id || true
-                set +e
-                wait "$import_pid"
-                rc=$?
-                set -e
-                printf '%s\n' "$rc" > "$log.exit"
-                if [ ! -f "$marker_dir/$run_id/job-id" ]; then
-                    job_id=$(grep -o '"job_id": *"[^"]*"' "$log" 2>/dev/null | tail -n 1 | sed 's/.*"\([^"]*\)"$/\1/')
-                    [ -n "$job_id" ] && printf '%s\n' "$job_id" > "$marker_dir/$run_id/job-id"
-                fi
-                write_marker local-commit exited "import exited with rc=$rc"
-                hold_forever
-            fi
+        *)
+            echo "harness: local-commit boundary was not announced within ${watch_seconds}s" >&2
+            kill "$import_pid" 2>/dev/null || true
+            exit 4
             ;;
     esac
-
-    if ! kill -0 "$import_pid" 2>/dev/null; then
-        echo "harness: import exited before boundary '$boundary' was observed" >&2
-        set +e
-        wait "$import_pid"
-        set -e
-        exit 5
+    # The local commit is durable now; release the import, so that its exit is
+    # a real observation instead of an assumption.
+    : > "$barrier_dir/local-commit.release"
+    set +e
+    wait "$import_pid"
+    rc=$?
+    set -e
+    printf '%s\n' "$rc" > "$log.exit"
+    capture_job_id || true
+    if [ ! -f "$run_dir/job-id" ]; then
+        job_id=$(grep -o '"job_id": *"[^"]*"' "$log" 2>/dev/null | tail -n 1 | sed 's/.*"\([^"]*\)"$/\1/')
+        if [ -n "$job_id" ]; then
+            printf '%s\n' "$job_id" > "$run_dir/job-id"
+        fi
     fi
-    sleep 0.05
-done
+    require_job_id
+    [ "$rc" = "0" ] || reject_unconfirmed \
+        "the import exited with rc=$rc after the local commit"
+    validate_local_commit
+    write_marker local-commit exited \
+        "import exited with rc=$rc after the durable local commit"
+    hold_forever
+fi
+
+wait_for_barrier "$boundary"
+case "$barrier_outcome" in
+    announced) ;;
+    exited)
+        echo "harness: import exited before boundary '$boundary' was announced" >&2
+        exit 5
+        ;;
+    mismatch)
+        reject_unconfirmed \
+            "the announced operation '$announced' is not the selected boundary"
+        ;;
+    *)
+        echo "harness: boundary '$boundary' was not announced within ${watch_seconds}s" >&2
+        kill "$import_pid" 2>/dev/null || true
+        exit 4
+        ;;
+esac
+
+confirm_stop "$import_pid" || reject_unconfirmed \
+    "the import was not running when the $boundary operation was announced"
+capture_job_id || true
+require_job_id
+if [ "$boundary" = "publication" ]; then
+    validate_publication
+    write_marker publication held "new destination file: $published_file"
+else
+    validate_target_receipt
+    write_marker target-receipt held \
+        "persisted receipt without a local commit: $persisted_receipt"
+fi
+hold_forever

@@ -635,7 +635,11 @@ class HarnessContractCase(BaseCase):
             content = stream.read()
         for token in (
             "MDMA_STATE_DB",
+            "MDMA_PERSISTENCE_BARRIER",
+            "MDMA_PERSISTENCE_BARRIER_DIR",
+            ".reached",
             "receipted_groups",
+            "receipt_files",
             "job_status",
             "confirm_stop",
             "reject_unconfirmed",
@@ -643,6 +647,15 @@ class HarnessContractCase(BaseCase):
             "SIGSTOP",
         ):
             self.assertIn(token, content, token)
+        # The boundary directory is derived from the run-scoped marker path.
+        self.assertIn('barrier_dir="$run_dir/barrier"', content)
+        # The boundary is signalled by the persistence operation itself, not
+        # inferred from a file that merely appeared.
+        self.assertIn('MDMA_PERSISTENCE_BARRIER="$boundary"', content)
+        # Publication rejects a state that already persisted a receipt, and
+        # the receipt boundary requires EXACTLY ONE uncommitted receipt.
+        self.assertIn('if [ "$receipts" != "$committed" ]; then', content)
+        self.assertIn("expected=$((committed + 1))", content)
         # The marker is written AFTER the confirmed stop, never before.
         stop_index = content.index("confirm_stop \"$import_pid\"")
         marker_index = content.index('write_marker publication held')
@@ -673,7 +686,7 @@ class PowerlossProcedureCase(BaseCase):
         """
 
         def ssh(command: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
-            if command.startswith("rm -f "):
+            if command.startswith("rm -f ") or command.startswith("rm -rf "):
                 return subprocess.CompletedProcess([], 0, "", "")
             if command.startswith("cat -- "):
                 path = command[len("cat -- "):].split(" 2>/dev/null")[0].strip().strip("'")
@@ -979,6 +992,40 @@ class PowerlossProcedureCase(BaseCase):
         self.assertFalse(any("old-run/publication" in command for command in seen))
 
 
+    def test_procedure_clears_stale_handshake_and_marker_files(self) -> None:
+        seen: list[str] = []
+        base_ssh = self._fake_ssh()
+
+        def ssh(command: str, timeout: float = 120.0):
+            seen.append(command)
+            return base_ssh(command, timeout)
+
+        marker_dir = os.path.join(self.root, "markers")
+        handle, child = self._running_handle()
+        try:
+            powerloss.run_procedure(
+                environment=ObjectEnvironment(),
+                handle=handle,
+                boundary="publication",
+                start_command="start-import",
+                import_log="/tmp/import.log",
+                source_dir="/src",
+                target_dir="/dest",
+                marker_dir=marker_dir,
+                relaunch=lambda: handle,
+                run_id="run-9",
+                ssh=ssh,
+                poll_timeout=0.2,
+                poll_interval=0.01,
+            )
+        finally:
+            qemu.abrupt_stop(child.pid)
+            child.wait(timeout=10)
+        cleanup = [command for command in seen if "rm -rf" in command]
+        self.assertTrue(cleanup, seen)
+        self.assertIn(powerloss.barrier_directory(marker_dir, "run-9"), cleanup[0])
+
+
 class ObjectEnvironment:
     """Minimal environment stand-in; the procedure only uses the ssh runner."""
 
@@ -986,6 +1033,17 @@ class ObjectEnvironment:
 
 
 class PowerlossHelperCase(BaseCase):
+    def test_barrier_directory_matches_the_shipped_harness(self) -> None:
+        # The controller and the harness must agree on one handshake path.
+        barrier = powerloss.barrier_directory("/data/markers", "run-1")
+        self.assertEqual(barrier, os.path.join("/data/markers", "run-1", "barrier"))
+        with open(
+            os.path.join(WORKSPACE, "infra", "vm", "powerloss-harness.sh"),
+            encoding="utf-8",
+        ) as stream:
+            content = stream.read()
+        self.assertIn('barrier_dir="$run_dir/barrier"', content)
+
     def test_harness_start_command_is_asynchronous_and_carries_the_boundary(self) -> None:
         command = powerloss.harness_start_command(
             harness="/home/t/powerloss-harness.sh",

@@ -8,6 +8,14 @@ guest shutdown, restarts the same disks, and then verifies recovery
 independently (source hashes, no-overwrite, receipt/journal reconciliation
 and fresh verification before confirmation).
 
+The interrupt is SYNCHRONIZED at the selected persistence operation: the
+in-guest harness starts the import with the opt-in barrier of the test
+package, so the import itself announces the durable result of publication,
+the target receipt or the local commit before the harness confirms the
+stopped state (see `infra/vm/powerloss-harness.sh` and `mdma.barriers`).
+Each boundary is validated against its own durable artifacts, so a persisted
+receipt without a local commit is never reported as a publication interrupt.
+
 A VM stop is NOT evidence that physical device caches lost power; the
 report records the storage stack (filesystem, disk format, hypervisor and
 cache settings) and the interruption boundary instead.
@@ -103,6 +111,16 @@ def marker_path(marker_dir: str, boundary: str, run_id: str | None = None) -> st
     if run_id:
         return os.path.join(marker_dir, run_id, boundary)
     return os.path.join(marker_dir, f"{boundary}.json")
+
+
+def barrier_directory(marker_dir: str, run_id: str) -> str:
+    """Directory of the in-guest persistence-barrier handshake.
+
+    The harness and the import synchronize here (see `mdma.barriers`); the
+    controller only removes it before a run so a handshake file from an
+    earlier run can never be mistaken for the current one.
+    """
+    return os.path.join(marker_dir, run_id, "barrier")
 
 
 def new_run_id() -> str:
@@ -254,13 +272,16 @@ def run_procedure(
     """One abrupt-restart run at the requested boundary, with recovery.
 
     Takes over the ACTUALLY STARTED guest (``handle``), starts the import
-    through the shipped in-guest harness, waits for the boundary marker
-    that belongs to THIS run (pre-existing markers are removed first and
-    the path is run-scoped), abruptly stops the guest without shutdown,
-    restarts the SAME persistent disks and verifies recovery
-    independently. The result carries the CURRENT guest handle back to the
-    caller, so ownership of the restarted guest (and its disk locks) never
-    gets lost. Nothing here claims an observation it did not make.
+    through the shipped in-guest harness, waits for the boundary marker that
+    belongs to THIS run (pre-existing markers and barrier handshake files are
+    removed first and the path is run-scoped), abruptly stops the guest
+    without shutdown, restarts the SAME persistent disks and verifies
+    recovery independently. The harness only writes that marker after the
+    import itself announced the selected persistence operation and the
+    harness validated the durable state of that operation. The result
+    carries the CURRENT guest handle back to the caller, so ownership of the
+    restarted guest (and its disk locks) never gets lost. Nothing here claims
+    an observation it did not make.
     """
     if boundary not in BOUNDARIES:
         raise PowerlossEnvironmentError(
@@ -310,12 +331,13 @@ def run_procedure(
             boundary, handle, results, "pre-state measurement failed", run_id
         )
 
-    # 3. The marker path belongs to THIS run only; stale markers and notes
-    #    are removed so an earlier run can never be mistaken for the current
-    #    boundary observation.
+    # 3. The marker path belongs to THIS run only; stale markers, notes and
+    #    barrier handshake files are removed so an earlier run can never be
+    #    mistaken for the current boundary observation.
     marker = marker_path(marker_dir, boundary, run_id)
     ssh(
-        f"rm -f {marker} {marker}.unconfirmed "
+        f"rm -rf {barrier_directory(marker_dir, run_id)} "
+        f"{marker} {marker}.unconfirmed "
         f"{marker_path(marker_dir, 'job-id', run_id)}"
     )
 

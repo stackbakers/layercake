@@ -173,22 +173,34 @@ real acceptance counts.
   abrupt-restart procedure (shipped into the guest by the suite, or copied
   manually; requires `python3` in the client guest). It is started
   ASYNCHRONOUSLY (`nohup ... &`) with the selected boundary and proves a
-  **deterministic barrier at that persistence operation**: it captures the
-  job id DURABLY and early from the persistent state database (so recovery
-  works even when the import is stopped before the CLI can print its JSON
-  result), snapshots the existing archive content (only files NEW to this
-  import count), stops the import (`SIGSTOP`) on detection and CONFIRMS the
-  stopped state from `/proc` - and then VALIDATES the durable state against
-  the selected boundary before writing any marker:
-  * `publication` is accepted only when NO group is receipted/committed yet
-    (otherwise the receipt/commit phase had already started and the boundary
-    was passed),
-  * `target-receipt` is accepted only when a receipt exists AND the job has
-    not completed locally,
-  * `local-commit` is accepted when the import exited normally.
+  **synchronized barrier at that persistence operation**: it starts the
+  import with the opt-in test hook `MDMA_PERSISTENCE_BARRIER`
+  (`mdma.barriers`), so the import itself announces the DURABLE result of
+  the selected operation in `<marker-dir>/<run>/barrier/<boundary>.reached`
+  - publication after a destination file of the run is verified, target
+  receipt after the receipt is persisted and BEFORE the SQLite
+  confirmation transaction, local commit after that transaction. The
+  harness then captures the job id durably from the persistent state
+  database (so recovery works even when the import is stopped before the
+  CLI can print its JSON result), stops the import (`SIGSTOP`) and
+  CONFIRMS the stopped state from `/proc`, and VALIDATES the durable state
+  of the selected operation before writing any marker. The three states are
+  separated by the receipt/commit gap (persisted target receipts of this job
+  versus locally committed groups):
+  * `publication` requires a new destination file of this run and
+    `persisted receipts == committed groups`: an already persisted receipt -
+    even without a local commit - means the boundary was passed and is
+    REJECTED,
+  * `target-receipt` requires `persisted receipts == committed groups + 1`:
+    exactly the state "receipt durable, local commit missing", so neither a
+    missing receipt nor an already committed group is accepted,
+  * `local-commit` requires the durable commit, and the import is then
+    RELEASED and must finish with rc 0.
 
-  The accepted marker carries the confirmation token (`held`/`exited`);
-  every other case yields an `.unconfirmed` note and no acceptable marker,
+  The accepted marker carries the confirmation token (`held`, or `exited`
+  after a released local commit); every other case - import exited early,
+  another operation announced, or a durable state that belongs to a
+  different step - yields an `.unconfirmed` note and no acceptable marker,
   so the controller rejects the run instead of assuming an interruption.
 * Run manifest: the operator or controller writes an environment manifest
   (`mdma.vmenv.manifest`) with both guests' SSH endpoints, the matching
@@ -246,7 +258,10 @@ retention reporting).
    file); existing target files stay untouched as the no-overwrite
    evidence. A boundary is accepted only with the harness's confirmation
    token - an unobserved, unconfirmed or stale marker fails instead of
-   being assumed. Hash measurements that fail are rejected instead of
+   being assumed. The harness synchronizes on the persistence operation
+   itself (see `mdma.barriers` and the harness notes above), so a persisted
+   receipt without a local commit can never be reported as a publication
+   interrupt. Hash measurements that fail are rejected instead of
    being read as "no files".
 3. The controller abruptly kills the guest QEMU process (no guest
    shutdown), observes its exit and restarts the SAME persistent disks

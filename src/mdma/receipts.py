@@ -6,6 +6,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 
+from mdma import barriers
 from mdma.models import encode_path
 from mdma.state import StateError, StateStore
 from mdma.targets import TargetBackend
@@ -150,6 +151,10 @@ def confirm_group(
     receipt_digest = hashlib.sha256(readback).hexdigest()
     created_at = parsed["receipt_created_at"]
     confirmation_time = datetime.now(UTC).isoformat()
+
+    # Test-only synchronization point: the target receipt is durable and the
+    # local journal commit has NOT started yet.
+    barriers.reach(barriers.TARGET_RECEIPT)
 
     with store.transaction() as connection:
         group = connection.execute(

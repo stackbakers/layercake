@@ -123,6 +123,20 @@ The project SHALL provide an operator-controlled disposable VM procedure that ab
 - **WHEN** the VM is abruptly stopped after publication and restarted with its test disks intact
 - **THEN** the procedure checks source preservation, existing-file preservation, receipt and journal recovery, and fresh verification before confirmation
 
+### Requirement: Synchronized persistence boundaries
+
+The project SHALL synchronize each abrupt-restart interruption at the selected persistence operation - publication, target receipt or local commit - and validate the durable artifacts of that operation. The procedure SHALL reject an observation whose durable state belongs to a different persistence step instead of counting it as a boundary interrupt.
+
+#### Scenario: Interrupt at the receipt boundary
+
+- **WHEN** the target receipt is the selected boundary and the import is stopped after the receipt is persisted but before the local commit
+- **THEN** exactly that state is accepted, a persisted receipt without a local commit is never reported as a publication interrupt, and recovery reconciles the receipt with the local journal
+
+#### Scenario: Selected operation does not match the durable state
+
+- **WHEN** the announced operation is not the selected boundary, or the durable artifacts belong to a different persistence step
+- **THEN** the observation is rejected as unconfirmed instead of being counted as a boundary interrupt
+
 ### Requirement: Supported desktop acceptance
 
 The project SHALL provide a readiness check and acceptance procedure for Ubuntu 26.04.1 with GNOME Shell 50 and Wayland, real UDisks/Polkit and a graphical user session. Static checks and private bus simulations SHALL remain distinct from actual device, user-service and extension acceptance.
