@@ -105,6 +105,12 @@ class EndpointDiscoveryCase(BaseCase):
                 ssh_service._compose_port("docker-compose.yml", "mdma")
         self.assertIn("port", str(ctx.exception))
 
+    def test_known_hosts_entry_uses_plain_host_for_default_port(self) -> None:
+        entry = ssh_service._known_hosts_entry(
+            ssh_service.Endpoint("ssh-test", 22), "ssh-ed25519 AAAA...pub"
+        )
+        self.assertEqual(entry, "ssh-test ssh-ed25519 AAAA...pub\n")
+
     def test_known_hosts_entry_pins_the_generated_host_key(self) -> None:
         entry = ssh_service._known_hosts_entry(
             ssh_service.Endpoint("127.0.0.1", 2222), "AAAA...pub"

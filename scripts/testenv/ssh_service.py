@@ -155,7 +155,8 @@ def _await_banner(endpoint: Endpoint, timeout: float = STARTUP_TIMEOUT) -> None:
 
 
 def _known_hosts_entry(endpoint: Endpoint, host_key_pub: str) -> str:
-    return f"[{endpoint.host}]:{endpoint.port} {host_key_pub}\n"
+    host = endpoint.host if endpoint.port == 22 else f"[{endpoint.host}]:{endpoint.port}"
+    return f"{host} {host_key_pub}\n"
 
 
 def provision(

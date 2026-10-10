@@ -172,9 +172,17 @@ class SharedRemoteFlowCase(ExternalServiceCase):
 
     def _flow(self, user: str) -> None:
         external = self.external
+        previous_user = external.user
+        external.user = user
+        self.addCleanup(setattr, external, "user", previous_user)
         root = external.create_root(f"flow-{user}")
         source = self.make_source({"DCIM/DSC0001.ARW": b"photo-bytes"})
         environment, config = self._cli_environment(user, external.host, external.port, root)
+
+        code, _out, err = self._run_cli(
+            environment, "init-target", "--profile", "remote", "--config", config, "--json"
+        )
+        self.assertEqual(code, 0, err)
 
         code, out, err = self._run_cli(
             environment,
@@ -272,7 +280,7 @@ class RealConnectionLossCase(ExternalServiceCase):
                 probe = external.run_remote(
                     f"find {root}/.mdma/staging -type f -size +{WRITER_BARRIER_BYTES}c "
                     "2>/dev/null | head -n 1",
-                    user="testzsh",
+                    user="testbash",
                 )
                 return probe.returncode == 0 and bool(probe.stdout.strip())
 
@@ -285,6 +293,10 @@ class RealConnectionLossCase(ExternalServiceCase):
                 root,
                 known_hosts=proxy_known_hosts,
             )
+            code, _out, err = self._run_cli(
+                environment, "init-target", "--profile", "remote", "--config", config, "--json"
+            )
+            self.assertEqual(code, 0, err)
             code, out, err = self._run_cli(
                 environment,
                 "import",
