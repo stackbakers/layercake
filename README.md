@@ -45,7 +45,8 @@ fragen bei fehlendem Namen nach. Für dieses Repository lautet der Projektname
 `dev-project-template`.
 Die lokale `.env` wird von Git und vom Docker-Build-Kontext ausgeschlossen.
 
-In `.env` können `BASE_IMAGE`, `USER_NAME`, `USER_HOME` und `TZ` angepasst werden.
+In `.env` können `BASE_IMAGE`, `USER_NAME`, `USER_HOME`, `TZ` und
+`DOCKER_SOCKET_PATH` angepasst werden.
 Benutzername und Home-Verzeichnis müssen zum Basis-Image passen. Für stabile
 Ableitungen einen festen Image-Tag oder Digest statt `latest` verwenden.
 
@@ -76,7 +77,7 @@ UID/GID-Anpassung ist wie im Basis-Repository deaktiviert.
 ## Projekt erweitern
 
 Anwendungscode kann direkt in diesem Repository liegen. Zusätzliche Systempakete
-gehören in `infra/Dockerfile`; dort ist ein auskommentiertes Beispiel vorhanden.
+gehören in `infra/Dockerfile`.
 Für deren Installation auf `USER root` wechseln und danach mit
 `USER ${USER_NAME}` zum Entwicklungsbenutzer zurückkehren.
 
@@ -107,3 +108,103 @@ anpassen und `make up` ausführen. In VS Code anschließend
 Änderungen am Template werden nicht automatisch in bereits erstellte Projekte
 übertragen. Die gemeinsame Entwicklungsumgebung wird im Basis-Repository
 gepflegt; dieses Template stellt die Ausgangskonfiguration für neue Projekte.
+
+## Docker im Entwicklungscontainer
+
+Das Projekt-Image benötigt ein Debian-Basis-Image mit vorhandenem, nicht als root
+laufendem `USER_NAME`. Es installiert Docker CLI, Buildx und Compose aus Dockers
+signiertem Debian-APT-Repository. Der Docker-Daemon läuft auf dem Host.
+
+`DOCKER_SOCKET_PATH` bezeichnet den Host-Socket, standardmäßig
+`/var/run/docker.sock`. Compose mountet ihn nach `/var/run/docker-host.sock`;
+ein lokaler Proxy stellt `/var/run/docker.sock` für den Entwicklungsbenutzer
+bereit. Host-GID und Host-Socket-Rechte werden dabei nicht geändert. Der Socket
+muss vor dem Start existieren. Für einen Rootless-Daemon dessen Socket-Pfad
+eintragen; VM-Geräte und Netzwerkrechte müssen trotzdem auf dem Host verfügbar
+sein. Rootless-Docker garantiert daher keine VM-Unterstützung.
+
+Nach `make up` oder dem Öffnen mit Dev Containers funktionieren im Container:
+
+```sh
+docker version
+docker compose version
+docker buildx version
+```
+
+Bind-Mount-Quellen in Docker-Aufrufen werden vom Host-Daemon aufgelöst. Ein Pfad
+wie `/workspace` im Entwicklungscontainer muss nicht auf dem Host existieren.
+Für VM-Speicher verwendet der Helfer deshalb benannte Docker-Volumes.
+
+## Virtuelle Maschinen
+
+Voraussetzung ist ein lokaler Linux-x86_64-Docker-Host mit aktivierter
+Virtualisierung/KVM, `/dev/kvm` und `/dev/net/tun`. Docker Desktop und ARM64
+werden durch diesen Helfer nicht unterstützt. Die Geräte gehören ausschließlich
+in die VM-Container; der Entwicklungscontainer benötigt kein KVM und kein
+`NET_ADMIN`.
+
+Der Projekt-Skill lässt sich mit `$provision-vm ubuntu` verwenden. Direkte Nutzung
+im Entwicklungscontainer:
+
+```sh
+python3 .agents/skills/provision-vm/scripts/provision-vm.py ubuntu --dry-run
+# Nach Prüfung/Freigabe der Vorschau:
+python3 .agents/skills/provision-vm/scripts/provision-vm.py ubuntu
+# Zweite VM mit eigenem Namen und Port:
+python3 .agents/skills/provision-vm/scripts/provision-vm.py ubuntus --name server --port 8007
+```
+
+Defaults: 2 CPUs, 4G RAM, 64G virtuelle Disk und Port 8006. Optionen `--cpus`,
+`--ram`, `--disk`, `--name` und `--port` ändern diese Werte. `ubuntu` startet die
+Desktop-Installation, `ubuntus` die Server-Installation. Das auf einen Digest
+festgelegte Image `qemux/qemu:7.50` kann über `QEMU_IMAGE` bewusst überschrieben
+werden. Der erste Start lädt Image und Betriebssystemmedium herunter.
+
+Die Konsole auf dem Host unter `http://127.0.0.1:8006/` öffnen und das
+Betriebssystem interaktiv installieren. Die Konsole wird ausschließlich auf
+Host-Loopback veröffentlicht. Ein gestarteter VM-Container bedeutet noch keine
+fertige Gastinstallation. Bei Startfehlern Docker-Logs, Gerätezugriff und freien
+Host-Port prüfen; es gibt keinen automatischen Emulations-Fallback.
+
+Der Helfer speichert die Konfiguration in `.local/vms/<name>/compose.json` und
+verwendet das Datenvolume `<projekt>-vm-<name>_storage`. Identische Aufrufe
+verwenden dieselbe VM; geänderte Konfigurationen unter demselben Namen werden
+abgelehnt. Während ein Start läuft, werden weitere Provisionierungsaufrufe für
+dieselbe VM abgewiesen; nach Abschluss erneut versuchen.
+Der Helfer gibt Compose-Befehle für Status, Logs, Stoppen und Entfernen
+aus. `stop` und `down` erhalten den Speicher. `down -v` löscht ihn und erfordert
+eine ausdrückliche Löschfreigabe. `make down` betrifft die Entwicklungsumgebung;
+VMs laufen in separaten Compose-Projekten und werden damit nicht gestoppt.
+
+## sudo und Agentenfreigabe
+
+Der konfigurierte Entwicklungsbenutzer erhält passwortloses `sudo`. Agenten
+müssen vor sudo, vergleichbarer Rechteerhöhung und privilegierten Docker-Aktionen
+konkrete Befehle, Zweck und Auswirkungen freigeben lassen. Eine passende,
+ausdrückliche Freigabe muss nicht erneut eingeholt werden. Die vollständige
+Regel steht in `AGENTS.md`; der VM-Skill fordert eine konkrete Vorschau vor der
+Freigabe.
+
+OpenCode fragt zusätzlich bei direkten `sudo`-/`su`-Aufrufen nach. Diese
+Befehlsmuster erfassen nicht jede indirekte Rechteerhöhung. Automatische
+Bestätigungsmodi oder Agent-Overrides dürfen die Projektregel nicht umgehen.
+Mensch und Agent nutzen dieselbe Unix-ID: Diese Konfiguration ist keine
+technische Sicherheitsgrenze. Zugriff auf einen normalen Docker-Host-Socket
+verleiht weitreichende Host-Rechte.
+
+## Prüfungen
+
+Die automatisierten Verhaltenstests benötigen nur Python und simulieren den
+Docker-Daemon:
+
+```sh
+python3 -m unittest discover -s tests -v
+sh -n infra/entrypoint.sh infra/docker-session.sh
+```
+
+Zusätzlich auf dem Zielhost `make config`, `make build` und `make up` ausführen,
+Docker CLI/Plugins als Entwicklungsbenutzer prüfen und nach Freigabe
+`sudo -n true` testen. Socket-Zugriff auch mit abweichender Host-GID und nach
+Container-Neustart prüfen; Host-Socket-Rechte müssen erhalten bleiben. Eine
+Ubuntu-VM starten, Konsole und lokale Portbindung prüfen und nach Installation
+die VM mit Compose neu erstellen, um die Persistenz zu bestätigen.

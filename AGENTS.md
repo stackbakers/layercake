@@ -28,6 +28,13 @@ Diese Regeln gelten für Arbeiten in diesem Verzeichnis und seinen Unterverzeich
 - Validiere externe Eingaben und behandle Fehler ausdrücklich. Umgehe keine Sicherheitskontrollen, nur um einen Check erfolgreich abzuschließen.
 - Nutze vorhandene Werkzeuge und Abhängigkeiten. Begründe neue Abhängigkeiten durch einen konkreten Bedarf.
 
+### Privilegierte Aktionen durch Agenten
+
+- Vor `sudo`, `su`, vergleichbaren Rechteerhöhungen und privilegierten Docker-Aktionen muss der Agent die konkreten Befehle, den Zweck und die Auswirkungen nennen und die ausdrückliche Freigabe abwarten. Eine bereits ausdrücklich erteilte, passende Freigabe gilt weiter; allgemeine Bearbeitungsaufträge allein genügen nicht.
+- Dies umfasst insbesondere Docker-Container mit Geräten, zusätzlichen Capabilities, `--privileged`, Host-Namensräumen oder Zugriff auf geschützte Host-Pfade. Die VM-Freigabe muss Ressourcen, Geräte, Netzwerkrechte, Downloads und veröffentlichte Ports umfassen.
+- Die Freigabe darf nicht durch Skripte, alternative Programme, Docker oder automatische Bestätigung umgangen werden. Ohne verfügbare Freigabemöglichkeit die betroffene Aktion anhalten und den Grund nennen.
+- Der Entwicklungsbenutzer besitzt passwortloses sudo und Docker-Socket-Zugriff. Diese Regel ist eine Verhaltenspflicht für Agenten, keine technische Isolation zwischen Mensch und Agent. Automatische Initialisierung beim Containerstart gehört zur konfigurierten Infrastruktur.
+
 ## 4. Qualität und Verifikation
 
 - Definiere die Verifikation passend zum Auftrag: beispielsweise Tests für Verhalten, Build- oder Typprüfungen für Code und Konsistenzprüfungen für Dokumentation.
