@@ -1,11 +1,12 @@
 services:
-  dev-project-template:
+  devenv-template:
+    image: ${COMPOSE_IMAGE_NAME:?Run make init to set a project name}
     container_name: ${COMPOSE_PROJECT_NAME:?Run make init to set a project name}
     build:
       context: .
       dockerfile: infra/Dockerfile
       args:
-        BASE_IMAGE: ${BASE_IMAGE:-env/base:latest}
+        CORE_IMAGE: ${CORE_IMAGE:-devenv/core:latest}
         USER_NAME: ${USER_NAME:-vscode}
     volumes:
       - .:/workspace

@@ -1,10 +1,10 @@
 # vim: set ft=dockerfile
 
-ARG BASE_IMAGE=env/base:latest
+ARG CORE_IMAGE=devenv/core:latest
 FROM node:24-bookworm-slim AS node
-FROM ${BASE_IMAGE}
+FROM ${CORE_IMAGE}
 
-# Must match the user in the base image.
+# Must match the user in the core image.
 ARG USER_NAME=vscode
 
 USER root

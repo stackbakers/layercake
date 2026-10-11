@@ -1,9 +1,9 @@
 {
-  "name": "dev-project-template",
+  "name": "devenv-template",
   "dockerComposeFile": "../docker-compose.yml",
-  "service": "dev-project-template",
+  "service": "devenv-template",
   "runServices": [
-    "dev-project-template"
+    "devenv-template"
   ],
   "initializeCommand": [
     "make",

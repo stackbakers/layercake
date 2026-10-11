@@ -2,7 +2,7 @@
 
 Grundgerüst für eigenständige Projekte mit einer gemeinsamen Entwicklungsumgebung.
 Das Projekt-Image erbt über `FROM` vom separat gebauten Basis-Image
-`env/base:latest`. Es enthält damit dessen Tools, Benutzer und Dotfiles.
+`devenv/core:latest`. Es enthält damit dessen Tools, Benutzer und Dotfiles.
 
 ## Voraussetzungen
 
@@ -12,7 +12,7 @@ Container-Verwaltung erfolgen auf dem Host.
 
 Vor der ersten Nutzung im Basis-Repository `make build` ausführen. Das Basis-Image
 muss im selben Docker-Daemon verfügbar sein, mit dem das Projekt gebaut wird.
-Alternativ kann `BASE_IMAGE` auf ein verfügbares Registry-Image zeigen.
+Alternativ kann `CORE_IMAGE` auf ein verfügbares Registry-Image zeigen.
 
 Der Benutzer und seine UID/GID werden aus dem Basis-Image übernommen. Auf Linux
 sollten die IDs zu denen auf dem Host passen, damit der Workspace beschreibbar
@@ -40,12 +40,14 @@ Vorschlag angezeigt, aber nicht automatisch übernommen: Eine leere Eingabe wird
 abgelehnt. Erlaubt sind Kleinbuchstaben, Ziffern, Bindestriche und Unterstriche;
 der Name muss mit einem Buchstaben oder einer Ziffer beginnen.
 Eine fehlende `.env` wird aus `.env.example` angelegt. Bestehende Einstellungen
-bleiben bis auf den neu gewählten Namen erhalten. Auch `make build` und `make up`
+bleiben bis auf den neu gewählten Projektnamen erhalten. `COMPOSE_IMAGE_NAME` wird
+bei fehlendem oder leerem Wert auf `<COMPOSE_PROJECT_NAME>:latest` gesetzt; ein
+bereits gesetzter Image-Name bleibt erhalten. Auch `make build` und `make up`
 fragen bei fehlendem Namen nach. Für dieses Repository lautet der Projektname
-`dev-project-template`.
+`devenv-template`.
 Die lokale `.env` wird von Git und vom Docker-Build-Kontext ausgeschlossen.
 
-In `.env` können `BASE_IMAGE`, `USER_NAME`, `USER_HOME`, `TZ` und
+In `.env` können `CORE_IMAGE`, `USER_NAME`, `USER_HOME`, `TZ` und
 `DOCKER_SOCKET_PATH` angepasst werden.
 Benutzername und Home-Verzeichnis müssen zum Basis-Image passen. Für stabile
 Ableitungen einen festen Image-Tag oder Digest statt `latest` verwenden.
@@ -101,7 +103,7 @@ ist SSH-Zugriff nötig. VS Code kann den SSH-Agent des Hosts weiterreichen.
 `docker compose down -v` löscht auch das Home-Volume samt gespeicherter Daten.
 
 Nach einem Basis-Image-Update das neue Image im selben Docker-Daemon bereitstellen
-(lokal neu bauen oder aus der Registry ziehen), gegebenenfalls `BASE_IMAGE`
+(lokal neu bauen oder aus der Registry ziehen), gegebenenfalls `CORE_IMAGE`
 anpassen und `make up` ausführen. In VS Code anschließend
 **Dev Containers: Rebuild Container** verwenden.
 
