@@ -1,6 +1,7 @@
 # vim: set ft=dockerfile
 
 ARG BASE_IMAGE=env/base:latest
+FROM node:24-bookworm-slim AS node
 FROM ${BASE_IMAGE}
 
 # Must match the user in the base image.
@@ -21,14 +22,25 @@ RUN set -eu; \
         "$VERSION_CODENAME" "$(dpkg --print-architecture)" > /etc/apt/sources.list.d/docker.sources; \
     apt-get update; \
     apt-get install -y --no-install-recommends docker-ce-cli docker-buildx-plugin docker-compose-plugin; \
-    getent group docker >/dev/null || groupadd --system docker
+    getent group docker >/dev/null || groupadd --system docker; \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+RUN npm install -g \
+    @openai/codex \
+    opencode-ai \
+    @fission-ai/openspec
+
 RUN set -eu; \
     usermod -aG docker "$USER_NAME"; \
     printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "$USER_NAME" > /etc/sudoers.d/dev-user; \
     chmod 0440 /etc/sudoers.d/dev-user; \
     visudo -cf /etc/sudoers; \
-    printf '%s\n' "$USER_NAME" > /etc/dev-user; \
-    rm -rf /var/lib/apt/lists/*
+    printf '%s\n' "$USER_NAME" > /etc/dev-user
 
 COPY --chmod=0755 infra/entrypoint.sh /usr/local/bin/dev-entrypoint
 COPY --chmod=0755 infra/docker-session.sh /usr/local/libexec/docker-session
