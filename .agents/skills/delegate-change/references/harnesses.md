@@ -102,3 +102,31 @@ Ein Dockerfile kann die vom Host auferlegten Filter nicht aufheben.
 
 Authentifizierte Modellinferenz ist weiterhin ungeprüft und benötigt separat
 freigegebene Providerkosten; erfolgreiche Headless-Hilfe belegt keine Modellnutzbarkeit.
+
+Die anschließend bereitgestellten Host-Auditmeldungen zu
+`ubuntu_pro_esm_cache_systemd_detect_virt` und `ubuntu_pro_esm_cache//cloud_id`
+betreffen `perfmon` und sind kein Nachweis einer Bubblewrap-Ablehnung. Fehlende
+SECCOMP-Logzeilen schließen eine Seccomp-Sperre nicht aus: Die Standardaktion
+SCMP_ACT_ERRNO liefert einen Fehlercode und ist keine Audit-Logaktion.
+Die Referenzdatei für den gemeldeten Engine-Tag 29.1.2 war über die geprüften
+Moby-Quellpfade nicht abrufbar; eine Prüfung genau dieses Quellstands ist daher
+nicht belegt. Das allgemeine Docker-Standardprofil bleibt eine begründete
+Ursachenhypothese, keine abschließend identifizierte Einzelregel.
+
+Der anschließend vom Nutzer auf dem Docker-Host ausgeführte Vergleich
+`unshare --user --map-root-user true` scheitert mit
+`write failed /proc/self/uid_map: Operation not permitted` und Exit 1.
+Das ist ein anderer Fehlerpunkt als der Namespace-Erzeugungsfehler im Container:
+Der Hosttest erreicht die Einrichtung der UID-Zuordnung. Dies passt zur in den
+[Ubuntu-24.04-Release-Notes](https://documentation.ubuntu.com/release-notes/24.04/)
+beschriebenen AppArmor-Policy, welche Namespace-Erzeugung gestattet, anschließende
+Capabilities jedoch einschränkt. Eine konkrete AppArmor-Auditmeldung für diesen
+Aufruf fehlt weiterhin; andere Mapping-/LSM-Beschränkungen sind damit nicht ausgeschlossen.
+Ein generischer unshare-Test beweist nicht, dass ein gezielt freigegebenes
+Bubblewrap-Programm auf dem Host ebenfalls scheitern würde.
+
+Der ursprüngliche Auditfilter war zu eng: Er erfasste nur `apparmor="DENIED"`
+oder `SECCOMP`, nicht alle AppArmor-Meldungen zur Namespace-Erzeugung. Für einen
+gezielten Vergleich unmittelbar nach dem Test die Host-Kernelmeldungen der letzten
+zwei Minuten nach `apparmor|userns|uid_map|unshare|bwrap|seccomp` durchsuchen.
+Vor einer Host-Policyänderung muss die betroffene Regel konkret identifiziert werden.
