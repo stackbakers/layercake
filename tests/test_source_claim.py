@@ -72,3 +72,55 @@ class SourceClaimCase(BaseCase):
             stream.write(b"x")
         with self.assertRaisesRegex(OSError, "directory root"):
             claim_source(file_path)
+
+    def test_subdirectory_and_device_entrypoint_share_claim(self):
+        from mdma.source_claim import claim_device
+        child = self.path("DCIM")
+        os.mkdir(child)
+        with claim_source(self.root):
+            with self.assertRaises(SourceBusyError), claim_source(child):
+                pass
+            with self.assertRaises(SourceBusyError), claim_device(os.stat(child).st_dev):
+                pass
+
+    def test_surviving_worker_retains_claim_after_supervisor_death(self):
+        import time
+        script = (
+            "import os,sys,time\n"
+            "from mdma.source_claim import claim_source\n"
+            "claim = claim_source(sys.argv[1]).acquire()\n"
+            "worker = os.fork()\n"
+            "if worker == 0:\n"
+            "    time.sleep(2)\n"
+            "    os._exit(0)\n"
+            "print(worker, flush=True)\n"
+            "time.sleep(30)\n"
+        )
+        holder = subprocess.Popen([sys.executable, "-c", script, self.root],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(lambda: holder.poll() is None and holder.kill())
+        worker = int(holder.stdout.readline())
+        self.addCleanup(holder.stdout.close)
+        self.addCleanup(lambda: self._stop_worker(worker))
+        holder.kill()
+        holder.wait(timeout=3)
+        with self.assertRaises(SourceBusyError), claim_source(self.root):
+            pass
+        # Wait for the real worker exit; do not force-unlock its descriptor.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                with claim_source(self.root):
+                    break
+            except SourceBusyError:
+                if time.monotonic() > deadline:
+                    self.fail("worker claim was not released after exit")
+                time.sleep(0.05)
+
+    @staticmethod
+    def _stop_worker(pid):
+        import signal
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass

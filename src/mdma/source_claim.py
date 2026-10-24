@@ -6,6 +6,10 @@ import fcntl
 import hashlib
 import os
 import stat
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+_active_claims = ContextVar("mdma_active_source_claims", default=())
 
 
 class SourceBusyError(Exception):
@@ -52,7 +56,12 @@ def _claim_directory() -> bytes:
 
 
 def source_claim_key(source_root: str | bytes) -> str:
-    """Derive a stable claim key from canonical path and mounted-device identity."""
+    """Claim the filesystem, including bind aliases and subdirectory sources.
+
+    Deliberately conservative: independent trees on one filesystem serialize.
+    UUIDs and mount IDs cannot be used here: copied UUIDs may be simultaneous,
+    and bind mounts of the same filesystem have different mount IDs.
+    """
     root = os.path.realpath(os.fsencode(source_root))
     try:
         root_stat = os.stat(root, follow_symlinks=False)
@@ -60,17 +69,26 @@ def source_claim_key(source_root: str | bytes) -> str:
         raise OSError(f"source root cannot be inspected for claim: {exc}") from exc
     if not stat.S_ISDIR(root_stat.st_mode):
         raise OSError("source claim requires a directory root")
-    identity = b"mdma-source-claim-v1\0" + root + b"\0" + str(root_stat.st_dev).encode()
+    return device_claim_key(root_stat.st_dev)
+
+
+def device_claim_key(device_number: int) -> str:
+    identity = b"mdma-source-claim-v2\0" + str(device_number).encode()
     return hashlib.sha256(identity).hexdigest()
 
 
 class SourceClaim:
     """One exclusive advisory claim held until the context is exited."""
 
-    def __init__(self, source_root: str | bytes) -> None:
+    def __init__(self, source_root: str | bytes, *, device_number: int | None = None) -> None:
         self.source_root = os.fsencode(source_root)
-        self.key = source_claim_key(self.source_root)
+        self.key = (
+            source_claim_key(self.source_root)
+            if device_number is None
+            else device_claim_key(device_number)
+        )
         self._fd: int | None = None
+        self._context_token = None
 
     def acquire(self) -> SourceClaim:
         if self._fd is not None:
@@ -113,12 +131,44 @@ class SourceClaim:
             os.close(fd)
 
     def __enter__(self) -> SourceClaim:
-        return self.acquire()
+        self.acquire()
+        self._context_token = _active_claims.set((*_active_claims.get(), self))
+        return self
 
     def __exit__(self, exc_type, exc_value, traceback) -> None:
-        self.release()
+        try:
+            self.release()
+        finally:
+            if self._context_token is not None:
+                _active_claims.reset(self._context_token)
+                self._context_token = None
 
 
 def claim_source(source_root: str | bytes) -> SourceClaim:
     """Return a claim context; the lock is acquired on ``with`` entry."""
     return SourceClaim(source_root)
+
+
+def claim_device(device_number: int) -> SourceClaim:
+    """Acquire the same lock as a mounted path, including for an unmounted block."""
+    return SourceClaim(
+        f"device {os.major(device_number)}:{os.minor(device_number)}", device_number=device_number
+    )
+
+
+@contextmanager
+def source_claim_scope(source_root: str | bytes, *, device_number: int | None = None):
+    """Core entrypoints reuse an enclosing CLI claim or acquire their own.
+
+    Explicit claim_source calls remain exclusive, even in the same process.
+    """
+    key = (
+        source_claim_key(source_root) if device_number is None else device_claim_key(device_number)
+    )
+    for claim in _active_claims.get():
+        if claim.key == key and claim._fd is not None:
+            yield claim
+            return
+    pending = claim_source(source_root) if device_number is None else claim_device(device_number)
+    with pending as claim:
+        yield claim

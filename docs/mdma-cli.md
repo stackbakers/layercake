@@ -559,3 +559,83 @@ containing the effective configuration, source descriptor, inventory entries,
 ordered groups, chosen times with provenance, destination mappings and all
 inventory issues. Raw paths are stored losslessly as base64 bytes next to an
 escaped display form; display forms are never used for I/O.
+
+## Removable media (optional desktop integration)
+
+Explicit path imports need only the core Python package. Device commands also
+need the distribution packages `python3-gi`, `gir1.2-glib-2.0` and `udisks2`, a
+system bus and the desktop's normal Polkit authorization. Install those packages
+through your system administrator, then use the distribution Python or
+`make bootstrap-desktop` (a separate venv with system site packages).
+
+```sh
+mdma devices --json
+mdma scan --device /org/freedesktop/UDisks2/block_devices/sdb1 --profile camera
+mdma import --device /org/freedesktop/UDisks2/block_devices/sdb1 --profile camera
+```
+
+Copy `object_path` from the current `devices` output; the example path is not a
+persistent card identifier. A drive object path also works when exactly one
+eligible filesystem is present. Multiple filesystems require an explicit block
+object path. `SOURCE` and `--device` are mutually exclusive.
+
+The report separates the reader object and serial, the block object and device
+major/minor number, the observed media generation, filesystem UUID/label, mount
+points and kernel mount IDs. A reused reader, device node, label or copied UUID
+is never proof of identical content. Refresh discovery after card changes;
+imports still inventory and verify complete source bytes. USB mass storage
+remains visible even when it reports `Removable=false`.
+
+### Mount ownership and stability
+
+For an unmounted source, mdma requests UDisks `Filesystem.Mount` with
+`options=ro` and checks the returned mount is read-only. Denial, unsupported
+options or a writable result fail explicitly; mdma never retries writable.
+Existing mounts, including writable mounts created by the desktop or user,
+are reused without remounting. For example, an initially unmounted `sdb1`
+records `mount_created_by_mdma=true`; the same filesystem mounted by your file
+manager records `false`. These observations are saved under
+`source.removable_observation` in the JSON plan and immutable job plan.
+Mounts are left in place after scan/import; use explicit `eject` to unmount.
+
+Before source opens and group confirmation, device imports re-resolve the
+current medium and mount observation. Resume uses that saved observation;
+removal or generation/mount replacement interrupts the job, clears its local
+confirmation and requires a new plan. Existing receipts remain historical
+byte evidence. Source files are still fully hashed and checked for mutation:
+a pre-existing writable mount permits other programs to write, and hardware
+that cannot report media changes limits the observation. Identifiers and
+read-only requests do not replace byte verification.
+
+Source claims serialize all mdma readers of one filesystem, including source
+subdirectories, symlinks and bind aliases. This deliberately also serializes
+independent directory trees on the same filesystem. Claims are private to the
+current user and remain advisory with respect to other programs. Forked source
+workers inherit the kernel lock; supervisor death does not release it while a
+worker survives. A worker in blocked I/O must actually exit before eject can
+proceed. Do not remove lock files to override a busy source.
+
+### Regular eject and coverage
+
+```sh
+mdma eject /org/freedesktop/UDisks2/block_devices/sdb1 --json
+```
+
+Eject accepts a filesystem or drive object path and considers every filesystem
+on that medium, including ignored partitions. It first acquires all source
+claims, then requests ordinary UDisks `Filesystem.Unmount` for each mounted
+filesystem and refreshes discovery. It reports per-filesystem errors and a
+separate `removal.ready` boolean. Busy, denied, partially completed or
+media-changed operations return exit code 3. It never uses force/lazy flags,
+`Drive.Eject` or `Drive.PowerOff`; another slot of a shared reader stays in use.
+
+`backup_coverage` and `removal` are independent JSON fields. Import reports
+historical verified selected-media and whole-card coverage, with removal
+`not_requested`. Eject reports coverage `not_checked`, including unknown files
+`not_checked`; unmounting does not audit bytes or imply any backup. For example,
+an import can confirm selected photos with `whole_card_covered=false` because
+unknown files remain, then eject can report `removal.ready=true`. Conversely,
+valid backup evidence is preserved when an unrelated program makes unmount
+fail. Use `eligible SOURCE --profile NAME` before eject for a fresh per-file
+source/target audit; it explicitly reports unresolved files and whole-card
+coverage. A successful eject alone never authorizes deletion.

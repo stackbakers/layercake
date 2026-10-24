@@ -62,14 +62,18 @@ class SourceDescriptor:
     identity_method: str  # filesystem-uuid | root-path
     filesystem_uuid: str | None
     source_key: str
+    removable_observation: dict | None = None
 
     def to_json(self) -> dict:
-        return {
+        result = {
             "root": encode_path(self.root),
             "identity_method": self.identity_method,
             "filesystem_uuid": self.filesystem_uuid,
             "source_key": self.source_key,
         }
+        if self.removable_observation is not None:
+            result["removable_observation"] = self.removable_observation
+        return result
 
     @classmethod
     def from_json(cls, obj: dict) -> SourceDescriptor:
@@ -78,6 +82,7 @@ class SourceDescriptor:
             identity_method=obj["identity_method"],
             filesystem_uuid=obj["filesystem_uuid"],
             source_key=obj["source_key"],
+            removable_observation=obj.get("removable_observation"),
         )
 
 

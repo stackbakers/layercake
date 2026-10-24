@@ -519,11 +519,14 @@ class DbusProbeIntegrationCase(BaseCase):
 
     def test_acceptance_records_probe_scenarios_on_feature_failure(self) -> None:
         probe = [report_mod.scenario("dbus.session-bus.isolated", "passed")]
-        with patch.object(runner_mod, "_dbus_probe_scenarios", return_value=probe):
+        with patch.object(runner_mod, "_dbus_probe_scenarios", return_value=probe), patch.object(
+            checks, "feature_check",
+            return_value=checks.CheckResult("feature:dbus_contracts", "missing", "fixture absent"),
+        ):
             code, payload = runner_mod.run_suite(
                 "dbus", Controller("host"), results_root=self.path("results")
             )
-        # The D-Bus feature contracts are absent in this repository, so the
+        # Simulate absent D-Bus feature contracts independently of the checkout. The
         # suite must fail as feature_unavailable - never as a passed empty
         # suite - while still recording the isolated-bus evidence.
         self.assertEqual(code, report_mod.EXIT_FEATURE_UNAVAILABLE)

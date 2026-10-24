@@ -26,14 +26,14 @@
         },
         {
           "id": "udisks.insert.multi-partition",
-          "title": "Multi-partition card selects the expected partition",
-          "required": false,
+          "title": "Ambiguous multi-partition drive requires explicit filesystem selection",
+          "required": true,
           "disposable_media": true
         },
         {
           "id": "udisks.insert.multi-slot",
-          "title": "Multi-slot reader selects the expected slot",
-          "required": false,
+          "title": "Ejecting one slot leaves another slot mounted and active",
+          "required": true,
           "disposable_media": true
         },
         {
@@ -45,6 +45,42 @@
         {
           "id": "udisks.readonly.enforced",
           "title": "No write reaches the media during discovery/planning",
+          "required": true,
+          "disposable_media": true
+        },
+        {
+          "id": "udisks.mount.denied",
+          "title": "Read-only mount denial is reported with no writable retry",
+          "required": true,
+          "disposable_media": true
+        },
+        {
+          "id": "udisks.mount.existing",
+          "title": "Pre-existing writable mount is preserved and mutations are detected",
+          "required": true,
+          "disposable_media": true
+        },
+        {
+          "id": "udisks.claim.worker",
+          "title": "Alternate paths and a surviving worker retain exclusive source ownership",
+          "required": true,
+          "disposable_media": true
+        },
+        {
+          "id": "udisks.eject.busy",
+          "title": "Busy regular unmount fails; no force/lazy unmount or reader power-off",
+          "required": true,
+          "disposable_media": true
+        },
+        {
+          "id": "udisks.eject.denied",
+          "title": "Polkit denial and partially unmounted partitions never report removal ready",
+          "required": true,
+          "disposable_media": true
+        },
+        {
+          "id": "udisks.coverage.independent",
+          "title": "Unknown files and backup coverage remain independent of unmount status",
           "required": true,
           "disposable_media": true
         }

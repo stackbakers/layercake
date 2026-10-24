@@ -6,6 +6,8 @@ import hashlib
 import os
 import stat
 from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 DEFAULT_BUFFER_SIZE = 8 * 1024 * 1024
@@ -13,6 +15,25 @@ DEFAULT_BUFFER_SIZE = 8 * 1024 * 1024
 
 class SourceChangedError(OSError):
     """Source content or observable attributes changed during transfer."""
+
+
+_source_guard = ContextVar("mdma_source_guard", default=None)
+
+
+def check_source_guard() -> None:
+    guard = _source_guard.get()
+    if guard is not None:
+        guard()
+
+
+@contextmanager
+def guarded_source(guard):
+    token = _source_guard.set(guard)
+    try:
+        check_source_guard()
+        yield
+    finally:
+        _source_guard.reset(token)
 
 
 @dataclass(frozen=True)
@@ -50,6 +71,7 @@ class SourceSnapshot:
 
 
 def _open_source(path: str | bytes) -> int:
+    check_source_guard()
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags)
     if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -59,6 +81,7 @@ def _open_source(path: str | bytes) -> int:
 
 
 def _check_source_snapshot(path: str | bytes, fd: int, snapshot: SourceSnapshot) -> None:
+    check_source_guard()
     if not snapshot.matches_stat(os.fstat(fd)):
         raise SourceChangedError("source attributes changed during hashing or copying")
     try:

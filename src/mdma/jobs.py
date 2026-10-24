@@ -20,7 +20,8 @@ from mdma.models import ImportPlan, Mapping
 from mdma.nfs_worker import NfsWorkerPendingError
 from mdma.planner import build_source_descriptor, plan_import
 from mdma.receipts import confirm_group
-from mdma.sourceio import SourceChangedError, hash_source
+from mdma.source_claim import source_claim_scope
+from mdma.sourceio import SourceChangedError, check_source_guard, guarded_source, hash_source
 from mdma.ssh_target import diagnose_backend
 from mdma.state import StateError, StateStore
 from mdma.targets import TargetBackend, TargetError, TargetIntegrityError
@@ -149,6 +150,14 @@ class JobResult:
             },
             "groups": {"confirmed": self.confirmed_groups, "total": self.total_groups},
             "whole_card_covered": self.whole_card_covered,
+            "backup_coverage": {
+                "status": "historical_import_result",
+                "selected_media_confirmed": (self.status == "completed"
+                                             and self.selected_media_confirmed
+                                             == self.selected_media_total),
+                "whole_card_covered": self.whole_card_covered,
+            },
+            "removal": {"status": "not_requested", "ready": None},
             "last_verified_at": self.last_verified_at,
             "issues": list(self.issues),
             "progress_events": list(self.progress_events),
@@ -554,6 +563,51 @@ def resume_job(
     backend: TargetBackend,
     job_id: str,
 ) -> JobResult:
+    """Claim source ownership for CLI and direct core/service clients alike."""
+    connection = store.connect()
+    try:
+        row = connection.execute("SELECT saved_plan FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+    finally:
+        connection.close()
+    observation = (json.loads(row[0])["source"].get("removable_observation") if row else None)
+    with source_claim_scope(
+        job_source_root(store, job_id),
+        device_number=observation["device_number"] if observation else None,
+    ) as claim:
+        try:
+            return _resume_observed_job(store, backend, job_id, row, observation)
+        except NfsWorkerPendingError:
+            claim.detach()
+            raise
+
+
+def _resume_observed_job(store, backend, job_id, row, observation) -> JobResult:
+    """Apply persistent device observations to all source access and confirmation."""
+    if observation is None:
+        return _resume_job(store, backend, job_id)
+    from mdma.removable import UDisks
+
+    try:
+        with guarded_source(UDisks().guard(observation)):
+            result = _resume_job(store, backend, job_id)
+            check_source_guard()
+            return result
+    except SourceChangedError as exc:
+        with store.transaction() as connection:
+            connection.execute("UPDATE jobs SET status='interrupted', updated_at=? WHERE job_id=?",
+                               (_now(), job_id))
+            connection.execute("UPDATE groups SET state='incomplete', confirmed_at=NULL "
+                               "WHERE job_id=?", (job_id,))
+            connection.execute("UPDATE inventory_entries SET state='failed', verified_at=NULL, "
+                               "issue=? WHERE job_id=? AND group_id IS NOT NULL",
+                               (str(exc), job_id))
+        plan = ImportPlan.from_json(json.loads(row[0]))
+        return JobResult(job_id, "interrupted", 0, len(plan.mappings), 0,
+                         len({_group_id(mapping) for mapping in plan.mappings}), False,
+                         None, [str(exc)])
+
+
+def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobResult:
     """Resume from the saved plan after freshly reconciling source and target bytes."""
     plan, target_uuid, _target_root = _load_job(store, backend, job_id)
     _challenge_target_route(backend, target_uuid)
@@ -977,6 +1031,7 @@ def resume_job(
             connection.close()
         if not failed:
             try:
+                check_source_guard()
                 confirm_group(store, backend, job_id, group_key, str(uuid.uuid4()))
                 emit_progress("group-confirmed")
                 # Test-only synchronization point: the local journal commit of

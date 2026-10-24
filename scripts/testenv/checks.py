@@ -403,7 +403,7 @@ def kernel_release() -> str:
 #: ``feature_unavailable`` instead of passing an empty run.
 FEATURE_PROBES: dict[str, tuple[str, str]] = {
     "dbus_contracts": ("tests/test_dbus_contracts.py", "D-Bus feature contract tests"),
-    "udisks_service": ("src/mdma/udisks_service.py", "UDisks device service implementation"),
+    "udisks_service": ("src/mdma/removable.py", "UDisks removable-media adapter"),
     "user_service": ("src/mdma/user_service.py", "systemd user-service integration"),
     "gnome_extension": ("src/mdma/gnome_extension.py", "GNOME extension helpers"),
 }

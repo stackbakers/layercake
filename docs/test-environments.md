@@ -433,8 +433,8 @@ proof.
   `python -m testenv.cli checklist <scenario-id> passed|failed|operator_skipped`.
   No service or extension is ever enabled automatically - those remain
   explicit user choices in their feature acceptance procedures.
-* Reader passthrough, disposable cards (multi-partition/multi-slot are
-  optional checklist entries) and the optional read-only private-camera
+* Reader passthrough, disposable cards (including required multi-partition
+  and multi-slot UDisks scenarios) and the optional read-only private-camera
   fixtures (`MDMA_PRIVATE_FIXTURES`) are **operator setup steps**.
   Simulated-bus and static GJS results remain distinct from actual
   UDisks, user-service and extension acceptance.
@@ -539,3 +539,11 @@ Those external/hardware requirements remain explicitly open where the host
 does not provide them; the tooling reports each missing prerequisite with an
 operator action instead of passing a mock result, and an environment
 readiness check never counts as feature acceptance.
+
+### Removable-media feature acceptance
+
+The UDisks adapter and private wire contract are implemented. Run
+`make test-dbus` for synthetic D-Bus acceptance; use the required
+`udisks.*` checklist entries for actual Ubuntu/Polkit/media acceptance.
+Fixture requirements, execution steps and the current unavailable real
+hardware result are recorded in [removable-media-acceptance.md](removable-media-acceptance.md).

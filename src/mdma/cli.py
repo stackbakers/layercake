@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import sys
+from contextlib import nullcontext
 
 import mdma
 from mdma.audit import (
@@ -38,13 +39,14 @@ from mdma.jobs import (
     JobError,
     create_job,
     job_saved_configuration,
-    job_source_root,
     job_status,
     resume_job,
 )
 from mdma.nfs_worker import NfsWorkerPendingError
 from mdma.planner import plan_import
-from mdma.source_claim import SourceBusyError, claim_source
+from mdma.removable import DeviceError, UDisks
+from mdma.source_claim import SourceBusyError, claim_device, claim_source
+from mdma.sourceio import SourceChangedError, guarded_source
 from mdma.ssh_target import (
     backend_for_target_values,
     backend_from_saved_config,
@@ -72,6 +74,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"mdma {mdma.__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    cmd = sub.add_parser("devices", help="list current UDisks removable/USB filesystems")
+    cmd.add_argument("--json", action="store_true", help="emit versioned device observations")
+    cmd = sub.add_parser("eject", help="regularly unmount every filesystem of a medium")
+    cmd.add_argument("device", help="UDisks filesystem or drive object path")
+    cmd.add_argument("--json", action="store_true", help="emit versioned removal results")
+
     for name, help_text in (
         ("init-target", "initialize a local or ssh target and run owned write probes"),
         ("doctor", "inspect a local or ssh target without modifying it"),
@@ -96,7 +104,9 @@ def build_parser() -> argparse.ArgumentParser:
         ("import", "verify and import selected files, or plan with --dry-run"),
     ):
         cmd = sub.add_parser(name, help=help_text, description=help_text)
-        cmd.add_argument("source", help="source root to inventory")
+        selector = cmd.add_mutually_exclusive_group(required=True)
+        selector.add_argument("source", nargs="?", help="source root to inventory")
+        selector.add_argument("--device", help="UDisks filesystem or drive object path")
         cmd.add_argument(
             "--profile",
             required=True,
@@ -419,6 +429,31 @@ def _report_eligible(result, json_output: bool) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
+    if args.command == "eject":
+        result = UDisks().eject(args.device)
+        if args.json:
+            _emit_json(result)
+        else:
+            for filesystem in result["filesystems"]:
+                print(f"{filesystem['object_path']}: {filesystem['status']} "
+                      f"{filesystem.get('error', '')}")
+            print(f"removal: {result['removal']['status']}")
+            print("backup coverage: not checked; unknown files have not been audited")
+            if result["removal"].get("error"):
+                print(result["removal"]["error"])
+        return EXIT_OK if result["removal"]["ready"] else EXIT_ERROR
+    if args.command == "devices":
+        devices = UDisks().devices()
+        if args.json:
+            _emit_json({"schema": "mdma.devices", "version": 1,
+                        "devices": [device.to_json() for device in devices]})
+        else:
+            for device in devices:
+                print(f"{device.object_path}: {device.label or '(unlabelled)'}")
+                print(f"  reader: {device.reader} serial={device.reader_serial}")
+                print(f"  medium: {device.media_generation} UUID={device.uuid}")
+                print(f"  mounts: {', '.join(device.mount_points) or '(unmounted)'}")
+        return EXIT_OK
     if args.command in ("init-target", "doctor"):
         try:
             if args.target is None and args.profile is None:
@@ -557,24 +592,11 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "resume":
         store = StateStore()
         try:
-            source_root = job_source_root(store, args.job_id)
             saved = job_saved_configuration(store, args.job_id)
             backend = backend_from_saved_config(
                 saved, saved.get("transfer", {}).get("timeout_seconds", 30.0)
             )
-            claim = claim_source(source_root)
-            with claim:
-                try:
-                    result = resume_job(
-                        store,
-                        backend,
-                        args.job_id,
-                    )
-                except NfsWorkerPendingError:
-                    # A supervised NFS worker may still hold the medium; keep
-                    # the source claim instead of releasing it on unwind.
-                    claim.detach()
-                    raise
+            result = resume_job(store, backend, args.job_id)
         except SourceBusyError as exc:
             print(f"source busy: {exc}", file=sys.stderr)
             return EXIT_ERROR
@@ -594,10 +616,11 @@ def _run(args: argparse.Namespace) -> int:
     source_root = args.source.encode("utf-8", "surrogateescape")
     if args.command == "import" and not args.dry_run:
         try:
-            claim = claim_source(source_root)
-            with claim:
+            claim = getattr(args, "source_claim", None) or claim_source(source_root)
+            with nullcontext() if getattr(args, "source_claim", None) else claim:
                 try:
                     plan = plan_import(source_root, cfg)
+                    plan.source.removable_observation = getattr(args, "removable_observation", None)
                     if cfg.target.kind not in ("local", "ssh", "nfs") or not cfg.target.root:
                         raise JobError("real imports require a configured target root")
                     backend = _backend_from_cfg(cfg)
@@ -621,7 +644,16 @@ def _run(args: argparse.Namespace) -> int:
         return _report_job_result(result, args.json)
 
     try:
-        plan = plan_import(source_root, cfg)
+        claim = getattr(args, "source_claim", None) or claim_source(source_root)
+        with nullcontext() if getattr(args, "source_claim", None) else claim:
+            plan = plan_import(source_root, cfg)
+            plan.source.removable_observation = getattr(args, "removable_observation", None)
+    except SourceBusyError as exc:
+        print(f"source busy: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except OSError as exc:
+        print(f"planning error: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
     except ValueError as exc:
         print(f"planning error: {exc}", file=sys.stderr)
         return EXIT_CONFIG
@@ -641,7 +673,27 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command in ("scan", "import") and getattr(args, "device", None):
+            adapter = UDisks()
+            selected = adapter.select(args.device)
+            with claim_device(selected.device_number) as claim:
+                device, args.source, created = adapter.source(args.device)
+                if device != selected and (
+                    device.media_generation != selected.media_generation
+                    or device.device_number != selected.device_number
+                ):
+                    raise DeviceError("medium changed while claiming source")
+                args.source_claim = claim
+                args.removable_observation = adapter.observation(device, args.source, created)
+                with guarded_source(adapter.guard(args.removable_observation)):
+                    return _run(args)
         return _run(args)
+    except SourceBusyError as exc:
+        print(f"source busy: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except (DeviceError, SourceChangedError) as exc:
+        print(f"device error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
     except KeyboardInterrupt:
         print("interrupted", file=sys.stderr)
         return EXIT_INTERRUPTED

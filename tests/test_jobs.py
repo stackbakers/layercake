@@ -187,6 +187,10 @@ class JobRecoveryCase(BaseCase):
         self.assertEqual(result.status, "completed")
         self.assertFalse(result.whole_card_covered)
         self.assertTrue(any("unknown" in issue for issue in result.issues))
+        report = result.to_json()
+        self.assertTrue(report["backup_coverage"]["selected_media_confirmed"])
+        self.assertFalse(report["backup_coverage"]["whole_card_covered"])
+        self.assertIsNone(report["removal"]["ready"])
 
     def test_receipt_reconciliation_resynchronizes_existing_receipt(self) -> None:
         from mdma.receipts import confirm_group as real_confirm_group
@@ -856,3 +860,76 @@ elif {boundary!r} == "commit":
         result = self._recover_after_child_exit(runtime)
         self.assertEqual(result.status, "completed")
         self.assertEqual(len(self.backend.read_receipts(self.job_id)), receipt_count)
+
+    def _device_job(self):
+        from mdma.removable import UDisks
+        from tests.test_removable import BLOCK, CARD, FILESYSTEM, FakeTransport
+        transport = FakeTransport()
+        transport.objects[CARD][FILESYSTEM]["MountPoints"] = [os.fsencode(self.source_root)]
+        transport.objects[CARD][BLOCK]["DeviceNumber"] = os.stat(self.source_root).st_dev
+        adapter = UDisks(transport)
+        self.plan.source.removable_observation = adapter.observation(
+            adapter.select(CARD), self.source_root, False)
+        job_id = create_job(self.store, self.backend, self.plan)
+        return adapter, job_id
+
+    def test_media_generation_change_interrupts_job(self):
+        from tests.test_removable import DRIVE, READER
+        adapter, job_id = self._device_job()
+
+        def copy_then_swap(*args, **kwargs):
+            result = copy_verified_file(*args, **kwargs)
+            adapter.transport.objects[READER][DRIVE]["TimeMediaDetected"] += 1
+            return result
+
+        with patch("mdma.removable.UDisks", return_value=adapter), patch(
+            "mdma.jobs.copy_verified_file", side_effect=copy_then_swap
+        ):
+            result = resume_job(self.store, self.backend, job_id)
+        self.assertEqual(result.status, "interrupted")
+        self.assertEqual(result.confirmed_groups, 0)
+        self.assertFalse(result.whole_card_covered)
+        self.assertEqual(job_status(self.store, job_id)["status"], "interrupted")
+        self.assertEqual(self.backend.read_receipts(job_id), [])
+
+    def test_removed_medium_before_resume_is_interrupted(self):
+        from tests.test_removable import CARD
+        adapter, job_id = self._device_job()
+        del adapter.transport.objects[CARD]
+        with patch("mdma.removable.UDisks", return_value=adapter):
+            result = resume_job(self.store, self.backend, job_id)
+        self.assertEqual(result.status, "interrupted")
+        self.assertFalse(result.whole_card_covered)
+
+    def test_unchanged_device_job_completes(self):
+        adapter, job_id = self._device_job()
+        with patch("mdma.removable.UDisks", return_value=adapter):
+            result = resume_job(self.store, self.backend, job_id)
+        self.assertEqual(result.status, "completed")
+
+    def test_core_resume_cannot_bypass_source_claim(self):
+        import threading
+
+        from mdma.source_claim import SourceBusyError
+        errors = []
+        with claim_source(self.source_root):
+            # A fresh request context must not inherit another client's claim.
+            def other_client():
+                try:
+                    resume_job(self.store, self.backend, self.job_id)
+                except BaseException as exc:
+                    errors.append(exc)
+            thread = threading.Thread(target=other_client)
+            thread.start()
+            thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], SourceBusyError)
+
+    def test_missing_device_mount_directory_interrupts_job(self):
+        import shutil
+        adapter, job_id = self._device_job()
+        shutil.rmtree(self.source_root)
+        with patch("mdma.removable.UDisks", return_value=adapter):
+            result = resume_job(self.store, self.backend, job_id)
+        self.assertEqual(result.status, "interrupted")
