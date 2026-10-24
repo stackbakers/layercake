@@ -73,7 +73,10 @@ root = "/srv/archive"
 
 `host` is treated as an SSH destination (normally a host alias), so host
 aliases, `~/.ssh/config`, `known_hosts`, `ProxyJump` and the SSH agent keep
-working. mdma passes `StrictHostKeyChecking=yes` and `BatchMode=yes` and never
+working. Each SSH operation opens a fresh connection with `ControlMaster=no`
+and `ControlPath=none`, so an existing multiplexed connection cannot bypass
+the configured host-key and credential checks.
+mdma passes `StrictHostKeyChecking=yes` and `BatchMode=yes` and never
 accepts an unknown host key or prompts for a password: credentials must come
 from the agent, key files or the user's SSH configuration, and a missing key
 fails visibly with the underlying SSH message instead of hanging. Values that

@@ -487,6 +487,10 @@ class SshTarget:
 
     def _argv(self, command: bytes) -> list[bytes | str]:
         options: list[tuple[str, str]] = [
+            # A reused master skips authentication and host-key verification.
+            # Each operation must verify its own configured trust/credentials.
+            ("ControlMaster", "no"),
+            ("ControlPath", "none"),
             ("StrictHostKeyChecking", "yes"),
             ("BatchMode", "yes"),
             ("ConnectTimeout", str(int(self.timeout_seconds))),

@@ -17,6 +17,8 @@ import json
 import os
 import shutil
 import stat as stat_module
+import subprocess
+import time
 import unittest
 import uuid
 from unittest.mock import patch
@@ -198,6 +200,48 @@ class SshLifecycleCase(SshServerCase):
         with self.assertRaises(SshConnectionError) as caught:
             backend.validate()
         self.assertIn("authentication", str(caught.exception))
+
+    def test_existing_master_does_not_bypass_connection_checks(self) -> None:
+        control = self.path("master.sock")
+        argv = [SSH_EXECUTABLE, "-F", "/dev/null", "-M", "-N", "-S", control]
+        for key, value in self.server.options():
+            argv.extend(["-o", f"{key}={value}"])
+        argv.extend(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                     "-p", str(self.server.port), self.profile().destination()])
+        master = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            deadline = time.monotonic() + 10
+            while not os.path.exists(control) and master.poll() is None:
+                self.assertLess(time.monotonic(), deadline, "SSH master did not start")
+                time.sleep(0.05)
+            self.assertIsNone(master.poll(), "SSH master exited before the probe")
+            empty = self.path("empty_known_hosts")
+            write(empty.encode(), b"")
+            stale = self.path("stale_known_hosts")
+            with open(self.server.known_hosts, encoding="ascii") as stream:
+                host_field = stream.read().split()[0]
+            with open(self.server.user_key + ".pub", encoding="ascii") as stream:
+                other_public = stream.read().strip()
+            write(stale.encode(), f"{host_field} {other_public}\n".encode())
+            for identity, known_hosts, expected in (
+                (self.path("absent_key"), self.server.known_hosts, "authentication"),
+                (self.server.user_key, empty, "host key"),
+                (self.server.user_key, stale, "host key"),
+            ):
+                with self.subTest(expected=expected):
+                    backend = SshTargetBackend(self.profile(), extra_options=(
+                        ("ControlMaster", "auto"), ("ControlPath", control),
+                        ("IdentityFile", identity), ("IdentitiesOnly", "yes"),
+                        ("UserKnownHostsFile", known_hosts),
+                        ("GlobalKnownHostsFile", "/dev/null"),
+                    ))
+                    with self.assertRaises(SshConnectionError) as caught:
+                        backend.validate()
+                    self.assertIn(expected, str(caught.exception).lower())
+            self.assertEqual(os.listdir(self.target_root), [])
+        finally:
+            master.terminate()
+            master.communicate(timeout=10)
 
     def test_unknown_host_key_fails_before_any_transfer(self) -> None:
         empty = os.path.join(self.root, "empty_known_hosts")
