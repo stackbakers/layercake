@@ -210,3 +210,37 @@ Docker CLI/Plugins als Entwicklungsbenutzer prüfen und nach Freigabe
 Container-Neustart prüfen; Host-Socket-Rechte müssen erhalten bleiben. Eine
 Ubuntu-VM starten, Konsole und lokale Portbindung prüfen und nach Installation
 die VM mit Compose neu erstellen, um die Persistenz zu bestätigen.
+
+## Adaptive Delegation
+
+Der Skill `delegate-change` ersetzt den bisherigen festen Modellablauf. Das
+Dockerfile installiert neben OpenCode und OpenSpec die drei Harnesses Codex CLI,
+Claude Code und DeepSeek Harness aus `infra/agent-tools/package-lock.json`.
+Eine separate manuelle oder globale Installation ist nicht erforderlich.
+Versionsänderungen erfolgen im Toolmanifest samt Lockfile und anschließendem Image-Build.
+
+```sh
+agent-delivery help
+agent-delivery doctor
+agent-delivery config
+agent-delivery run --change mein-change
+```
+
+Die [vollständige Hilfe](.agents/skills/delegate-change/references/help.md) beschreibt
+Task-Dateien, Erstkonfiguration, Supervisorentscheidungen, Budgets und Wiederaufnahme.
+Die lokale Zustimmung liegt im gemeinsamen Git-Verzeichnis; neue Klone starten
+unkonfiguriert. Credentials werden erst zur Laufzeit eingerichtet und bleiben im
+bestehenden Home-Volume. Es werden keine Modelle durch den Build authentifiziert.
+
+**Aktuelle Einschränkung:** Auf dem geprüften Docker-Host sind unprivilegierte
+User-Namespaces für Bubblewrap gesperrt. Der Runner blockiert dort vor dem ersten
+Agentenaufruf. Ein nutzbarer isolierter End-to-End-Lauf auf diesem Host ist daher
+noch nicht nachgewiesen. Die Sicherheitskontrolle wurde nicht abgeschaltet.
+Siehe [Prüfstand und Harnessdetails](.agents/skills/delegate-change/references/harnesses.md).
+
+Die zusätzlichen Tests benötigen `python3-jsonschema` (im Image enthalten):
+
+```sh
+python3 -m unittest discover -s tests -v
+python3 /opt/agent-tools/smoke.py
+```

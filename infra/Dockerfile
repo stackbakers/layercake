@@ -14,7 +14,7 @@ RUN set -eu; \
     id "$USER_NAME"; \
     test "$(id -u "$USER_NAME")" != 0; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates curl sudo socat util-linux python3; \
+    apt-get install -y --no-install-recommends ca-certificates curl sudo socat util-linux python3 python3-jsonschema bubblewrap; \
     install -m 0755 -d /etc/apt/keyrings; \
     curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc; \
     chmod a+r /etc/apt/keyrings/docker.asc; \
@@ -30,10 +30,28 @@ COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
+# Coding tools are installed only during the image build.
 RUN npm install -g \
-    @openai/codex \
     opencode-ai \
     @fission-ai/openspec
+
+# Codex CLI, Claude Code and DeepSeek Harness: exact versions in the adjacent
+# tool manifest/lockfile. Keep this with the OpenCode/OpenSpec installation.
+# Project dependencies and persistent HOME are not overwritten.
+COPY infra/agent-tools/package.json infra/agent-tools/package-lock.json /opt/agent-tools/
+RUN chown -R ${USER_NAME}:${USER_NAME} /opt/agent-tools
+USER ${USER_NAME}
+RUN cd /opt/agent-tools && npm ci --cache /tmp/agent-tools-npm-cache
+USER root
+COPY infra/agent-tools/smoke.py /opt/agent-tools/smoke.py
+COPY .agents/skills/delegate-change /opt/agent-delivery/skill
+RUN ln -s /opt/agent-delivery/skill/scripts/agent-delivery /usr/local/bin/agent-delivery
+ENV PATH="/opt/agent-tools/node_modules/.bin:${PATH}" \
+    DISABLE_AUTOUPDATER=1 \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+USER ${USER_NAME}
+RUN python3 /opt/agent-tools/smoke.py
+USER root
 
 RUN set -eu; \
     usermod -aG docker "$USER_NAME"; \

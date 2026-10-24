@@ -1,0 +1,126 @@
+# agent-delivery
+
+Rollenbasierte Implementierung mit Codex, Claude Code und DeepSeek Harness.
+Skillname: delegate-change. Python 3 mit python3-jsonschema, Git, Linux und eine
+funktionsfähige Bubblewrap-Isolation werden benötigt. help benötigt weder Git noch
+Konfiguration, Credentials oder einen Modellaufruf. --help und -h funktionieren bei
+jedem Befehl; help TOPIC zeigt diese gemeinsame statische Referenz.
+
+## Befehle
+
+    agent-delivery help [topic]
+    agent-delivery config
+    agent-delivery config show [--json]
+    agent-delivery config set budget.max_calls 30
+    agent-delivery config validate
+    agent-delivery config reset [--yes]
+    agent-delivery config --file /privater/pfad/config.json --accept-defaults
+    agent-delivery doctor
+    agent-delivery doctor --live --resource ID --accept-cost
+    agent-delivery run --task-file task.json
+    agent-delivery run --change change-id
+    agent-delivery status [run-id]
+    agent-delivery resume run-id --decision /privater/pfad/decision.json
+    agent-delivery resume run-id --use-current-config
+    agent-delivery cancel run-id
+
+run akzeptiert alternativ --config-file DATEI --accept-defaults zur ausdrücklich
+bestätigten Erstkonfiguration. --change und --task-file schließen sich aus. Bare-Repos
+werden nicht unterstützt. Worker dürfen keine rekursiven CLI-Läufe starten.
+
+## Erstkonfiguration und Ressourcen
+
+Der TTY-Wizard zeigt vier Gruppen: Ressourcen/Rollen, Autonomie/Reviews, Budgets und
+Projektprüfungen. Jeder JSON-Wert ist vollständig sichtbar und editierbar. Enter
+übernimmt einen Vorschlag, erst das abschließende „ja“ speichert die Zustimmung.
+Ohne TTY: CONFIG_REQUIRED (Exit 3), kein Warten auf stdin. In Agentensitzungen stellt
+der Supervisor diese Fragen und importiert erst nach Zustimmung eine explizite Datei.
+Beispielregister: config/resources.example.json. Die Modell-IDs sind absichtlich null.
+
+Erforderliche Ressourcen: enabled, konkrete model_id, unterstützte Rolle, passender
+Harness und availability=ready nach expliziter Prüfung. Ein Beispielname beweist weder
+Zugriff noch Eignung. doctor prüft lokal Versionen, Flags und Credentials; „present“
+ist keine Bestätigung durch den Provider. Der separat autorisierte Live-Smoke prüft
+Modellauflösung und Bericht in maximal einem 60-Sekunden-Aufruf. Verfügbarkeitsfehler
+stoppen vor Änderungen am Original. API-Schlüssel gehören ausschließlich in die
+vorgesehene Laufzeitumgebung/Anmeldung, niemals in Konfigurationsdateien.
+
+## Persistenz und Merge
+
+Defaults < .agent-delivery/config.json (Team) < <git-common-dir>/agent-delivery/config.json
+(lokale Zustimmung). Objekte werden rekursiv zusammengeführt, Arrays ersetzt,
+null bleibt explizit. Unbekannte Schlüssel/Typen werden abgelehnt. show nennt Herkunft
+je Feld. Teamdateien können configured niemals wirksam bestätigen. Klone starten
+unkonfiguriert; Worktrees teilen Zustimmung und Lock. Lokale Daten werden nicht exportiert.
+Schema-Version 1; unbekannte Versionen werden mit Fehler abgelehnt und müssen explizit
+migriert werden. Beschädigte Dateien werden nicht automatisch zurückgesetzt.
+
+config set ändert bekannte Werte typgeprüft und atomar. Aktive Läufe behalten ihren
+Konfigurationssnapshot. resume --use-current-config übernimmt bewusst die aktuelle
+Konfiguration mit Neuplanung, bewahrt aber sämtliche Verbrauchszähler. reset benötigt
+Bestätigung und erhält alle Laufdaten.
+
+## Defaults und Budgets
+
+Attached Supervisor; cost_first; maximal 2 Agenten, 1 Schreiber (Runner führt Version 1
+bewusst sequenziell aus). Reguläre Reparaturen soft 3/hard 10, eskalierte 2/5,
+maximal 15 insgesamt. Stillstand nach 2 Versuchen verlangt Diagnose/Neuplanung.
+Teure Implementierung nur begründet, 1 Aufruf, maximal 10 Minuten. Finale Reparatur
+maximal 1 mit unabhängigem Re-Review. 24 Aufrufe, 120 aktive Minuten, 15 Minuten je
+Aufruf; Abschlussreserve 3 Aufrufe/20 Minuten. Defaults sind Heuristiken, keine Benchmarks.
+Vollständige aktuelle Werte: config show --json.
+
+Jeder Worker, Review, Spezialist und detached Supervisor verbraucht Aufrufbudget;
+nur schreibende Folgeaufträge nach Befunden verbrauchen Reparaturbudget. Finale und
+teure Reparaturen verbrauchen zusätzlich ihre eigenen Grenzen. Split/Replan/Resume
+setzen nichts zurück. Pausen zählen nicht als aktive Laufzeit. Bei abruptem Prozessverlust
+wird die letzte unbestätigte Aufrufdauer konservativ belastet.
+
+calls_and_time ist Standard. estimated_cost benötigt Preise gleicher Währung,
+max_cost und final_reserve_cost. Fehlende Kosten sind unbekannt, nicht null Euro;
+weitere Aufrufe werden bei unbekanntem Verbrauch im Geldmodus blockiert. Schätzungen
+können überschritten werden. strict_cost wird bei diesen Adaptern abgelehnt: keine
+nachweislich vollständige harte Providerobergrenze; attached Nutzung ist zusätzlich
+außerhalb der Messung. Kein stilles Downgrade. Zeitlimits begrenzen auch interne
+Toolschleifen; die gepinnten Headless-CLIs bieten keinen einheitlichen Turn-Zähler.
+
+## Prüfungen, Isolation und Resume
+
+Checks: id, program, args, cwd (relativ), required, timeout_minutes. Programme plus
+Argumentarrays; keine Shellinterpolation. Explizite Shellskripte müssen im Setup
+bestätigt sein. Leere Checks brauchen einen bestätigten no_checks_reason und belegte
+alternative Verifikation durch Reviewer. CI/package.json liefern Einrichtungshinweise.
+Vorfehler nur durch ausdrückliche, begründete Prüfkonfiguration ausnehmen; required=false
+wird weiterhin berichtet. Keine automatischen Flaky-Wiederholungen: erneute Ausführung
+nur mit expliziter Supervisorentscheidung und Erklärung.
+
+Agenten arbeiten in Kopien des Snapshots, reguläre Rollen lesen nur. Bubblewrap setzt
+Schreibbereiche als Mountgrenzen durch, versteckt Host-Sockets/Home, verwendet eigene
+PID-/User-Namespaces und entzieht Capabilities. Es gibt keinen ungeschützten Fallback.
+Tests laufen ohne Provider-Credentials und Netzwerk in eigenen beschreibbaren Kopien.
+Nur validierte Implementiereränderungen innerhalb des Bereichs werden übernommen;
+externe Edits am Original verhindern die Übernahme. Neue Symlinks und Submodule werden
+abgelehnt. Abhängigkeiten in node_modules sind lesbar. Andere ignorierte Build-Artefakte
+müssen Checks selbst herstellen; benötigte Infrastruktur ausdrücklich konfigurieren.
+
+Snapshot: Git cached + untracked --exclude-standard, Inhalte/Dateimodus/Symlinkziel,
+ausgenommen .git, .local, node_modules, __pycache__, .pytest_cache, .mypy_cache,
+.ruff_cache. Logs und Status unter git-common-dir beeinflussen den Snapshot nicht.
+Jede Änderung entwertet Tests/Reviews. Abschluss erfordert alle Kriterien, erfolgreiche
+Pflichtprüfungen, keine blockierenden Befunde und einen unabhängigen Finalreview auf
+dem identischen Snapshot. Exit 0 eines Harness allein genügt nicht.
+
+state.json atomar, events.jsonl append-only, private Reports und Sessions pro Run.
+Nur normalisierte Metadaten werden geloggt, kein internes Reasoning. Beobachtungen
+bleiben vorläufig und ändern keine Policy. Gleicher Task/Modell/Harness/cwd kann
+seinen Kontext wiederverwenden; Reviewer und Finalreview starten immer frisch.
+
+Resume prüft cwd, Snapshot, Versionen, Konfigurationssnapshot und Prozessidentitäten.
+Bei Änderung/unklarem Import: NEEDS_SUPERVISOR und Neuplanung. Fremde Dateien werden
+nicht zurückgesetzt. cancel beendet nur identifizierte eigene Prozesse/Prozessgruppen.
+Ein verwaister Lock mit lebendem Worker wird nicht blind gelöscht. Keine automatischen
+Commits, Pushes, Merges oder Deployments, unabhängig von importierten Permissions.
+
+Exitcodes: 0 Verwaltung/PASSED, 2 Eingabe/Konfiguration, 3 CONFIG_REQUIRED,
+4 RESOURCE_UNAVAILABLE, 5 BLOCKED/NEEDS_SUPERVISOR, 6 BUDGET_EXHAUSTED,
+7 EXECUTION_FAILED, 130 CANCELLED/INTERRUPTED.

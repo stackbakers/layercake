@@ -1,0 +1,390 @@
+"""Behavioral CLI, runner, subprocess and sandbox tests; no paid model calls."""
+import contextlib
+import copy
+import io
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILL = ROOT / '.agents/skills/delegate-change'
+sys.path.insert(0, str(SKILL / 'scripts'))
+from delivery import adapters
+from delivery.cli import main, resume
+from delivery.config import DeliveryError, Repository, atomic_json, merge, read_json, set_value, setup, validate
+from delivery.process import Sandbox, execute
+from delivery.runner import Runner, new_state, run_guarded
+from delivery.storage import Journal, RepoLock, files, snapshot, identity
+
+
+class FakeSandbox:
+    """Test double only: never selectable through CLI/config/environment."""
+    def probe(self):
+        return True
+
+    def command(self, argv, root, source, home, writable=(), checks=False):
+        # Mimic --chdir shape used by checks, but execute only synthetic fixtures.
+        wrapper = 'import os,sys; a=sys.argv; i=a.index("--chdir"); os.chdir(a[i+1].replace(a[1],a[2],1)); os.execvpe(a[i+3],a[i+3:],os.environ)'
+        return [sys.executable, '-c', wrapper, str(root), str(source), '--chdir', str(root), '--', *argv]
+
+
+class FakeAdapters:
+    def __init__(self, scenario='repair'):
+        self.scenario = scenario
+        self.calls = []
+    def probe(self, harness):
+        return {'version':'fixture-v1','diagnostics':[], 'auth':'present','capabilities':['headless']}
+    def prepare_home(self, home):
+        home.mkdir(parents=True, exist_ok=True)
+    def environment(self):
+        return os.environ.copy()
+    def argv(self, resource, role, home, session=None, schema=None):
+        self.calls.append((resource['id'], role, session))
+        return [sys.executable, str(ROOT / 'tests/fixtures/delivery/worker.py'), self.scenario]
+    parse = staticmethod(adapters.parse)
+
+
+class DeliveryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        subprocess.run(['git','init','-q',str(self.root)], check=True)
+        (self.root / 'value.txt').write_text('0\n')
+        (self.root / '.gitignore').write_text('.local/\n')
+        self.repo = Repository(self.root)
+        self.config = read_json(SKILL / 'config/defaults.json')
+        self.config['configured'] = True
+        self.config['verification']['no_checks_reason'] = 'Synthetic fixture verified by independent file-reading reviewer'
+        pricing = {'currency':None,'input_per_million':None,'cached_input_per_million':None,'output_per_million':None,'verified_at':None}
+        for rid, cost in [('cheap','economy'),('expensive','premium')]:
+            self.config['resources'].append({'id':rid,'display_name':rid,'harness':'codex','model_id':'fixture',
+                'reasoning':None,'enabled':True,'cost_class':cost,'implementation_policy':'normal' if rid=='cheap' else 'exception_only',
+                'supported_roles':list(self.config['roles']),'availability':'ready','pricing':pricing})
+        for role in self.config['roles'].values():
+            role['candidates'] = ['expensive','cheap']
+        self.task = {'task_id':'fix','run_id':'new','role':'implementer','goal':'Fix value',
+                     'acceptance_criteria':['value.txt contains 1'], 'dependencies':[], 'context_files':['value.txt'],
+                     'write_scope':['.'],'non_goals':['No commits'],'check_ids':[], 'base_snapshot':'new',
+                     'max_minutes':1,'premium_exception_reason':None}
+
+    def runner(self, scenario='repair', config=None):
+        s = new_state(self.repo, config or self.config, copy.deepcopy(self.task), 'test-run')
+        j = Journal(self.repo, s['run_id']); j.save(s)
+        adapter = FakeAdapters(scenario)
+        return Runner(self.repo, j, s, FakeSandbox(), adapter)
+
+    def plan(self, runner):
+        runner.decision({'action':'plan','snapshot':runner.s['snapshot'],'reason':'Cohesive fixture', 'packages':[copy.deepcopy(self.task)]})
+
+    def continue_(self, runner):
+        runner.decision({'action':'continue','snapshot':runner.s['snapshot'],'reason':'Use exact value 1; retain criterion'})
+
+    def cli(self, *args):
+        old = os.getcwd()
+        try:
+            os.chdir(self.root)
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = main(list(args))
+            return code, out.getvalue(), err.getvalue()
+        finally:
+            os.chdir(old)
+
+    def test_help_outside_git_has_no_side_effects(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            p = subprocess.run([sys.executable,str(SKILL/'scripts/agent-delivery'),'help','config'],cwd=temporary,capture_output=True)
+            self.assertEqual(p.returncode,0)
+            self.assertEqual(list(Path(temporary).iterdir()),[])
+
+    def test_setup_and_second_use_and_abort(self):
+        initial,_ = self.repo.config()
+        prompts=[]
+        def ask(prompt):
+            prompts.append(prompt)
+            return 'ja' if prompt.startswith('Alle') else ''
+        with contextlib.redirect_stdout(io.StringIO()):
+            result=setup(self.repo,initial,ask)
+        self.assertTrue(result['configured']); self.assertGreater(len(prompts),10)
+        self.assertTrue(self.repo.config()[0]['configured'])
+        original=self.repo.config_path.read_bytes()
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(DeliveryError):
+            setup(self.repo,result,lambda _: (_ for _ in ()).throw(EOFError()))
+        self.assertEqual(original,self.repo.config_path.read_bytes())
+
+    def test_noninteractive_first_run_requires_configuration(self):
+        atomic_json(self.root/'task.json',self.task)
+        code,_,err=self.cli('run','--task-file','task.json')
+        self.assertEqual(code,3); self.assertIn('CONFIG_REQUIRED',err)
+        self.assertFalse((self.repo.data/'runs').exists())
+
+    def test_config_import_set_and_invalid_preserves_file(self):
+        atomic_json(self.root/'import.json',self.config)
+        self.assertEqual(self.cli('config','--file','import.json','--accept-defaults')[0],0)
+        self.assertEqual(self.cli('config','set','budget.max_calls','30')[0],0)
+        before=self.repo.config_path.read_bytes()
+        for key,value in [('budget.max_calls','"30"'),('unexpected','1'),('configured','true')]:
+            self.assertEqual(self.cli('config','set',key,value)[0],2)
+            self.assertEqual(before,self.repo.config_path.read_bytes())
+        self.assertEqual(self.repo.config()[0]['budget']['max_calls'],30)
+
+    def test_merge_arrays_null_and_team_consent(self):
+        self.assertEqual(merge({'a':{'x':1,'y':[1]}},{'a':{'x':None,'y':[2]}}),{'a':{'x':None,'y':[2]}})
+        atomic_json(self.root/'.agent-delivery/config.json',self.config)
+        self.assertFalse(self.repo.config()[0]['configured'])
+        self.repo.config_path.parent.mkdir(parents=True,exist_ok=True)
+        self.repo.config_path.write_text('{')
+        with self.assertRaises(DeliveryError): self.repo.config()
+        self.assertEqual(self.repo.config_path.read_text(),'{')
+
+    def test_worktrees_share_common_config_and_lock(self):
+        # An unborn linked worktree is supported by git worktree add --orphan.
+        sibling=self.root.parent/(self.root.name+'-linked')
+        p=subprocess.run(['git','worktree','add','--orphan','-b','linked',str(sibling)],cwd=self.root,capture_output=True)
+        if p.returncode: self.skipTest('Git does not support orphan linked worktrees')
+        self.addCleanup(lambda: subprocess.run(['git','worktree','remove','--force',str(sibling)],cwd=self.root,capture_output=True))
+        other=Repository(sibling)
+        self.assertEqual(other.data,self.repo.data)
+        with RepoLock(self.repo,'first'):
+            with self.assertRaises(DeliveryError):
+                with RepoLock(other,'second'): pass
+
+    def test_snapshot_tracks_untracked_unstaged_not_logs(self):
+        first=snapshot(self.root)
+        (self.root/'new.py').write_text('x=1\n')
+        second=snapshot(self.root); self.assertNotEqual(first,second)
+        (self.root/'.local').mkdir(); (self.root/'.local/log').write_text('log')
+        self.assertEqual(second,snapshot(self.root))
+        (self.root/'new.py').write_text('x=2\n'); self.assertNotEqual(second,snapshot(self.root))
+
+    def test_complete_e2e_with_review_repair_and_final(self):
+        runner=self.runner()
+        with RepoLock(self.repo,'test-run'):
+            run_guarded(runner)
+            self.assertEqual(runner.s['status'],'NEEDS_SUPERVISOR')
+            self.assertEqual(runner.s['counters']['calls'],0)
+            self.plan(runner); run_guarded(runner)
+            self.assertEqual(runner.s['status'],'NEEDS_SUPERVISOR')
+            self.assertEqual((self.root/'value.txt').read_text(),'2\n')
+            self.continue_(runner); run_guarded(runner)
+        self.assertEqual(runner.s['status'],'PASSED',runner.s['reason'])
+        self.assertEqual((self.root/'value.txt').read_text(),'1\n')
+        self.assertEqual(runner.s['counters']['repairs'],1)
+        self.assertEqual(runner.s['counters']['calls'],5)
+        self.assertTrue(all(c[0]=='cheap' for c in runner.adapters.calls))
+        self.assertIsNone(runner.adapters.calls[-1][2])
+        self.assertEqual(runner.s['final_snapshot'],snapshot(self.root))
+        events=(runner.journal.path/'events.jsonl').read_text()
+        self.assertNotIn('reasoning',events)
+
+    def test_failed_last_repair_is_blocked(self):
+        config=copy.deepcopy(self.config);config['repair'].update(regular_hard=1,regular_soft=1,max_total=1)
+        runner=self.runner('never-fix',config)
+        with RepoLock(self.repo,'test-run'):
+            self.plan(runner);run_guarded(runner)
+            self.continue_(runner);run_guarded(runner)
+        self.assertEqual(runner.s['status'],'BLOCKED')
+        self.assertEqual(runner.s['counters']['repairs'],1)
+        self.assertNotEqual(runner.s['status'],'PASSED')
+
+    def test_invalid_report_and_exit_error_never_import(self):
+        for scenario in ('invalid','nonzero'):
+            with self.subTest(scenario=scenario):
+                runner=self.runner(scenario)
+                with RepoLock(self.repo,'test-run'):
+                    self.plan(runner);run_guarded(runner)
+                self.assertEqual(runner.s['status'],'FAILED')
+                self.assertEqual((self.root/'value.txt').read_text(),'0\n')
+
+    def test_budget_reservation_keeps_final_reserve(self):
+        runner=self.runner()
+        runner.s['counters']['calls']=21
+        with self.assertRaises(DeliveryError) as caught: runner.reserve('implementer')
+        self.assertEqual(caught.exception.code,6)
+        runner.reserve('final_reviewer',final=True)
+        self.assertEqual(runner.journal.load()['counters']['calls'],22)
+
+    def test_replan_preserves_counters_and_criteria(self):
+        runner=self.runner();runner.s['counters'].update(calls=6,repairs=2)
+        self.plan(runner)
+        self.assertEqual(runner.s['counters']['calls'],6)
+        bad=copy.deepcopy(self.task);bad['acceptance_criteria']=['weakened']
+        with self.assertRaises(DeliveryError): runner.decision({'action':'plan','snapshot':runner.s['snapshot'],'reason':'bad','packages':[bad]})
+
+    def test_strict_cost_rejects_before_calls(self):
+        runner=self.runner();runner.c['budget'].update(mode='strict_cost',max_cost=10,final_reserve_cost=2)
+        for resource in runner.c['resources']:resource['pricing']['currency']='USD'
+        with self.assertRaises(DeliveryError) as caught:runner.preflight()
+        self.assertEqual(caught.exception.code,4);self.assertEqual(runner.s['counters']['calls'],0)
+
+    def test_missing_final_resource_blocks_before_write(self):
+        runner=self.runner();runner.c['roles']['final_reviewer']['candidates']=[]
+        run_guarded(runner)
+        self.assertEqual(runner.s['status'],'BLOCKED');self.assertEqual(runner.s['counters']['calls'],0)
+
+    def test_soft_limit_and_unjustified_premium(self):
+        runner=self.runner();runner.s['counters']['regular']=3
+        with self.assertRaises(DeliveryError):runner.reserve('implementer',repair=True)
+        with self.assertRaises(DeliveryError):runner.choose('implementer','expensive')
+        self.plan(runner)
+        with self.assertRaises(DeliveryError):runner.decision({'action':'continue','snapshot':runner.s['snapshot'],'reason':'raise','soft_limits':{'regular':11}})
+
+    def test_path_traversal_rejected(self):
+        for value in ('../outside','/tmp/outside'):
+            task=copy.deepcopy(self.task);task['write_scope']=[value]
+            with self.assertRaises(DeliveryError):new_state(self.repo,self.config,task,'test')
+        with self.assertRaises(DeliveryError):Journal(self.repo,'../escape')
+
+    def test_parser_requires_native_final_and_filters_reasoning(self):
+        lines='partial\n'+json.dumps({'type':'item.completed','item':{'type':'reasoning','text':'private'}})+'\n'
+        self.assertIsNone(adapters.parse('codex',lines)['report'])
+        self.assertIsNone(adapters.parse('deepseek-harness','{"type":"session","sessionId":"x"}\n')['report'])
+        self.assertIsNone(adapters.parse('claude-code','{"type":"result","subtype":"error","is_error":true,"result":"{}"}')['report'])
+
+    def test_timeout_kills_owned_child_group(self):
+        script='import os,time; p=os.fork(); print(os.getpid(),flush=True); time.sleep(60)'
+        result=execute([sys.executable,'-c',script],self.root,timeout=.2)
+        self.assertEqual(result['status'],'timed-out')
+        for pid in result['stdout'].split():
+            self.assertIsNone(identity(int(pid)))
+
+    def test_shell_characters_remain_data(self):
+        text='$(touch PWNED); `touch PWNED`'
+        result=execute([sys.executable,'-c','import sys;print(sys.stdin.read())'],self.root,prompt=text)
+        self.assertEqual(result['stdout'].strip(),text);self.assertFalse((self.root/'PWNED').exists())
+
+    def test_real_sandbox_rejects_shell_write(self):
+        sandbox=Sandbox()
+        if not sandbox.probe():self.skipTest('Host denies Bubblewrap user namespaces; fail-closed path separately tested')
+        source=self.root/'copy';source.mkdir();(source/'value.txt').write_text('original')
+        home=self.root/'home';home.mkdir()
+        command=sandbox.command([sys.executable,'-c','from pathlib import Path;Path("value.txt").write_text("bad")'],self.root,source,home)
+        result=execute(command,self.root)
+        self.assertNotEqual(result['exit_code'],0);self.assertEqual((source/'value.txt').read_text(),'original')
+
+    def test_e2e_executes_checks_in_copy_and_rechecks_final(self):
+        runner=self.runner()
+        runner.c['verification']['no_checks_reason']=None
+        runner.c['verification']['checks']=[{'id':'value','program':sys.executable,
+            'args':['-c','from pathlib import Path; assert Path("value.txt").read_text()=="1\\n"'],
+            'cwd':'.','required':True,'timeout_minutes':1}]
+        with RepoLock(self.repo,'test-run'):
+            self.plan(runner);run_guarded(runner)
+            self.assertEqual(runner.s['status'],'NEEDS_SUPERVISOR',runner.s['reason'])
+            self.assertEqual(runner.s['checks'][0]['status'],'failed')
+            self.continue_(runner);run_guarded(runner)
+        self.assertEqual(runner.s['status'],'PASSED',runner.s['reason'])
+        self.assertEqual(runner.s['checks'][0]['snapshot'],snapshot(self.root))
+        self.assertEqual(runner.s['checks'][0]['exit_code'],0)
+        events=[json.loads(line) for line in (runner.journal.path/'events.jsonl').read_text().splitlines()]
+        self.assertEqual(len([e for e in events if e['type']=='check']),3)
+
+    def test_final_repair_has_independent_recheck(self):
+        runner=self.runner('final-repair')
+        with RepoLock(self.repo,'test-run'):
+            self.plan(runner);run_guarded(runner)
+            self.assertEqual(runner.s['next_phase'],'FINAL_REPAIR')
+            self.continue_(runner);run_guarded(runner)
+        self.assertEqual(runner.s['status'],'PASSED',runner.s['reason'])
+        self.assertEqual(runner.s['counters']['final_repairs'],1)
+        final_calls=[c for c in runner.adapters.calls if c[1]=='final_reviewer']
+        self.assertEqual(len(final_calls),2)
+        self.assertTrue(all(c[2] is None for c in final_calls))
+
+    def test_resume_external_edit_invalidates_passed_preserves_budget(self):
+        runner=self.runner()
+        with RepoLock(self.repo,'test-run'):
+            self.plan(runner);run_guarded(runner)
+            self.continue_(runner);run_guarded(runner)
+        calls=runner.s['counters']['calls']
+        (self.root/'value.txt').write_text('external edit\n')
+        def factory(repo,journal,state):return Runner(repo,journal,state,FakeSandbox(),FakeAdapters())
+        with patch('delivery.cli.Runner',factory),patch('delivery.cli.adapters.probe',FakeAdapters().probe):
+            code,out,err=self.cli('resume','test-run')
+        self.assertEqual(code,5,err)
+        state=runner.journal.load()
+        self.assertEqual(state['status'],'NEEDS_SUPERVISOR')
+        self.assertEqual(state['counters']['calls'],calls)
+        self.assertIsNone(state['final_snapshot'])
+        self.assertEqual((self.root/'value.txt').read_text(),'external edit\n')
+
+    def test_resume_review_interrupt_does_not_restart_writer(self):
+        runner=self.runner()
+        with RepoLock(self.repo,'test-run'):
+            self.plan(runner)
+            runner.transition('REVIEW')
+            runner.transition('INTERRUPTED')
+        self.assertEqual(runner.s['next_phase'],'REVIEW')
+        decision={'action':'continue','snapshot':runner.s['snapshot'],'reason':'Resume interrupted read-only review'}
+        atomic_json(self.repo.data/'decision.json',decision)
+        fake=FakeAdapters()
+        def factory(repo,journal,state):return Runner(repo,journal,state,FakeSandbox(),fake)
+        with patch('delivery.cli.Runner',factory),patch('delivery.cli.adapters.probe',fake.probe):
+            code,_,err=self.cli('resume','test-run','--decision',str(self.repo.data/'decision.json'))
+        self.assertEqual(code,5,err)
+        self.assertEqual(fake.calls[0][1],'reviewer')
+        self.assertFalse(any(c[1]=='implementer' for c in fake.calls))
+
+    def test_config_change_does_not_mutate_frozen_run(self):
+        runner=self.runner()
+        atomic_json(self.repo.config_path,self.config)
+        self.assertEqual(self.cli('config','set','budget.max_calls','40')[0],0)
+        self.assertEqual(runner.journal.load()['config']['budget']['max_calls'],24)
+
+    def test_repeated_findings_require_diagnosis_or_replan(self):
+        runner=self.runner('never-fix')
+        with RepoLock(self.repo,'test-run'):
+            self.plan(runner);run_guarded(runner)
+            self.continue_(runner);run_guarded(runner)
+            with self.assertRaises(DeliveryError):self.continue_(runner)
+        self.assertEqual(runner.s['status'],'NEEDS_SUPERVISOR')
+
+    def test_no_checks_without_explanation_blocks(self):
+        runner=self.runner();runner.c['verification']['no_checks_reason']=None
+        run_guarded(runner)
+        self.assertEqual(runner.s['status'],'BLOCKED')
+        self.assertEqual(runner.s['counters']['calls'],0)
+
+    def test_estimated_unknown_cost_blocks_next_call(self):
+        runner=self.runner();runner.c['budget'].update(mode='estimated_cost',max_cost=10,final_reserve_cost=2)
+        runner.s['unknown_cost_calls']=1
+        with self.assertRaises(DeliveryError) as error:runner.reserve('implementer')
+        self.assertEqual(error.exception.code,6)
+
+    def test_cancel_paused_preserves_counters(self):
+        runner=self.runner();runner.s['counters']['calls']=3;runner.save()
+        code,_,err=self.cli('cancel','test-run')
+        self.assertEqual(code,0,err)
+        s=runner.journal.load();self.assertEqual(s['status'],'CANCELLED');self.assertEqual(s['counters']['calls'],3)
+
+    def test_successful_exit_without_report_is_not_success(self):
+        data='{"type":"turn.completed","usage":{"input_tokens":2}}\n'
+        self.assertIsNone(adapters.parse('codex',data)['report'])
+
+    def test_premium_exception_is_one_call_and_bounded(self):
+        runner=self.runner()
+        self.plan(runner)
+        decision={'action':'continue','snapshot':runner.s['snapshot'],'reason':'Diagnosed narrow blocker',
+          'resource':'expensive','exception':{'blocker':'Fixture','alternatives':['Refined cheap task'],
+          'goal':'Fix one value','write_scope':['value.txt'],'max_minutes':1,'return_to_economy':True}}
+        runner.decision(decision)
+        with RepoLock(self.repo,'test-run'):run_guarded(runner)
+        self.assertEqual(runner.adapters.calls[0][0],'expensive')
+        self.assertEqual(runner.s['counters']['premium'],1)
+        self.assertEqual(runner.adapters.calls[1][0],'cheap')
+        with self.assertRaises(DeliveryError):runner.reserve('implementer',premium=True)
+
+    def test_missing_sandbox_fails_closed(self):
+        runner=self.runner()
+        runner.sandbox.probe=lambda:False
+        run_guarded(runner)
+        self.assertEqual(runner.s['status'],'BLOCKED');self.assertEqual(runner.s['counters']['calls'],0)
+
+
+if __name__=='__main__':unittest.main()

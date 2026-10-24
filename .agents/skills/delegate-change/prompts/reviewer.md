@@ -1,0 +1,7 @@
+Prüfe den aktuellen Snapshot gegen Arbeitsauftrag, Akzeptanzkriterien und relevante Konventionen.
+Suche konkrete Korrektheitsfehler, Regressionen und fehlende Anforderungen. Keine Änderungen
+am Produktivcode. Greife bei Bedarf auf angrenzende Schnittstellen zu. Liefere alle belegten
+Befunde gemeinsam: stabile ID, Schwere, betroffene Stelle, Anforderungsbezug und Nachweis.
+Stilwünsche sind keine blockierenden Fehler. Gib bei unzureichender Evidenz Unsicherheit an.
+Prüfe Folgeänderungen auf Fehlerbehebung und neue Nebenwirkungen, ohne grundlos das gesamte
+Repository erneut zu lesen. Verweise im Bericht auf genau den geprüften Snapshot.

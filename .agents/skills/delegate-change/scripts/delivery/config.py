@@ -1,0 +1,188 @@
+"""Configuration merging, validation and explicit repository-local consent."""
+import copy
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+SKILL = Path(__file__).resolve().parents[2]
+
+
+class DeliveryError(Exception):
+    def __init__(self, message, code=2):
+        super().__init__(message)
+        self.code = code
+
+
+def read_json(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        raise DeliveryError(f'{path}: ungültig/unlesbar; Datei reparieren, kein automatischer Reset ({type(exc).__name__})') from exc
+
+
+def atomic_json(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.write-')
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(value, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        directory = os.open(path.parent, os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def merge(base, overlay):
+    result = copy.deepcopy(base)
+    for key, value in overlay.items():
+        result[key] = merge(result[key], value) if isinstance(value, dict) and isinstance(result.get(key), dict) else copy.deepcopy(value)
+    return result
+
+
+def schema_check(value, relative):
+    try:
+        from jsonschema import Draft202012Validator
+    except ImportError as exc:
+        raise DeliveryError('python3-jsonschema fehlt; Container neu bauen.', 4) from exc
+    errors = sorted(Draft202012Validator(read_json(SKILL / relative)).iter_errors(value), key=lambda e: str(e.path))
+    if errors:
+        error = errors[0]
+        # Do not echo instance values: an invalid imported value may contain a secret.
+        raise DeliveryError(f'Schemafehler {".".join(map(str, error.path)) or "/"}: {error.validator}')
+
+
+def within(root, relative):
+    if not isinstance(relative, str) or Path(relative).is_absolute() or '..' in Path(relative).parts:
+        raise DeliveryError('Pfad muss relativ und ohne .. sein')
+    candidate = (root / relative).resolve()
+    if not candidate.is_relative_to(root.resolve()) or '.git' in Path(relative).parts:
+        raise DeliveryError('Pfad verlässt erlaubten Arbeitsbereich')
+    return candidate
+
+
+class Repository:
+    def __init__(self, cwd=None):
+        def git(*args):
+            p = subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True)
+            if p.returncode:
+                raise DeliveryError('Nicht in einem unterstützten Git-Arbeitsverzeichnis')
+            return p.stdout.strip()
+        if git('rev-parse', '--is-bare-repository') == 'true':
+            raise DeliveryError('Bare-Repositories werden nicht unterstützt')
+        self.root = Path(git('rev-parse', '--show-toplevel')).resolve()
+        self.common = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir')).resolve()
+        self.data = self.common / 'agent-delivery'
+        self.config_path = self.data / 'config.json'
+
+    def config(self):
+        config = read_json(SKILL / 'config/defaults.json')
+        sources = {'defaults': str(SKILL / 'config/defaults.json')}
+        team = self.root / '.agent-delivery/config.json'
+        if team.exists():
+            overlay = read_json(team)
+            if not isinstance(overlay, dict):
+                raise DeliveryError('Teamkonfiguration muss ein Objekt sein')
+            config = merge(config, overlay)
+            sources['team'] = str(team)
+        # Consent is local, never imported from a team file or template.
+        config['configured'] = False
+        if self.config_path.exists():
+            overlay = read_json(self.config_path)
+            if not isinstance(overlay, dict):
+                raise DeliveryError('Lokale Konfiguration muss ein Objekt sein')
+            config = merge(config, overlay)
+            sources['local'] = str(self.config_path)
+        validate(config, self.root)
+        return config, sources
+
+
+def validate(c, root):
+    schema_check(c, 'config/config.schema.json')
+    resources = {r['id']: r for r in c['resources']}
+    if len(resources) != len(c['resources']):
+        raise DeliveryError('Doppelte Ressourcen-ID')
+    for role, binding in c['roles'].items():
+        for rid in binding['candidates']:
+            if rid not in resources or role not in resources[rid]['supported_roles']:
+                raise DeliveryError(f'Ungültige Rollenbindung: {role}')
+    for r in c['resources']:
+        if r['harness'] not in ('codex', 'claude-code', 'deepseek-harness'):
+            raise DeliveryError('Unbekannter Harness')
+    for name in ('regular', 'escalated'):
+        if c['repair'][name + '_soft'] > c['repair'][name + '_hard']:
+            raise DeliveryError('Soft-Limit überschreitet Hard-Limit')
+    b = c['budget']
+    if b['final_reserve_calls'] < 1 + 2 * c['review']['final_repair_max'] or b['final_reserve_calls'] >= b['max_calls']:
+        raise DeliveryError('Unzureichende Abschlussreserve/Aufrufbudget')
+    if b['final_reserve_minutes'] >= b['max_wall_minutes']:
+        raise DeliveryError('Zeitreserve muss kleiner als Gesamtbudget sein')
+    if b['mode'] != 'calls_and_time':
+        if not b['max_cost'] or b['final_reserve_cost'] is None or not 0 <= b['final_reserve_cost'] < b['max_cost']:
+            raise DeliveryError('Geldbudget und Abschlussreserve erforderlich')
+        for r in c['resources']:
+            if r['enabled'] and r['pricing']['currency'] != b['currency']:
+                raise DeliveryError('Preiswährung stimmt nicht mit Budget überein')
+    ids = set()
+    for check in c['verification']['checks']:
+        if check['id'] in ids:
+            raise DeliveryError('Doppelte Prüf-ID')
+        ids.add(check['id'])
+        within(root, check['cwd'])
+    if c['execution']['allow_parallel_writers_in_worktrees']:
+        raise DeliveryError('Parallele Schreiber werden in Version 1 nicht unterstützt')
+
+
+def set_value(config, key, value):
+    result = copy.deepcopy(config)
+    keys = key.split('.')
+    target = result
+    for part in keys[:-1]:
+        if not isinstance(target, dict) or part not in target:
+            raise DeliveryError('Unbekannter Konfigurationspfad')
+        target = target[part]
+    if not isinstance(target, dict) or keys[-1] not in target or key in ('configured', 'schema_version'):
+        raise DeliveryError('Unbekannter oder geschützter Konfigurationspfad')
+    target[keys[-1]] = value
+    return result
+
+
+def setup(repo, config, ask=input):
+    """Four groups; each complete JSON value editable, final explicit confirmation."""
+    draft = copy.deepcopy(config)
+    groups = [('Ressourcen/Rollen', ['resources', 'roles', 'supervisor', 'selection']),
+              ('Autonomie/Reviews', ['execution', 'repair', 'premium_implementation', 'review', 'permissions', 'learning', 'language']),
+              ('Budgets', ['budget']), ('Projektprüfungen', ['verification'])]
+    print('Schema-Version:', draft['schema_version'])
+    package = repo.root / 'package.json'
+    if package.exists():
+        scripts = read_json(package).get('scripts', {})
+        print('Prüfvorschläge aus package.json:', ', '.join(k for k in scripts if k in ('test', 'lint', 'typecheck', 'build')))
+    print('CI-Dateien prüfen:', ', '.join(str(p.relative_to(repo.root)) for p in (repo.root / '.github/workflows').glob('*')) or '(keine)')
+    try:
+        for title, keys in groups:
+            print('\n' + title)
+            for key in keys:
+                print(key + ' = ' + json.dumps(draft[key], ensure_ascii=False, indent=2))
+                reply = ask('Enter übernimmt; sonst JSON-Ersatz: ').strip()
+                if reply:
+                    draft[key] = json.loads(reply)
+        validate(draft, repo.root)
+        print(json.dumps(draft, ensure_ascii=False, indent=2))
+        if ask('Alle gezeigten Werte lokal übernehmen? [ja/NEIN] ').strip().lower() != 'ja':
+            raise DeliveryError('CONFIG_REQUIRED: Einrichtung nicht bestätigt', 3)
+    except (EOFError, KeyboardInterrupt) as exc:
+        raise DeliveryError('CONFIG_REQUIRED: Einrichtung abgebrochen', 3) from exc
+    draft['configured'] = True
+    atomic_json(repo.config_path, draft)
+    return draft

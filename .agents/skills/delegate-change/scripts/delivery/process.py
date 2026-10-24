@@ -1,0 +1,109 @@
+"""Bounded process groups and fail-closed filesystem isolation."""
+import os
+from pathlib import Path
+import selectors
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+from .config import DeliveryError
+from .storage import identity
+
+MAX_OUTPUT = 8 * 1024 * 1024
+
+
+def terminate(process, grace=1):
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        process.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+    # The leader may exit before a grandchild; kill the entire owned group.
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()
+
+
+def execute(argv, cwd, prompt='', timeout=60, env=None, on_start=None):
+    started = time.monotonic()
+    output = {'stdout': bytearray(), 'stderr': bytearray()}
+    status = 'completed'
+    with tempfile.TemporaryFile() as stdin:
+        stdin.write(prompt.encode())
+        stdin.seek(0)
+        process = subprocess.Popen(argv, cwd=cwd, stdin=stdin, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, env=env, shell=False, start_new_session=True)
+        try:
+            if on_start:
+                on_start({'pid': process.pid, 'start': identity(process.pid)})
+            with selectors.DefaultSelector() as sel:
+                for name in output:
+                    sel.register(getattr(process, name), selectors.EVENT_READ, name)
+                while sel.get_map():
+                    if time.monotonic() - started >= timeout:
+                        status = 'timed-out'
+                        break
+                    for key, _ in sel.select(timeout=min(.1, timeout)):
+                        chunk = os.read(key.fd, 65536)
+                        if not chunk:
+                            sel.unregister(key.fileobj)
+                        else:
+                            output[key.data].extend(chunk)
+                            if sum(map(len, output.values())) > MAX_OUTPUT:
+                                status = 'output-limit'
+                                break
+                    if status != 'completed':
+                        break
+            if status == 'completed':
+                try:
+                    process.wait(timeout=max(.01, timeout - (time.monotonic() - started)))
+                except subprocess.TimeoutExpired:
+                    status = 'timed-out'
+        finally:
+            terminate(process)
+            process.stdout.close()
+            process.stderr.close()
+    return {'exit_code': process.returncode, 'status': status,
+            'seconds': time.monotonic() - started,
+            **{k: v.decode(errors='replace') for k, v in output.items()}}
+
+
+class Sandbox:
+    def __init__(self):
+        self.binary = shutil.which('bwrap')
+
+    def probe(self):
+        if not self.binary:
+            return False
+        p = execute([self.binary, '--ro-bind', '/', '/', '--unshare-user', '--unshare-pid',
+                     '--proc', '/proc', '--dev', '/dev', '--', '/usr/bin/true'], '/', timeout=10)
+        return p['exit_code'] == 0
+
+    def command(self, argv, root, copy, home, writable=(), checks=False):
+        if not self.binary:
+            raise DeliveryError('RESOURCE_UNAVAILABLE: Bubblewrap fehlt', 4)
+        # Isolate process namespace, host sockets, temporary files and persisted home.
+        command = [self.binary, '--die-with-parent', '--new-session', '--unshare-user',
+                   '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--cap-drop', 'ALL',
+                   '--ro-bind', '/', '/', '--proc', '/proc', '--dev', '/dev',
+                   '--tmpfs', '/run', '--tmpfs', '/tmp', '--tmpfs', '/home', '--tmpfs', '/root',
+                   '--bind', str(home), '/delivery-home', '--setenv', 'HOME', '/delivery-home',
+                   '--setenv', 'CODEX_HOME', '/delivery-home/.codex',
+                   '--setenv', 'CLAUDE_CONFIG_DIR', '/delivery-home/.claude',
+                   '--setenv', 'DSH_HOME', '/delivery-home/.dsh',
+                   '--ro-bind', str(copy), str(root)]
+        if checks:
+            command += ['--bind', str(copy), str(root), '--unshare-net']
+        else:
+            for relative in writable:
+                command += ['--bind', str(copy / relative), str(root / relative)]
+        # Dependencies are visible but never writable by either checks or workers.
+        if (root / 'node_modules').is_dir():
+            command += ['--ro-bind', str(root / 'node_modules'), str(root / 'node_modules')]
+        return command + ['--chdir', str(root), '--', *argv]
