@@ -13,7 +13,7 @@ services:
       context: .
       dockerfile: infra/Dockerfile.tools
       args:
-        BASE_IMAGE: ${COMPOSE_PROJECT_NAME}-mdma:latest
+        BASE_IMAGE: mdma:latest
     group_add:
       # Numeric groups of /dev/kvm and the daemon socket on the daemon
       # host. The operator supplies the matching values; no privileged

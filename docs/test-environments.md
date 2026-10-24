@@ -17,8 +17,8 @@ readiness never marks another change's features accepted.
 
 ### Host steps
 
-1. Provide the base image named by `.env` (`BASE_IMAGE`, default
-   `env/base:latest`) with a matching non-root account (`USER_NAME`,
+1. Provide the base image (`CORE_IMAGE`, default
+   `devenv/core:latest`) with a matching non-root account (`USER_NAME`,
    `USER_HOME`). The image is **supplied by the base repository**; this
    project does not build it. Record the resolved image ID/digest when you
    need reproducible evidence.
@@ -33,6 +33,16 @@ readiness never marks another change's features accepted.
    fixture.
 4. `make up` - starts the unprivileged container. No added privileges,
    no Docker socket, no `/dev/kvm`, no host bus passthrough.
+
+The VS Code development configuration explicitly adds
+`docker-compose.dev.yml`, which mounts the supplied Docker socket and
+selects the socket-proxy entrypoint. For that configuration from the host,
+use `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d mdma`
+after `make build`. The proxy supervisor runs as root and the development
+command runs as the configured non-root user. The base container starts
+directly as that user and does not require the proxy or a Docker socket.
+The controller override below is an alternative to the dev override: it
+uses a direct socket mount and numeric supplementary groups for Docker/KVM.
 
 ### In-container steps
 
@@ -453,6 +463,7 @@ Enable (once, from the host):
    export KVM_GID=$(getent group kvm | cut -d: -f3)
    export DOCKER_GID=$(stat -c %g /var/run/docker.sock)
    export VM_STATE_DIR=/var/lib/mdma-vm-state
+   make build
    docker compose -f docker-compose.yml -f docker-compose.controller.yml up -d --build mdma
    ```
 
