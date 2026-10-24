@@ -1,6 +1,9 @@
 {
   "name": "mdma",
-  "dockerComposeFile": "../docker-compose.yml",
+  "dockerComposeFile": [
+    "../docker-compose.yml",
+    "../docker-compose.dev.yml"
+  ],
   "service": "mdma",
   "runServices": [
     "mdma"

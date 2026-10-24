@@ -30,6 +30,20 @@ Development dependencies (`pytest`, `ruff`, `build`) are declared in
 `pyproject.toml`; ExifTool is required for metadata-backed runs and is part
 of the development container image.
 
+`docker-compose.yml` starts the base container without Docker socket or KVM
+access. The VS Code devcontainer explicitly adds `docker-compose.dev.yml`
+for Docker access through the socket proxy. To select the same setup from
+the host, run:
+
+```sh
+make build
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d mdma
+```
+
+The optional VM controller uses `docker-compose.controller.yml` instead of
+the dev override; see `docs/test-environments.md` for its device, group and
+persistent-storage configuration.
+
 ### Test environments
 
 Integration suites and their environments (strict runner, evidence
