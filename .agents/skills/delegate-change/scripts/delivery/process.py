@@ -78,12 +78,39 @@ class Sandbox:
     def __init__(self):
         self.binary = shutil.which('bwrap')
 
-    def probe(self):
+    def diagnose(self):
+        """Exercise both production policies; report restrictions without changing them."""
+        def read(path):
+            try:
+                return Path(path).read_text().strip()
+            except OSError:
+                return None
+        status = read('/proc/self/status') or ''
+        details = {'available': False, 'binary': self.binary,
+                   'apparmor_profile': read('/proc/self/attr/current'),
+                   'apparmor_restrict_unprivileged_userns': read('/proc/sys/kernel/apparmor_restrict_unprivileged_userns'),
+                   'max_user_namespaces': read('/proc/sys/user/max_user_namespaces'),
+                   'seccomp': next((line.split(':', 1)[1].strip() for line in status.splitlines() if line.startswith('Seccomp:')), None),
+                   'policies': {}}
         if not self.binary:
-            return False
-        p = execute([self.binary, '--ro-bind', '/', '/', '--unshare-user', '--unshare-pid',
-                     '--proc', '/proc', '--dev', '/dev', '--', '/usr/bin/true'], '/', timeout=10)
-        return p['exit_code'] == 0
+            details['reason'] = 'bubblewrap-missing'
+            return details
+        with tempfile.TemporaryDirectory(prefix='delivery-sandbox-probe-') as tmp:
+            base = Path(tmp)
+            root, source, home = (base / n for n in ('root', 'source', 'home'))
+            for directory in (root, source, home):
+                directory.mkdir()
+            for policy, checks in (('read-only', False), ('checks', True)):
+                result = execute(self.command(['/usr/bin/true'], root, source, home, checks=checks),
+                                 '/', timeout=10, env={'PATH': os.defpath})
+                details['policies'][policy] = {'exit_code': result['exit_code'], 'status': result['status'],
+                                               'diagnostic': result['stderr'][:2048].replace(tmp, '<probe>')}
+        details['available'] = all(p['exit_code'] == 0 and p['status'] == 'completed' for p in details['policies'].values())
+        details['reason'] = None if details['available'] else 'sandbox-policy-unavailable'
+        return details
+
+    def probe(self):
+        return self.diagnose()['available']
 
     def command(self, argv, root, copy, home, writable=(), checks=False):
         if not self.binary:

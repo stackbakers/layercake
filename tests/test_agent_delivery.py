@@ -380,6 +380,32 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(runner.adapters.calls[1][0],'cheap')
         with self.assertRaises(DeliveryError):runner.reserve('implementer',premium=True)
 
+    def test_sandbox_diagnostics_missing_binary(self):
+        sandbox=Sandbox();sandbox.binary=None
+        info=sandbox.diagnose()
+        self.assertFalse(info['available'])
+        self.assertEqual(info['reason'],'bubblewrap-missing')
+
+    def test_sandbox_probes_both_production_policies(self):
+        sandbox=Sandbox();sandbox.binary='/usr/bin/bwrap'
+        success={'exit_code':0,'status':'completed','stderr':''}
+        failure={'exit_code':1,'status':'completed','stderr':'unshare: Operation not permitted'}
+        with patch('delivery.process.execute',side_effect=[success,failure]) as process:
+            info=sandbox.diagnose()
+        self.assertFalse(info['available'])
+        self.assertEqual(info['policies']['checks']['exit_code'],1)
+        self.assertIn('--unshare-net',process.call_args_list[1].args[0])
+        self.assertIn('--tmpfs',process.call_args_list[0].args[0])
+        self.assertIn('Operation not permitted',info['policies']['checks']['diagnostic'])
+
+    def test_doctor_fails_when_harnesses_work_but_sandbox_does_not(self):
+        probe={'capabilities':['headless']}
+        details={'available':False,'reason':'sandbox-policy-unavailable'}
+        with patch('delivery.cli.adapters.probe',return_value=probe),patch('delivery.cli.Sandbox.diagnose',return_value=details):
+            code,out,err=self.cli('doctor')
+        self.assertEqual(code,4,err)
+        self.assertEqual(json.loads(out)['sandbox_diagnostics'],details)
+
     def test_missing_sandbox_fails_closed(self):
         runner=self.runner()
         runner.sandbox.probe=lambda:False

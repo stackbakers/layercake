@@ -43,7 +43,7 @@ RUN chown -R ${USER_NAME}:${USER_NAME} /opt/agent-tools
 USER ${USER_NAME}
 RUN cd /opt/agent-tools && npm ci --cache /tmp/agent-tools-npm-cache
 USER root
-COPY infra/agent-tools/smoke.py /opt/agent-tools/smoke.py
+COPY infra/agent-tools/smoke.py infra/agent-tools/sandbox-smoke.py /opt/agent-tools/
 COPY .agents/skills/delegate-change /opt/agent-delivery/skill
 RUN ln -s /opt/agent-delivery/skill/scripts/agent-delivery /usr/local/bin/agent-delivery
 ENV PATH="/opt/agent-tools/node_modules/.bin:${PATH}" \

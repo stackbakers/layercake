@@ -34,7 +34,7 @@ Maßgeblich für Adapterdetails sind die oben gepinnten Pakete.
 
 - Docker-Image gebaut; Build-Smoke als Entwicklungsbenutzer erfolgreich für
   Versionen und Headless-Hilfe aller drei Harnesses, ohne Provider-Aufrufe.
-- Python-Suite: 55 Tests, davon 54 bestanden und ein Sandbox-Test übersprungen.
+- Python-Suite: 58 Tests, davon 57 bestanden und ein Sandbox-Test übersprungen.
   Enthalten: Konfiguration, Locks/Worktrees, Fake-Prozesse, echter Prüfprozess,
   Reparatur, finales Re-Review, Budgeterhalt und Resume nach externem Edit.
 - Shellsyntax und `git diff --check` geprüft.
@@ -57,3 +57,48 @@ Das ist noch keine vollständige fachliche Abnahme des Arbeitsauftrags.
 npm audit meldete im Toolbaum 12 moderate Befunde, keine hohen/kritischen;
 ursächliche transitive Pakete: @modelcontextprotocol/client und fflate. Kein
 ungeprüftes Major-Upgrade per audit fix --force vorgenommen.
+
+## Reproduzierbare Sandbox-Diagnose (24.10.2026)
+
+```sh
+agent-delivery doctor
+python3 /opt/agent-tools/sandbox-smoke.py
+```
+
+`doctor` prüft beide tatsächlich verwendeten Mount-/Namespace-Policies, einschließlich
+Netzwerkisolation für Checks. Es zeigt AppArmor-Profil, Seccomp-Modus, Kernelgrenzen
+und den konkreten Bubblewrap-Fehler. Eine fehlende Sandbox führt zu Exitcode 4,
+auch wenn alle Harness-Binärdateien installiert sind. Keine kostenpflichtigen Calls.
+
+Der separate Smoke startet nach erfolgreichem Preflight echte Python-Prozesse zur
+Prüfung von Reviewer-Schreibverbot, begrenzten Implementiererrechten, schreibbarer
+Testkopie, Netzwerksperre und ausgeblendeten Docker-Sockets. Danach startet er die
+Headless-Hilfe aller drei echten Harnesses innerhalb derselben Sandbox. Ein blockierter
+Preflight wird als BLOCKED gemeldet; nachfolgende Fälle gelten dann nicht als bestanden.
+
+Gemessen im Standardcontainer mit Docker Engine 29.1.2 als UID 1000:
+
+- AppArmor: `docker-default (enforce)`; Seccomp-Modus `2` (Filter aktiv).
+- `kernel.apparmor_restrict_unprivileged_userns=1`.
+- `user.max_user_namespaces=124717`: die Mengengrenze ist nicht null.
+- Bereits `unshare --user true` und `unshare --mount true` liefern EPERM.
+- Beide produktiven Bubblewrap-Policies scheitern vor Ausführung des Zielprogramms.
+- Realer Smoke: BLOCKED, Exit 4, ohne zusätzliche Capabilities, Geräte,
+  Host-Namensräume, Host-Mounts, Netzwerk oder Credentials.
+
+Damit ist die derzeitige Standard-Containerkonfiguration auf diesem Host nicht
+mit dem Runner kompatibel. EPERM allein trennt Seccomp- und AppArmor-Ablehnungen
+nicht eindeutig; dafür werden Host-Auditdaten benötigt. Das aktive AppArmor-Sysctl
+allein beweist ebenfalls nicht, dass genau diese Regel den Aufruf abgelehnt hat.
+
+Docker dokumentiert Namespace-/Mount-Beschränkungen seines
+[Seccomp-Standardprofils](https://docs.docker.com/engine/security/seccomp/).
+Ubuntu beschreibt die gezielte Freigabe unprivilegierter User-Namespaces über
+[AppArmor-Profile](https://documentation.ubuntu.com/security/security-features/privilege-restriction/apparmor/).
+Ein passender Host-/Containerprofilwechsel muss administrativ geprüft und ausdrücklich
+freigegeben werden. `--privileged`, zusätzliche SYS_ADMIN-Rechte, deaktiviertes
+Seccomp/AppArmor oder globale Sysctl-Lockerungen sind kein eingebauter Fallback.
+Ein Dockerfile kann die vom Host auferlegten Filter nicht aufheben.
+
+Authentifizierte Modellinferenz ist weiterhin ungeprüft und benötigt separat
+freigegebene Providerkosten; erfolgreiche Headless-Hilfe belegt keine Modellnutzbarkeit.

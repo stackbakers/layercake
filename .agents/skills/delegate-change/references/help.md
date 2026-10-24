@@ -16,6 +16,7 @@ jedem Befehl; help TOPIC zeigt diese gemeinsame statische Referenz.
     agent-delivery config reset [--yes]
     agent-delivery config --file /privater/pfad/config.json --accept-defaults
     agent-delivery doctor
+    python3 /opt/agent-tools/sandbox-smoke.py
     agent-delivery doctor --live --resource ID --accept-cost
     agent-delivery run --task-file task.json
     agent-delivery run --change change-id
@@ -40,7 +41,9 @@ Beispielregister: config/resources.example.json. Die Modell-IDs sind absichtlich
 Erforderliche Ressourcen: enabled, konkrete model_id, unterstützte Rolle, passender
 Harness und availability=ready nach expliziter Prüfung. Ein Beispielname beweist weder
 Zugriff noch Eignung. doctor prüft lokal Versionen, Flags und Credentials; „present“
-ist keine Bestätigung durch den Provider. Der separat autorisierte Live-Smoke prüft
+ist keine Bestätigung durch den Provider. Die Sandboxdiagnose nennt aktive
+Hostschutzschichten und prüft beide Produktionspolicies. Fehlt die Isolation,
+liefert doctor Exit 4. Details: references/harnesses.md. Der separat autorisierte Live-Smoke prüft
 Modellauflösung und Bericht in maximal einem 60-Sekunden-Aufruf. Verfügbarkeitsfehler
 stoppen vor Änderungen am Original. API-Schlüssel gehören ausschließlich in die
 vorgesehene Laufzeitumgebung/Anmeldung, niemals in Konfigurationsdateien.

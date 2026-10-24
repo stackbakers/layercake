@@ -236,13 +236,14 @@ def main(argv=None):
             return 0
         if args.command == 'doctor':
             probes = {h: adapters.probe(h) for h in adapters.PINS}
-            emit({'harnesses': probes, 'filesystem_sandbox': Sandbox().probe(),
+            sandbox = Sandbox().diagnose()
+            emit({'harnesses': probes, 'filesystem_sandbox': sandbox['available'], 'sandbox_diagnostics': sandbox,
                   'auth_note': 'present = lokale Anmeldung, keine bestätigte Provider-Nutzbarkeit'})
             if args.live:
                 if not args.accept_cost or not args.resource:
                     raise DeliveryError('Live-Smoke benötigt --accept-cost --resource ID (höchstens ein 60s-Aufruf)')
                 return live_probe(Repository(), args)
-            return 0 if all(p['capabilities'] for p in probes.values()) else 4
+            return 0 if sandbox['available'] and all(p['capabilities'] for p in probes.values()) else 4
         repo = Repository()
         if args.command == 'config':
             configure(repo, args); return 0
