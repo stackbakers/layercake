@@ -20,7 +20,7 @@ from mdma.models import ImportPlan, Mapping
 from mdma.nfs_worker import NfsWorkerPendingError
 from mdma.planner import build_source_descriptor, plan_import
 from mdma.receipts import confirm_group
-from mdma.source_claim import source_claim_scope
+from mdma.source_claim import SourceClaim, source_claim_scope
 from mdma.sourceio import SourceChangedError, check_source_guard, guarded_source, hash_source
 from mdma.ssh_target import diagnose_backend
 from mdma.state import StateError, StateStore
@@ -562,6 +562,8 @@ def resume_job(
     store: StateStore,
     backend: TargetBackend,
     job_id: str,
+    *,
+    source_claim: SourceClaim | None = None,
 ) -> JobResult:
     """Claim source ownership for CLI and direct core/service clients alike."""
     connection = store.connect()
@@ -573,6 +575,7 @@ def resume_job(
     with source_claim_scope(
         job_source_root(store, job_id),
         device_number=observation["device_number"] if observation else None,
+        existing_claim=source_claim,
     ) as claim:
         try:
             return _resume_observed_job(store, backend, job_id, row, observation)

@@ -7,9 +7,6 @@ import hashlib
 import os
 import stat
 from contextlib import contextmanager
-from contextvars import ContextVar
-
-_active_claims = ContextVar("mdma_active_source_claims", default=())
 
 
 class SourceBusyError(Exception):
@@ -88,7 +85,6 @@ class SourceClaim:
             else device_claim_key(device_number)
         )
         self._fd: int | None = None
-        self._context_token = None
 
     def acquire(self) -> SourceClaim:
         if self._fd is not None:
@@ -131,17 +127,10 @@ class SourceClaim:
             os.close(fd)
 
     def __enter__(self) -> SourceClaim:
-        self.acquire()
-        self._context_token = _active_claims.set((*_active_claims.get(), self))
-        return self
+        return self.acquire()
 
     def __exit__(self, exc_type, exc_value, traceback) -> None:
-        try:
-            self.release()
-        finally:
-            if self._context_token is not None:
-                _active_claims.reset(self._context_token)
-                self._context_token = None
+        self.release()
 
 
 def claim_source(source_root: str | bytes) -> SourceClaim:
@@ -157,18 +146,19 @@ def claim_device(device_number: int) -> SourceClaim:
 
 
 @contextmanager
-def source_claim_scope(source_root: str | bytes, *, device_number: int | None = None):
-    """Core entrypoints reuse an enclosing CLI claim or acquire their own.
-
-    Explicit claim_source calls remain exclusive, even in the same process.
-    """
+def source_claim_scope(
+    source_root: str | bytes, *, device_number: int | None = None,
+    existing_claim: SourceClaim | None = None,
+):
+    """Reuse only a claim explicitly passed by the enclosing operation."""
     key = (
         source_claim_key(source_root) if device_number is None else device_claim_key(device_number)
     )
-    for claim in _active_claims.get():
-        if claim.key == key and claim._fd is not None:
-            yield claim
-            return
+    if existing_claim is not None:
+        if existing_claim.key != key or existing_claim._fd is None:
+            raise ValueError("existing source claim must be acquired for this filesystem")
+        yield existing_claim
+        return
     pending = claim_source(source_root) if device_number is None else claim_device(device_number)
     with pending as claim:
         yield claim

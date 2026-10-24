@@ -264,3 +264,44 @@ class DiscoveryCase(BaseCase):
             os._exit(0)
         _, status = os.waitpid(pid, 0)
         self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+
+    def test_automounter_race_reuses_only_same_medium(self):
+        from unittest.mock import Mock
+
+        from mdma.removable import BUS_NAME, DeviceError
+
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                transport = FakeTransport()
+                transport.objects[CARD][FILESYSTEM]["MountPoints"] = []
+
+                def mount(path, transport=transport, changed=changed):
+                    transport.objects[path][FILESYSTEM]["MountPoints"] = [b"/media/card\0"]
+                    if changed:
+                        transport.objects[READER][DRIVE]["TimeMediaDetected"] += 1
+                    raise DeviceError(
+                        "already mounted", remote_name=BUS_NAME + ".Error.AlreadyMounted"
+                    )
+
+                transport.mount = Mock(side_effect=mount)
+                if changed:
+                    with self.assertRaisesRegex(DeviceError, "medium changed"):
+                        UDisks(transport).source(CARD)
+                else:
+                    _, path, created = UDisks(transport).source(CARD)
+                    self.assertEqual(path, "/media/card")
+                    self.assertFalse(created)
+                transport.mount.assert_called_once_with(CARD)
+
+    def test_mount_denial_is_not_hidden_by_concurrent_mount(self):
+        from mdma.removable import BUS_NAME, DeviceError
+        transport = FakeTransport()
+        transport.objects[CARD][FILESYSTEM]["MountPoints"] = []
+
+        def mount(path):
+            transport.objects[path][FILESYSTEM]["MountPoints"] = [b"/media/card\0"]
+            raise DeviceError("denied", remote_name=BUS_NAME + ".Error.NotAuthorized")
+
+        transport.mount = mount
+        with self.assertRaisesRegex(DeviceError, "denied"):
+            UDisks(transport).source(CARD)

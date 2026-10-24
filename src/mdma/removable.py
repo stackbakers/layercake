@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 from contextlib import ExitStack
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 BUS_NAME = "org.freedesktop.UDisks2"
 ROOT = "/org/freedesktop/UDisks2"
@@ -16,6 +16,10 @@ FILESYSTEM = BUS_NAME + ".Filesystem"
 
 class DeviceError(OSError):
     """Discovery or a regular device operation failed."""
+
+    def __init__(self, message: str, *, remote_name: str | None = None):
+        super().__init__(message)
+        self.remote_name = remote_name
 
 
 class GioTransport:
@@ -52,7 +56,9 @@ class GioTransport:
                 None,
             ).unpack()
         except self.GLib.Error as exc:
-            raise DeviceError(f"{method} {path}: {exc}") from exc
+            raise DeviceError(
+                f"{method} {path}: {exc}", remote_name=self.Gio.DBusError.get_remote_error(exc)
+            ) from exc
 
     def snapshot(self):
         return self.call(ROOT, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")[0]
@@ -187,7 +193,18 @@ class UDisks:
         device = self.select(selector)
         if device.mount_points:
             return device, device.mount_points[0], False
-        mount_path = self.transport.mount(device.object_path)
+        try:
+            mount_path = self.transport.mount(device.object_path)
+        except DeviceError as exc:
+            if exc.remote_name != BUS_NAME + ".Error.AlreadyMounted":
+                raise
+            current = self.select(device.object_path)
+            if (not current.mount_points
+                    or replace(current, mount_points=device.mount_points) != device):
+                raise DeviceError(
+                    "medium changed or mount unavailable after automounter race"
+                ) from exc
+            return current, current.mount_points[0], False
         current = self.select(device.object_path)
         if (
             current.media_generation != device.media_generation

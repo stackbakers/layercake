@@ -771,32 +771,32 @@ if {boundary!r} == "partial":
         backend.write(staging, b"partial bytes")
         os._exit(exit_code)
     with patch("mdma.jobs.copy_verified_file", side_effect=crash_partial):
-        with claim_source(source_root):
-            resume_job(store, backend, job_id)
+        with claim_source(source_root) as claim:
+            resume_job(store, backend, job_id, source_claim=claim)
 elif {boundary!r} == "publication":
     real_copy = copy_verified_file
     def crash_after_publication(*args, **kwargs):
         real_copy(*args, **kwargs)
         os._exit(exit_code)
     with patch("mdma.jobs.copy_verified_file", side_effect=crash_after_publication):
-        with claim_source(source_root):
-            resume_job(store, backend, job_id)
+        with claim_source(source_root) as claim:
+            resume_job(store, backend, job_id, source_claim=claim)
 elif {boundary!r} == "receipt":
     real_write = backend.write_receipt
     def crash_after_receipt(*args, **kwargs):
         real_write(*args, **kwargs)
         os._exit(exit_code)
     with patch.object(backend, "write_receipt", side_effect=crash_after_receipt):
-        with claim_source(source_root):
-            resume_job(store, backend, job_id)
+        with claim_source(source_root) as claim:
+            resume_job(store, backend, job_id, source_claim=claim)
 elif {boundary!r} == "commit":
     real_confirm = confirm_group
     def crash_after_commit(*args, **kwargs):
         real_confirm(*args, **kwargs)
         os._exit(exit_code)
     with patch("mdma.jobs.confirm_group", side_effect=crash_after_commit):
-        with claim_source(source_root):
-            resume_job(store, backend, job_id)
+        with claim_source(source_root) as claim:
+            resume_job(store, backend, job_id, source_claim=claim)
 """
         project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         environment = os.environ.copy()
@@ -821,8 +821,8 @@ elif {boundary!r} == "commit":
 
     def _recover_after_child_exit(self, runtime: str):
         with patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime}):
-            with claim_source(self.source_root):
-                return resume_job(self.store, self.backend, self.job_id)
+            with claim_source(self.source_root) as claim:
+                return resume_job(self.store, self.backend, self.job_id, source_claim=claim)
 
     def test_subprocess_death_during_partial_staging_recovers(self) -> None:
         runtime = self._kill_child_at("partial", 74)

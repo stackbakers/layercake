@@ -124,3 +124,29 @@ class SourceClaimCase(BaseCase):
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
+
+    def test_async_copied_context_cannot_reuse_claim(self):
+        import asyncio
+
+        from mdma.source_claim import source_claim_scope
+
+        def other_request():
+            with source_claim_scope(self.root):
+                self.fail("independent request reused the claim")
+
+        async def run():
+            with claim_source(self.root):
+                with self.assertRaises(SourceBusyError):
+                    await asyncio.to_thread(other_request)
+
+        asyncio.run(run())
+
+    def test_explicit_claim_reuse_preserves_ownership(self):
+        from mdma.source_claim import source_claim_scope
+        with claim_source(self.root) as claim:
+            with source_claim_scope(self.root, existing_claim=claim) as reused:
+                self.assertIs(reused, claim)
+            with self.assertRaises(SourceBusyError), claim_source(self.root):
+                pass
+        with self.assertRaises(ValueError), source_claim_scope(self.root, existing_claim=claim):
+            pass

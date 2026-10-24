@@ -626,7 +626,7 @@ def _run(args: argparse.Namespace) -> int:
                     backend = _backend_from_cfg(cfg)
                     store = StateStore()
                     job_id = create_job(store, backend, plan)
-                    result = resume_job(store, backend, job_id)
+                    result = resume_job(store, backend, job_id, source_claim=claim)
                 except NfsWorkerPendingError:
                     # Keep the source claim: a supervised worker may still hold
                     # the medium and must not be treated as stopped.
