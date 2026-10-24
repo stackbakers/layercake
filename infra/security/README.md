@@ -1,0 +1,107 @@
+# Optionale Profile für agent-delivery
+
+**Vorbereitet, nicht aktiviert oder für den Betrieb freigegeben.** Ziel ist ein
+Linux-x86_64-Docker-Host mit AppArmor ABI 4 und Kernel-Usernamespace-Unterstützung.
+Der normale Compose-Start verwendet weiterhin die bisherigen Docker-Profile.
+Die Profile gelten für den ganzen Entwicklungscontainer, nicht nur für Bubblewrap.
+Sie erweitern dessen erlaubte Kernel-Angriffsfläche; das ist eine bewusste Ausnahme.
+
+## Quellen und Umfang
+
+Basis: Moby Profiles, Commit `4b8214fc4971e06172938a1f1554ccff6647ee80`.
+Originaldateien und Apache-2.0-Lizenz liegen unter `upstream/`.
+[Seccomp](https://github.com/moby/profiles/blob/4b8214fc4971e06172938a1f1554ccff6647ee80/seccomp/default.json),
+[AppArmor](https://github.com/moby/profiles/blob/4b8214fc4971e06172938a1f1554ccff6647ee80/apparmor/template.go).
+Dies ist ein expliziter Basisstand, kein behaupteter Export des installierten
+Docker-29.1.2-Profils. Neue Docker-Versionen können zusätzliche Schutzregeln enthalten;
+vor Updates die Basis erneut vergleichen. `prepare.py` erzeugt die Profile offline.
+
+Seccomp behält die Standardaktion ERRNO und alle Basisregeln bei. Ergänzungen nur
+für amd64: clone mit zwingendem NEWUSER und begrenzten Flagbits; unshare nur NEWUSER
+oder NEWPID; mount, umount2 und pivot_root. Keine zusätzlichen Container-Capabilities,
+kein allgemeines clone3/setns/bpf/ptrace-Allow. Seccomp kann Pfade und Namespacebesitz
+nicht prüfen: Mountrechte werden zusätzlich durch AppArmor und die Kernelrechte
+begrenzt. Die syscall-Freigaben gelten auch für andere Containerprozesse.
+
+AppArmor behält die Basisverbote für proc/sys, sysfs und gefährliche Socketfamilien.
+ABI 4 macht `userns,` wirksam; Unix-Sockets werden ausdrücklich erlaubt, da die
+ABI-3-Netzwerkregel dafür nicht mehr genügt. Die Mount-Verbotsregel wird durch
+explizite Regeln für Bind-/Remount-/Propagation-Operationen und die von Bubblewrap
+benutzten tmpfs/proc/devpts-Ziele ersetzt. Bind-Mount-Ziele sind wegen frei wählbarer
+Workspacepfade breit; die Quelldaten begrenzen weiter die Kernelrechte und die
+Runner-Mountkonfiguration. `pivot_root` ist für die Aufbauphase freigegeben.
+
+Basis des Mountentwurfs: [Bubblewrap 0.12.0](https://github.com/containers/bubblewrap/blob/v0.12.0/bubblewrap.c).
+Andere Versionen/Mountflags können zusätzliche, gezielt zu prüfende Regeln erfordern.
+Docker-Maskierungen von procfs bleiben erhalten. Falls diese frisches procfs verhindern,
+ist das ein weiterer Blocker; keine automatische systempaths=unconfined-Option.
+
+## Prüfung ohne Aktivierung
+
+```sh
+python3 infra/security/prepare.py
+python3 -m unittest discover -s tests -p test_security_profiles.py -v
+# Auf einem Host mit AppArmor-Parser, ohne Kernel-Laden/Cache-Schreiben:
+apparmor_parser --skip-kernel-load --skip-cache infra/security/apparmor.profile
+```
+
+## Nach ausdrücklicher Freigabe: Hostinstallation und einzelner Smoke
+
+Die folgenden Befehle sind **nur Vorschläge zur Prüfung und Freigabe**. Sie wurden
+nicht ausgeführt. Die ersten beiden installieren/laden ein neues Hostprofil;
+bestehende Profile unter demselben Namen vorher prüfen, nicht blind ersetzen.
+Keine Änderung an docker-default, globalen Sysctls oder Daemonkonfiguration.
+
+```sh
+sudo install -m 0644 infra/security/apparmor.profile /etc/apparmor.d/devenv-agent-delivery-v1
+sudo apparmor_parser -r /etc/apparmor.d/devenv-agent-delivery-v1
+# Ein isolierter Testcontainer: keine Host-Mounts, Geräte, Ports oder Credentials.
+docker run --rm --network none --cap-drop ALL \
+  --security-opt apparmor=devenv-agent-delivery-v1 \
+  --security-opt seccomp=infra/security/seccomp.json \
+  --entrypoint python3 devenv-template:agent-delivery-sandbox-check \
+  /opt/agent-tools/sandbox-smoke.py
+```
+
+Das Testimage muss den aktuellen Runner und Smoke enthalten. Der Test prüft
+Schreibgrenzen und Netzwerksperren sowie Headless-Hilfe, ohne Modellinferenz.
+Scheitert er, Auditmeldungen für **dieses** Profil sammeln und nur belegte fehlende
+Operationen prüfen. Keine pauschalen Rechte nachreichen.
+
+## Optionaler Compose-Einsatz erst nach bestandenem Smoke und Freigabe
+
+Auf dem Host ausführen, auf dem Compose die Seccomp-Datei lesen kann:
+
+```sh
+mkdir -p .local
+python3 infra/security/prepare.py --compose . > .local/agent-delivery-sandbox.compose.json
+docker compose -f docker-compose.yml -f .local/agent-delivery-sandbox.compose.json config --quiet
+# Dieser Schritt erstellt den Entwicklungscontainer neu und braucht eigene Freigabe:
+docker compose -f docker-compose.yml -f .local/agent-delivery-sandbox.compose.json up -d
+```
+
+Der Generator übernimmt den aktuellen Servicenamen nach `make init`. Er verweigert
+mehrdeutige Mehrservice-Konfigurationen und ändert die Basisdatei nicht.
+Bestehende Home-Volumes bleiben eingebunden. Der vorhandene Docker-Socketzugriff
+bleibt eine weitreichende Berechtigung des Entwicklungsbenutzers; diese Profile
+stellen dafür keine zusätzliche Isolation her.
+
+Rückkehr: nach Freigabe mit ausschließlich der Basis-Compose-Datei neu erstellen.
+Erst wenn keine Container das neue AppArmor-Profil mehr verwenden, kann es gezielt
+mit `sudo apparmor_parser -R /etc/apparmor.d/devenv-agent-delivery-v1` entladen werden.
+Kein automatisches Löschen, Entladen oder Rollbackskript.
+
+## Durchgeführte Vorprüfung
+
+- Sechs Tests für Erhaltung der Basisregeln, begrenzte Namespaceflags und den
+  Compose-Generator erfolgreich.
+- AppArmor-Parser 4.1.0 im separaten Image-Build: Syntax/Kompilierung mit
+  `--skip-kernel-load --skip-cache` erfolgreich, kein Kernelprofil geladen.
+- Compose-Konfigurationsmerge akzeptiert beide Profile, keine cap_add-Einträge,
+  privileged bleibt false. Kein Container mit dem Override gestartet.
+- Quellenprüfsummen: `upstream/SOURCES.json`. Die aktuelle Prüfung erfolgte auf
+  Linux x86_64; andere Architekturen sind nicht freigegeben.
+
+Diese Vorprüfung belegt weder eine erfolgreiche Hostinstallation noch erlaubte
+Mountoperationen zur Laufzeit. Den bestehenden BLOCKED-Status erst nach bestandenem
+realem Smoke ändern. Die Freigabe zur Vorbereitung autorisiert keine Aktivierung.

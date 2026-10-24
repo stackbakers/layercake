@@ -130,3 +130,52 @@ oder `SECCOMP`, nicht alle AppArmor-Meldungen zur Namespace-Erzeugung. Für eine
 gezielten Vergleich unmittelbar nach dem Test die Host-Kernelmeldungen der letzten
 zwei Minuten nach `apparmor|userns|uid_map|unshare|bwrap|seccomp` durchsuchen.
 Vor einer Host-Policyänderung muss die betroffene Regel konkret identifiziert werden.
+
+## Bestätigter Hostbefund
+
+Die vom Nutzer bereitgestellten Auditmeldungen des Hosttests um 23:39:44 belegen:
+
+```text
+apparmor="AUDIT" operation="userns_create" profile="unconfined"
+info="Userns create - transitioning profile" target="unprivileged_userns"
+execpath="/usr/bin/unshare"
+apparmor="DENIED" operation="capable" profile="unprivileged_userns"
+comm="unshare" capability=21 capname="sys_admin"
+```
+
+Damit ist die AppArmor-Ursache des fehlgeschlagenen Host-UID-Mappings bestätigt.
+Die Verweigerung betrifft die Capability im neuen User-Namespace; sie begründet
+keine Empfehlung, dem Entwicklungscontainer CAP_SYS_ADMIN zu geben.
+
+Der Containerfehler bleibt davon getrennt: Dort scheitert bereits die
+Namespace-Erzeugung unter `docker-default` und aktivem Seccomp. Eine Freigabe
+für das Hostprogramm `/usr/bin/unshare` behebt diesen Containerpfad nicht.
+Auch ein Hostprofil für `/usr/bin/bwrap` allein ist kein Nachweis, dass das
+im Container laufende Bubblewrap unter seinem Containerprofil funktionieren wird.
+
+Für eine Containerlösung sind ein ausdrücklich geprüftes AppArmor-Profil mit
+User-Namespace-/Sandbox-Mount-Rechten und ein passendes Seccomp-Profil vorzubereiten.
+Sie müssen die vorhandenen übrigen Beschränkungen erhalten und opt-in sein.
+Die Hostinstallation eines AppArmor-Profils und ein Containerstart mit veränderten
+Sicherheitsprofilen benötigen vor Ausführung die konkrete Freigabe gemäß AGENTS.md.
+Keine globale Abschaltung des Userns-Schutzes, kein `--privileged`, kein pauschales
+CAP_SYS_ADMIN und keine unconfined-Profile als Produktionslösung.
+
+Abnahme nach einer freigegebenen Profilintegration: Namespace-Probe, realer
+Sandbox-Smoke einschließlich Schreib-/Netzwerkgrenzen und echte Headless-Prozesse.
+Erst danach kann ein separat autorisierter Modell-Smoke folgen. Der aktuelle
+Status bleibt BLOCKED; die bestätigte Diagnose ersetzt diese Prüfungen nicht.
+
+## Vorbereitete opt-in Profile
+
+Die konkreten [Profile und Freigabeschritte](../../../../infra/security/README.md)
+liegen unter `infra/security/`. Der Generator übernimmt den aktuellen Projektdienst
+und erzeugt ein separates Compose-Override; die Standardkonfiguration wird nicht
+verändert. Die Basis ist ein festgeschriebener Moby-Profiles-Quellstand mit Lizenz
+und SHA-256-Nachweisen, kein Export des derzeit installierten Daemonprofils.
+
+Durchgeführt: sechs Policy-/Generatortests erfolgreich, AppArmor-Syntaxprüfung mit
+Parser 4.1.0 im separaten Build und `--skip-kernel-load --skip-cache` erfolgreich,
+Compose-Merge mit beiden security_opt-Einträgen erfolgreich. Keine Hostprofile geladen,
+kein Container mit diesen Profilen gestartet. Reale Isolation unter den neuen
+Profilen, mögliche procfs-Maskierungsblocker und Modellaufrufe bleiben ungeprüft.

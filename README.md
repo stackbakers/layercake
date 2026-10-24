@@ -244,3 +244,8 @@ Die zusätzlichen Tests benötigen `python3-jsonschema` (im Image enthalten):
 python3 -m unittest discover -s tests -v
 python3 /opt/agent-tools/smoke.py
 ```
+
+Für die noch ausstehende Hostfreigabe liegen [optionale Sandboxprofile](infra/security/README.md)
+mit einem Compose-Override-Generator vor. Sie werden weder durch `make up` noch durch
+`make init` automatisch aktiviert. Syntax- und Konfigurationsprüfung sind erfolgt;
+die Laufzeitprüfung nach administrativer Freigabe steht aus.
