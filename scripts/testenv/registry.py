@@ -138,7 +138,11 @@ SUITES: dict[str, Suite] = {
             "UDisks, user-service and extension acceptance. Environment "
             "readiness never counts as functional acceptance."
         ),
-        required_tools=("os_release", "desktop_session"),
+        required_tools=(
+            "os_release", "desktop_session", "gio", "desktop_session_bus",
+            "desktop_system_bus", "desktop_udisks", "desktop_polkit",
+            "desktop_user_systemd", "desktop_notifications", "desktop_media",
+        ),
         required_features=("udisks_service", "user_service", "gnome_extension"),
         manual_checklist="infra/desktop/checklist.json",
     ),

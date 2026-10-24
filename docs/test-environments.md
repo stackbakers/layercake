@@ -443,6 +443,29 @@ Validating desktop readiness inside the designated session requires the
 session itself (task left open until that host/hardware is available);
 the readiness command to run there is `make test-env SUITE=desktop`.
 
+Desktop readiness records all prerequisites, even when some are missing:
+OS/session, Gio through `.venv-desktop`, existing session/system buses,
+UDisks2 and Polkit on the system bus, and the systemd user manager and
+notification service on the session bus. Bus queries use `gdbus` from
+`libglib2.0-bin`, explicit existing endpoints and bounded timeouts. They
+query bus identity or `NameHasOwner`; they do not request service activation
+or start a bus. A service without a current owner is reported as missing,
+even if it could be activated later. Run these checks in the actual desktop
+session, without private test-bus address overrides.
+
+Reader and disposable test-media availability are explicit operator
+declarations. After connecting and identifying the intended test hardware:
+
+```sh
+export MDMA_DESKTOP_READER_READY=1
+export MDMA_DESKTOP_MEDIA_READY=1
+make test-env SUITE=desktop
+```
+
+Unset values (or values other than `1`) remain unavailable. These declarations
+do not inspect, mount or modify media and do not count as device acceptance.
+Actual device scenarios and missing mdma features remain separately reported.
+
 ## 7. Optional developer-container controller
 
 `TEST_CONTROLLER=host` (default) or `TEST_CONTROLLER=container` selects

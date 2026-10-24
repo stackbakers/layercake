@@ -85,6 +85,7 @@ RUN apt-get update \
     dbus-user-session \
     dbus-x11 \
     python3-gi \
+    libglib2.0-bin \
     gir1.2-glib-2.0 \
     gjs \
     zip \

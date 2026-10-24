@@ -429,6 +429,65 @@ def feature_check(feature_id: str) -> CheckResult:
     return CheckResult(f"feature:{feature_id}", "ok", description)
 
 
+def desktop_bus_check(name: str, bus: str, service: str | None = None) -> CheckResult:
+    """Query existing bus names without activating services or launching a bus."""
+    action = (
+        "run in the Ubuntu GNOME session and make the required "
+        f"{service or bus + ' bus'} available; no service is enabled automatically"
+    )
+    if not shutil.which("gdbus"):
+        return CheckResult(name, "missing", "gdbus is not on PATH", action="install libglib2.0-bin")
+    address = os.environ.get(
+        "DBUS_SESSION_BUS_ADDRESS" if bus == "session" else "DBUS_SYSTEM_BUS_ADDRESS", ""
+    )
+    if not address:
+        path = (
+            os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/nonexistent"), "bus")
+            if bus == "session" else "/run/dbus/system_bus_socket"
+        )
+        if not os.path.exists(path):
+            return CheckResult(name, "missing", f"no existing {bus} bus endpoint", action=action)
+        address = "unix:path=" + path
+    method = "NameHasOwner" if service else "GetId"
+    argv = [
+        "gdbus", "call", "--address", address, "--timeout", "5",
+        "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus",
+        "--method", "org.freedesktop.DBus." + method,
+    ]
+    if service:
+        argv.append(service)
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return CheckResult(name, "unusable", f"{bus} bus query failed or timed out", action=action)
+    if result.returncode:
+        return CheckResult(name, "unusable", f"{bus} bus query failed", action=action)
+    if service and result.stdout.strip() != "(true,)":
+        return CheckResult(
+            name, "missing", f"{service} has no owner on the {bus} bus", action=action
+        )
+    if not result.stdout.strip():
+        return CheckResult(name, "unusable", "empty bus response", action=action)
+    return CheckResult(name, "ok", f"{service or bus + ' bus'} reachable (no activation)")
+
+
+def desktop_media_check() -> CheckResult:
+    """Record operator prerequisites, independently of actual device acceptance."""
+    reader = os.environ.get("MDMA_DESKTOP_READER_READY") == "1"
+    media = os.environ.get("MDMA_DESKTOP_MEDIA_READY") == "1"
+    if not reader or not media:
+        return CheckResult(
+            "desktop_media", "missing", "reader/test-media readiness not confirmed by operator",
+            action="connect the reader and disposable test media; explicitly set "
+            "MDMA_DESKTOP_READER_READY=1 and MDMA_DESKTOP_MEDIA_READY=1; "
+            "device scenarios still require real execution",
+        )
+    return CheckResult(
+        "desktop_media", "ok", "operator confirms reader and disposable media; "
+        "this declaration is not device acceptance",
+    )
+
+
 #: Registry of check ids used by suite definitions.
 CHECKS: dict[str, object] = {
     "ssh": ssh_client_check,
@@ -445,6 +504,21 @@ CHECKS: dict[str, object] = {
     "qemu": qemu_check,
     "desktop_session": desktop_session_check,
     "os_release": os_release_check,
+    "desktop_session_bus": lambda: desktop_bus_check("desktop_session_bus", "session"),
+    "desktop_system_bus": lambda: desktop_bus_check("desktop_system_bus", "system"),
+    "desktop_udisks": lambda: desktop_bus_check(
+        "desktop_udisks", "system", "org.freedesktop.UDisks2"
+    ),
+    "desktop_polkit": lambda: desktop_bus_check(
+        "desktop_polkit", "system", "org.freedesktop.PolicyKit1"
+    ),
+    "desktop_user_systemd": lambda: desktop_bus_check(
+        "desktop_user_systemd", "session", "org.freedesktop.systemd1"
+    ),
+    "desktop_notifications": lambda: desktop_bus_check(
+        "desktop_notifications", "session", "org.freedesktop.Notifications"
+    ),
+    "desktop_media": desktop_media_check,
 }
 
 

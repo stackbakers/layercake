@@ -71,10 +71,11 @@ class Evaluation:
 
 
 def evaluate_prerequisites(
-    suite: Suite, controller: Controller
+    suite: Suite, controller: Controller, *, collect_all: bool = False
 ) -> tuple[list[checks.CheckResult], int | None]:
     """Run required checks; return (results, failure_code)."""
     results: list[checks.CheckResult] = []
+    failure_code = None
     tool_ids = list(suite.required_tools)
     if controller.mode == "container":
         tool_ids += controller.requirements_for(suite.container_capabilities, ())
@@ -84,14 +85,19 @@ def evaluate_prerequisites(
         result = checks.run_check(check_id, python=checks.desktop_python())
         if not result.available:
             results.append(result)
-            return results, report_mod.EXIT_ENVIRONMENT_UNAVAILABLE
+            failure_code = report_mod.EXIT_ENVIRONMENT_UNAVAILABLE
+            if not collect_all:
+                return results, report_mod.EXIT_ENVIRONMENT_UNAVAILABLE
+            continue
         results.append(result)
     for feature_id in suite.required_features:
         result = checks.feature_check(feature_id)
         results.append(result)
         if not result.available:
-            return results, report_mod.EXIT_FEATURE_UNAVAILABLE
-    return results, None
+            failure_code = failure_code or report_mod.EXIT_FEATURE_UNAVAILABLE
+            if not collect_all:
+                return results, report_mod.EXIT_FEATURE_UNAVAILABLE
+    return results, failure_code
 
 
 def _external_requirement_check(check_id: str) -> checks.CheckResult:
@@ -609,7 +615,7 @@ def readiness(
 
     checks.run_check = patched_run_check  # type: ignore[assignment]
     try:
-        check_results, _ = evaluate_prerequisites(suite, controller)
+        check_results, _ = evaluate_prerequisites(suite, controller, collect_all=True)
     finally:
         checks.run_check = original_run_check  # type: ignore[assignment]
 
