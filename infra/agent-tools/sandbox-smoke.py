@@ -5,8 +5,24 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import sys
 import tempfile
+
+
+def check_network_isolation(run, python):
+    # Loopback stays reachable with Docker --network none, so this checks the
+    # namespace created by bwrap rather than Docker's outer network policy.
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        with socket.create_connection(('127.0.0.1', port), timeout=1):
+            accepted, _ = listener.accept()
+            accepted.close()
+        run('checks-network-denied', python(
+            'import socket; socket.create_connection(("127.0.0.1", '
+            + str(port) + '), timeout=1).close()'), checks=True, expect=1)
 
 
 def main():
@@ -42,7 +58,7 @@ def main():
         run('implementer-scoped-write', python('from pathlib import Path; Path("allowed/new").write_text("ok")'), ('allowed',))
         run('implementer-outside-scope-denied', python('from pathlib import Path; Path("forbidden").write_text("bad")'), ('allowed',), expect=1)
         run('checks-can-write-copy', python('from pathlib import Path; Path("build-output").write_text("ok")'), checks=True)
-        run('checks-network-denied', python('import socket; s=socket.socket(); s.settimeout(1); s.connect(("1.1.1.1",443))'), checks=True, expect=1)
+        check_network_isolation(run, python)
         run('host-socket-hidden', python('from pathlib import Path; assert not Path("/var/run/docker.sock").exists(); assert not Path("/var/run/docker-host.sock").exists()'))
         for binary, help_args in (('codex', ['exec', '--help']), ('claude', ['--help']), ('dsh', ['--profile', 'headless', '--help'])):
             path = shutil.which(binary)

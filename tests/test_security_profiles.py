@@ -2,6 +2,8 @@
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -10,6 +12,9 @@ SECURITY = ROOT / 'infra/security'
 spec = importlib.util.spec_from_file_location('prepare_security', SECURITY / 'prepare.py')
 prepare = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prepare)
+smoke_spec = importlib.util.spec_from_file_location('sandbox_smoke', ROOT / 'infra/agent-tools/sandbox-smoke.py')
+smoke = importlib.util.module_from_spec(smoke_spec)
+smoke_spec.loader.exec_module(smoke)
 
 
 class ProfileTests(unittest.TestCase):
@@ -53,6 +58,22 @@ class ProfileTests(unittest.TestCase):
         self.assertNotIn('  mount,',profile)
         self.assertNotIn('flags=(unconfined)',profile)
         self.assertNotIn('{{',profile)
+
+    def test_apparmor_covers_bubblewrap_propagation_and_atime_remounts(self):
+        profile = prepare.apparmor()
+        self.assertIn('mount options=(rprivate) -> /oldroot/,', profile)
+        self.assertNotIn('mount options=(rprivate) -> /,', profile)
+        for suffix in ('', ',relatime', ',noatime', ',nodiratime', ',noatime,nodiratime'):
+            self.assertIn(f'mount options=(remount,bind,ro,nosuid,nodev{suffix}) -> /**,', profile)
+            self.assertIn(f'mount options=(remount,bind,rw,nosuid,nodev,noexec{suffix}) -> /**,', profile)
+
+    def test_network_probe_rejects_outer_namespace_even_without_docker_network(self):
+        observed = []
+        def unisolated_run(name, argv, **kwargs):
+            result = subprocess.run(argv, capture_output=True, timeout=5)
+            observed.append((name, result.returncode, kwargs))
+        smoke.check_network_isolation(unisolated_run, lambda code: [sys.executable, '-c', code])
+        self.assertEqual(observed, [('checks-network-denied', 0, {'checks': True, 'expect': 1})])
 
     def test_compose_handles_renamed_project_without_mutating_input(self):
         with tempfile.TemporaryDirectory() as tmp:

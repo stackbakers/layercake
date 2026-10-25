@@ -29,7 +29,9 @@ ABI-3-Netzwerkregel dafür nicht mehr genügt. Die Mount-Verbotsregel wird durch
 explizite Regeln für Bind-/Remount-/Propagation-Operationen und die von Bubblewrap
 benutzten tmpfs/proc/devpts-Ziele ersetzt. Bind-Mount-Ziele sind wegen frei wählbarer
 Workspacepfade breit; die Quelldaten begrenzen weiter die Kernelrechte und die
-Runner-Mountkonfiguration. `pivot_root` ist für die Aufbauphase freigegeben.
+Runner-Mountkonfiguration. `rprivate` gilt für `/oldroot/` nach dem ersten
+`pivot_root`. Bind-Remounts berücksichtigen übernommene `relatime`-, `noatime`-
+und `nodiratime`-Flags. `pivot_root` ist für die Aufbauphase freigegeben.
 
 Basis des Mountentwurfs: [Bubblewrap 0.12.0](https://github.com/containers/bubblewrap/blob/v0.12.0/bubblewrap.c).
 Andere Versionen/Mountflags können zusätzliche, gezielt zu prüfende Regeln erfordern.
@@ -65,6 +67,8 @@ docker run --rm --network none --cap-drop ALL \
 
 Das Testimage muss den aktuellen Runner und Smoke enthalten. Der Test prüft
 Schreibgrenzen und Netzwerksperren sowie Headless-Hilfe, ohne Modellinferenz.
+Die Netzwerksperre wird gegen einen im äußeren Container erreichbaren lokalen
+TCP-Listener geprüft, auch wenn Docker mit `--network none` startet.
 Scheitert er, Auditmeldungen für **dieses** Profil sammeln und nur belegte fehlende
 Operationen prüfen. Keine pauschalen Rechte nachreichen.
 
@@ -93,8 +97,8 @@ Kein automatisches Löschen, Entladen oder Rollbackskript.
 
 ## Durchgeführte Vorprüfung
 
-- Sechs Tests für Erhaltung der Basisregeln, begrenzte Namespaceflags und den
-  Compose-Generator erfolgreich.
+- Acht Tests für Erhaltung der Basisregeln, begrenzte Namespaceflags,
+  Mountregeln, Netzwerkgegenprobe und Compose-Generator erfolgreich.
 - AppArmor-Parser 4.1.0 im separaten Image-Build: Syntax/Kompilierung mit
   `--skip-kernel-load --skip-cache` erfolgreich, kein Kernelprofil geladen.
 - Compose-Konfigurationsmerge akzeptiert beide Profile, keine cap_add-Einträge,
