@@ -1,6 +1,6 @@
 # Optionale Profile für agent-delivery
 
-**Vorbereitet, nicht aktiviert oder für den Betrieb freigegeben.** Ziel ist ein
+**Opt-in; vollständiger Laufzeit-Smoke weiterhin blockiert.** Ziel ist ein
 Linux-x86_64-Docker-Host mit AppArmor ABI 4 und Kernel-Usernamespace-Unterstützung.
 Der normale Compose-Start verwendet weiterhin die bisherigen Docker-Profile.
 Die Profile gelten für den ganzen Entwicklungscontainer, nicht nur für Bubblewrap.
@@ -32,6 +32,8 @@ Workspacepfade breit; die Quelldaten begrenzen weiter die Kernelrechte und die
 Runner-Mountkonfiguration. `rprivate` gilt für `/oldroot/` nach dem ersten
 `pivot_root`. Bind-Remounts berücksichtigen übernommene `relatime`-, `noatime`-
 und `nodiratime`-Flags. `pivot_root` ist für die Aufbauphase freigegeben.
+Für die exakten Mount-Regeln werden außerdem Varianten mit `silent` erzeugt:
+Bubblewrap setzt `MS_SILENT`, das AppArmor beim Optionsvergleich berücksichtigt.
 
 Basis des Mountentwurfs: [Bubblewrap 0.12.0](https://github.com/containers/bubblewrap/blob/v0.12.0/bubblewrap.c).
 Andere Versionen/Mountflags können zusätzliche, gezielt zu prüfende Regeln erfordern.
@@ -97,7 +99,7 @@ Kein automatisches Löschen, Entladen oder Rollbackskript.
 
 ## Durchgeführte Vorprüfung
 
-- Acht Tests für Erhaltung der Basisregeln, begrenzte Namespaceflags,
+- Neun Tests für Erhaltung der Basisregeln, begrenzte Namespaceflags,
   Mountregeln, Netzwerkgegenprobe und Compose-Generator erfolgreich.
 - AppArmor-Parser 4.1.0 im separaten Image-Build: Syntax/Kompilierung mit
   `--skip-kernel-load --skip-cache` erfolgreich, kein Kernelprofil geladen.
@@ -106,6 +108,22 @@ Kein automatisches Löschen, Entladen oder Rollbackskript.
 - Quellenprüfsummen: `upstream/SOURCES.json`. Die aktuelle Prüfung erfolgte auf
   Linux x86_64; andere Architekturen sind nicht freigegeben.
 
-Diese Vorprüfung belegt weder eine erfolgreiche Hostinstallation noch erlaubte
-Mountoperationen zur Laufzeit. Den bestehenden BLOCKED-Status erst nach bestandenem
-realem Smoke ändern. Die Freigabe zur Vorbereitung autorisiert keine Aktivierung.
+## Freigegebene Hostprüfung am 25. Oktober 2026
+
+Das Profil wurde nach ausdrücklicher Freigabe auf dem Testhost installiert und
+mit dem ebenfalls freigegebenen Hilfscontainer geladen. Der Hoststand entspricht
+der generierten Datei einschließlich `silent`; SHA-256:
+`a7fc39932a4da60252f8fc7234b1d3d14c59c7ea923c281ac06c4f6773550e93`.
+Die Basis-Compose-Datei wurde nicht umgestellt.
+
+Der reale Smoke mit AppArmor im Modus `enforce`, dem Seccomp-Profil,
+`--cap-drop ALL` und `--network none` bleibt BLOCKED (Exitcode 4): beide
+Produktionsvarianten scheitern mit `Can't mount proc on /proc: Operation not permitted`.
+Namespace-Erstellung und der zuvor gesperrte `rslave`-Aufruf funktionieren nun.
+Die verbleibende procfs-Sperre ist mit Docker-Maskierungen vereinbar, aber noch
+nicht eindeutig zugeordnet. Es wurden keine Maskierungen entfernt oder weiteren
+Capabilities hinzugefügt. Die folgenden Schreib-, Netzwerk- und Harnessprüfungen
+wurden wegen des fehlgeschlagenen Preflights nicht erreicht.
+
+Den BLOCKED-Status erst nach bestandenem vollständigem Smoke ändern. Das geladene
+Hostprofil allein ist kein Nachweis einer funktionsfähigen Sandbox.

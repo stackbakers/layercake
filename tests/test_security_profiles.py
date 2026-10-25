@@ -75,6 +75,14 @@ class ProfileTests(unittest.TestCase):
         smoke.check_network_isolation(unisolated_run, lambda code: [sys.executable, '-c', code])
         self.assertEqual(observed, [('checks-network-denied', 0, {'checks': True, 'expect': 1})])
 
+    def test_apparmor_all_exact_mount_rules_support_bubblewrap_silent_flag(self):
+        profile = prepare.apparmor()
+        for line in profile.splitlines():
+            if line.startswith('  mount options=(') and ',silent)' not in line:
+                self.assertIn(line.replace(') ->', ',silent) ->'), profile)
+        self.assertIn('mount options=(rslave,silent) -> /,', profile)
+        self.assertIn('mount options=(rprivate,silent) -> /oldroot/,', profile)
+
     def test_compose_handles_renamed_project_without_mutating_input(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);path=root/'docker-compose.yml'
