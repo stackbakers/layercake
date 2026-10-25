@@ -10,6 +10,7 @@ from pathlib import PurePosixPath
 
 ROOT = Path(__file__).resolve().parent
 NAME = 'devenv-agent-delivery-v1'
+MANAGED_LABEL = 'devenv.agent-delivery.engine'
 
 
 def seccomp():
@@ -115,17 +116,71 @@ def engine_host_config(document):
     return result
 
 
+def engine_create_request(document):
+    security = engine_host_config(document)
+    original = document[0]
+    if not isinstance(original.get('Config'), dict) or not isinstance(original.get('Mounts'), list):
+        raise ValueError('Full container inspect including Config and Mounts required')
+    result = copy.deepcopy(original['Config'])
+    if not result.get('Image') or not original.get('Image'):
+        raise ValueError('Missing image identity')
+    result['Image'] = original['Image']  # Pin the image actually inspected.
+    host = copy.deepcopy(original['HostConfig'])
+    if host.get('VolumesFrom'):
+        raise ValueError('VolumesFrom requires manual integration')
+    # Preserve named and anonymous volumes by their resolved names, never create
+    # a fresh anonymous volume instead of reusing persisted data.
+    for mount in original['Mounts']:
+        if mount['Type'] != 'volume':
+            continue
+        name, target = mount['Name'], mount['Destination']
+        found = False
+        for entry in host.get('Mounts') or []:
+            if entry['Target'] == target:
+                entry['Source'] = name
+                found = True
+        bindings = host.get('Binds') or []
+        for index, binding in enumerate(bindings):
+            parts = binding.split(':')
+            if len(parts) not in (2, 3):
+                raise ValueError('Ambiguous bind syntax; use structured mounts')
+            if parts[1] == target:
+                bindings[index] = ':'.join([name, *parts[1:]])
+                found = True
+        if not found:
+            host.setdefault('Mounts', []).append({'Type': 'volume', 'Source': name,
+                'Target': target, 'ReadOnly': not mount['RW']})
+    host.update(security)
+    host['AutoRemove'] = False
+    labels = result.get('Labels') or {}
+    result['Labels'] = {key: value for key, value in labels.items()
+                        if not key.startswith('com.docker.compose.')}
+    result['Labels'][MANAGED_LABEL] = 'v1'
+    result['HostConfig'] = host
+    networks = original.get('NetworkSettings', {}).get('Networks', {})
+    if host.get('NetworkMode') not in ('host', 'none') and not str(host.get('NetworkMode', '')).startswith('container:'):
+        result['NetworkingConfig'] = {'EndpointsConfig': {
+            name: {key: copy.deepcopy(endpoint[key]) for key in ('IPAMConfig', 'Aliases', 'DriverOpts')
+                   if endpoint.get(key) is not None}
+            for name, endpoint in networks.items()}}
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--compose', type=Path, metavar='PROJECT_ROOT', help='Print opt-in Compose override JSON; no writes')
     mode.add_argument('--engine-host-config', type=Path, metavar='INSPECT_JSON',
                       help='Print opt-in Engine HostConfig fragment with the procfs exception; no Docker calls')
+    mode.add_argument('--engine-create-request', type=Path, metavar='INSPECT_JSON',
+                      help='Print full Engine creation request preserving mounts and networks; no Docker calls')
     args = parser.parse_args()
-    if args.engine_host_config:
+    if args.engine_host_config or args.engine_create_request:
         try:
-            print(json.dumps(engine_host_config(json.loads(args.engine_host_config.read_text())), indent=2))
-        except (ValueError, OSError) as exc:
+            source = args.engine_create_request or args.engine_host_config
+            generate = engine_create_request if args.engine_create_request else engine_host_config
+            print(json.dumps(generate(json.loads(source.read_text())), indent=2))
+        except (ValueError, OSError, KeyError, TypeError) as exc:
             parser.error(str(exc))
     elif args.compose:
         print(json.dumps(compose(args.compose.resolve()), indent=2))

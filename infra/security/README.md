@@ -198,3 +198,70 @@ gestarteten Standardcontainer erzeugte Fragment stimmt in beiden Pfadlisten und
 den AppArmor-/Seccomp-Einstellungen mit der erfolgreichen Smoke-Konfiguration
 überein. Die lokale Ausgabe liegt unter `.local/agent-delivery/engine-host-config.json`.
 Eine dauerhafte Containerumstellung wurde nicht vorgenommen.
+
+## Vollständige Engine-Erstellung und Lebenszyklus
+
+`--engine-create-request INSPECT_JSON` übernimmt zusätzlich die vollständige
+`Config`, `HostConfig` und die konfigurierten Netzwerkendpunkte aus einem
+Container-Inspect. Das Image wird auf dessen tatsächliche Image-ID fixiert.
+Workspace-Binds, Home-Volumes, Socket, Init, Ports, Ressourcen und Umgebung
+werden übernommen; anonyme Volumes werden über ihre aufgelösten Namen gebunden.
+Automatisch vergebene IP-Adressen werden nicht kopiert, ausdrücklich konfigurierte
+IPAM-Einstellungen und Netzwerk-Aliase hingegen schon. Die vorhandenen Netzwerke
+und Volumes müssen auf demselben Daemon weiter existieren. `VolumesFrom` wird
+wegen seiner impliziten Abhängigkeiten abgelehnt.
+
+Die neue Instanz wird separat verwaltet: Compose-Verwaltungslabels werden entfernt
+und durch `devenv.agent-delivery.engine=v1` ergänzt. `AutoRemove` wird deaktiviert,
+damit Status und Stop/Start funktionieren. Alle übrigen Labels bleiben erhalten.
+Ein neuer Name wird erst beim ausdrücklichen `create` angegeben. Der Generator
+führt weiterhin keine Docker-Aufrufe aus.
+
+```sh
+umask 077
+docker inspect STANDARD_DEVELOPMENT_CONTAINER > .local/development-inspect.json
+python3 infra/security/prepare.py \
+  --engine-create-request .local/development-inspect.json \
+  > .local/development-engine-request.json
+```
+
+Inspect und Anfrage enthalten die Containerumgebung und damit möglicherweise
+Zugangsdaten. Nur lokal mit Modus 0600 aufbewahren, nicht committen oder als
+vollständige Diagnoseausgabe veröffentlichen. Für den aktuellen Entwicklungscontainer
+wurde `.local/agent-delivery/development-engine-request.json` so erzeugt und auf
+unveränderte Mounts, Umgebung, Entrypoint und Command geprüft.
+
+`engine-container.py` bietet die expliziten Aktionen `create`, `start`, `status`,
+`stop` und `remove`. Er unterstützt lokale Unix-Socket-Daemons einschließlich
+Docker-Kontextwahl. `create` verlangt ein lokal vorhandenes, per ID fixiertes
+Image und scheitert bei belegten Namen. Alle weiteren Aktionen verlangen das
+Verwaltungslabel; `remove` verwendet kein Force und löscht keine Volumes.
+
+Die folgenden Aktivierungsschritte sind vorbereitet und **nicht ausgeführt**:
+
+```sh
+python3 infra/security/engine-container.py create devenv-template-sandbox \
+  --request .local/agent-delivery/development-engine-request.json
+python3 infra/security/engine-container.py start devenv-template-sandbox
+python3 infra/security/engine-container.py status devenv-template-sandbox
+# Später nach Freigabe:
+python3 infra/security/engine-container.py stop devenv-template-sandbox
+python3 infra/security/engine-container.py remove devenv-template-sandbox
+```
+
+Vor Aktivierung die gesamte Anfrage prüfen, insbesondere Imageversion, Mounts,
+Ports, Netzwerk-Aliase und gemeinsam verwendetes Home. Der Generator aktualisiert
+das Image nicht; es muss bereits den korrigierten Runner und die Harnesses enthalten.
+Den bisherigen Container vor dem Wechsel kontrolliert stoppen: gemeinsame Aliase,
+Ports, statische Adressen und parallele Home-Nutzung können kollidieren.
+Der Stop des Entwicklungscontainers beendet auch dessen IDE-Sitzung und gehört
+deshalb in einen ausdrücklich freigegebenen Wechsel vom Host-Terminal aus.
+Die neue Instanz wird anschließend mit diesem Werkzeug verwaltet, nicht mit
+`docker compose up/down`. Zur Rückkehr die neue Instanz stoppen und die bisherige
+Instanz wieder starten; Volumes bleiben erhalten.
+
+Geprüft: 72 Tests, davon 71 bestanden und ein Sandbox-Test unter den Beschränkungen
+des laufenden Entwicklungscontainers übersprungen. Zusätzlich wurden die Anfrage
+gegen einen echten Inspect abgeglichen und die Konflikt-/Eigentumsprüfungen mit
+simulierten Engine-Antworten getestet. Ein echter Start dieses vollständigen
+Entwicklungscontainers steht aus; der erfolgreiche isolierte Smoke ersetzt ihn nicht.
