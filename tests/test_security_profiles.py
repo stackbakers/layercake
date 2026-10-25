@@ -22,6 +22,19 @@ engine_spec.loader.exec_module(engine)
 
 
 class ProfileTests(unittest.TestCase):
+    def test_full_engine_request_preserves_gateway_priorities(self):
+        original = {'Image': 'sha256:abc', 'Config': {'Image': 'example'},
+            'HostConfig': {'MaskedPaths': ['/sys/firmware'],
+                'ReadonlyPaths': ['/proc/sys'], 'NetworkMode': 'internal'},
+            'Mounts': [], 'NetworkSettings': {'Networks': {
+                'internal': {'GwPriority': 0, 'IPAddress': '172.20.0.2'},
+                'outbound': {'GwPriority': 100, 'IPAddress': '172.21.0.2'}}}}
+        before = json.dumps(original)
+        result = prepare.engine_create_request([original])
+        self.assertEqual(result['NetworkingConfig']['EndpointsConfig'], {
+            'internal': {'GwPriority': 0}, 'outbound': {'GwPriority': 100}})
+        self.assertEqual(json.dumps(original), before)
+
     def test_full_engine_request_preserves_mounts_networks_and_pins_volume(self):
         original = {'Image': 'sha256:abc', 'Config': {'Image': 'mutable:tag',
             'Env': ['EXAMPLE=value'], 'Entrypoint': ['entrypoint'], 'Cmd': ['sleep', 'infinity'],

@@ -160,7 +160,7 @@ def engine_create_request(document):
     networks = original.get('NetworkSettings', {}).get('Networks', {})
     if host.get('NetworkMode') not in ('host', 'none') and not str(host.get('NetworkMode', '')).startswith('container:'):
         result['NetworkingConfig'] = {'EndpointsConfig': {
-            name: {key: copy.deepcopy(endpoint[key]) for key in ('IPAMConfig', 'Aliases', 'DriverOpts')
+            name: {key: copy.deepcopy(endpoint[key]) for key in ('IPAMConfig', 'Aliases', 'DriverOpts', 'GwPriority')
                    if endpoint.get(key) is not None}
             for name, endpoint in networks.items()}}
     return result
