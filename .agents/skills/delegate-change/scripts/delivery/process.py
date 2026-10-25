@@ -120,10 +120,11 @@ class Sandbox:
                    '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--cap-drop', 'ALL',
                    '--ro-bind', '/', '/', '--proc', '/proc', '--dev', '/dev',
                    '--tmpfs', '/run', '--tmpfs', '/tmp', '--tmpfs', '/home', '--tmpfs', '/root',
-                   '--bind', str(home), '/delivery-home', '--setenv', 'HOME', '/delivery-home',
-                   '--setenv', 'CODEX_HOME', '/delivery-home/.codex',
-                   '--setenv', 'CLAUDE_CONFIG_DIR', '/delivery-home/.claude',
-                   '--setenv', 'DSH_HOME', '/delivery-home/.dsh',
+                   # /tmp is private and writable; / itself is already read-only.
+                   '--bind', str(home), '/tmp/delivery-home', '--setenv', 'HOME', '/tmp/delivery-home',
+                   '--setenv', 'CODEX_HOME', '/tmp/delivery-home/.codex',
+                   '--setenv', 'CLAUDE_CONFIG_DIR', '/tmp/delivery-home/.claude',
+                   '--setenv', 'DSH_HOME', '/tmp/delivery-home/.dsh',
                    '--ro-bind', str(copy), str(root)]
         if checks:
             command += ['--bind', str(copy), str(root), '--unshare-net']

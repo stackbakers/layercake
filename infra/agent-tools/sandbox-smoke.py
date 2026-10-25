@@ -54,6 +54,7 @@ def main():
                           'diagnostic': result['stderr'][:2048] if not ok else None})
         def python(code):
             return [sys.executable, '-c', code]
+        run('private-home-writable', python('import os; from pathlib import Path; Path(os.environ["HOME"], "smoke-home").write_text("ok")'))
         run('reviewer-shell-write-denied', python('from pathlib import Path; Path("forbidden").write_text("bad")'), expect=1)
         run('implementer-scoped-write', python('from pathlib import Path; Path("allowed/new").write_text("ok")'), ('allowed',))
         run('implementer-outside-scope-denied', python('from pathlib import Path; Path("forbidden").write_text("bad")'), ('allowed',), expect=1)
@@ -67,6 +68,7 @@ def main():
             else:
                 tests.append({'test': binary + '-headless-help', 'passed': False, 'diagnostic': 'missing executable'})
         tests.append({'test': 'original-preserved', 'passed': (root / 'original').read_text() == 'preserve' and not (root / 'build-output').exists()})
+        tests.append({'test': 'private-home-persisted', 'passed': (home / 'smoke-home').is_file()})
         tests.append({'test': 'scope-enforced', 'passed': (source / 'forbidden').read_text() == 'preserve' and (source / 'allowed/new').is_file()})
     passed = all(t['passed'] for t in tests)
     print(json.dumps({'status': 'PASSED' if passed else 'FAILED', 'tests': tests}, indent=2))

@@ -174,8 +174,23 @@ und erzeugt ein separates Compose-Override; die Standardkonfiguration wird nicht
 verändert. Die Basis ist ein festgeschriebener Moby-Profiles-Quellstand mit Lizenz
 und SHA-256-Nachweisen, kein Export des derzeit installierten Daemonprofils.
 
-Durchgeführt: sechs Policy-/Generatortests erfolgreich, AppArmor-Syntaxprüfung mit
+Früherer Vorprüfungsstand: sechs Policy-/Generatortests erfolgreich, AppArmor-Syntaxprüfung mit
 Parser 4.1.0 im separaten Build und `--skip-kernel-load --skip-cache` erfolgreich,
 Compose-Merge mit beiden security_opt-Einträgen erfolgreich. Keine Hostprofile geladen,
 kein Container mit diesen Profilen gestartet. Reale Isolation unter den neuen
 Profilen, mögliche procfs-Maskierungsblocker und Modellaufrufe bleiben ungeprüft.
+
+## Aktualisierter Laufzeitstand vom 25. Oktober 2026
+
+Das AppArmor-Profil ist nach Freigabe auf dem Testhost geladen. Mit den normalen
+Docker-procfs-Maskierungen scheitert der Runner an `VFS: Mount too revealing`.
+Ein separat freigegebener Vergleichstest nahm ausschließlich die Docker-Maskierungen
+und Schreibschutz-Mounts unter `/proc` aus; sämtliche `/sys`-Maskierungen blieben
+erhalten. Dabei wurde das private Runner-Home nach `/tmp/delivery-home` verlegt,
+damit dessen Mountpunkt im privaten tmpfs angelegt werden kann.
+
+Unter diesen Bedingungen bestanden alle 13 realen Smoke-Prüfungen, einschließlich
+Schreibgrenzen, Netzwerksperre und Headless-Hilfe aller drei Harnesses. Details und
+Image-ID stehen in der [Profil-Dokumentation](../../../../infra/security/README.md).
+Es gab keine Modellaufrufe. Der Entwicklungscontainer und das Compose-Override
+haben die procfs-Ausnahme nicht erhalten; deren Status bleibt BLOCKED.

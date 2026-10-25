@@ -1,6 +1,6 @@
 # Optionale Profile für agent-delivery
 
-**Opt-in; vollständiger Laufzeit-Smoke weiterhin blockiert.** Ziel ist ein
+**Opt-in; Laufzeit-Smoke mit separat freigegebener procfs-Ausnahme bestanden.** Ziel ist ein
 Linux-x86_64-Docker-Host mit AppArmor ABI 4 und Kernel-Usernamespace-Unterstützung.
 Der normale Compose-Start verwendet weiterhin die bisherigen Docker-Profile.
 Die Profile gelten für den ganzen Entwicklungscontainer, nicht nur für Bubblewrap.
@@ -120,10 +120,38 @@ Der reale Smoke mit AppArmor im Modus `enforce`, dem Seccomp-Profil,
 `--cap-drop ALL` und `--network none` bleibt BLOCKED (Exitcode 4): beide
 Produktionsvarianten scheitern mit `Can't mount proc on /proc: Operation not permitted`.
 Namespace-Erstellung und der zuvor gesperrte `rslave`-Aufruf funktionieren nun.
-Die verbleibende procfs-Sperre ist mit Docker-Maskierungen vereinbar, aber noch
-nicht eindeutig zugeordnet. Es wurden keine Maskierungen entfernt oder weiteren
-Capabilities hinzugefügt. Die folgenden Schreib-, Netzwerk- und Harnessprüfungen
-wurden wegen des fehlgeschlagenen Preflights nicht erreicht.
+Die zugehörigen Hostmeldungen um 14:47:45 bestätigen zweimal
+`VFS: Mount too revealing`. Damit ist die verbleibende Ablehnung dem VFS-Schutz
+zugeordnet. Im Testcontainer verdecken zusätzliche Mounts unter anderem
+`/proc/kcore` und `/proc/keys`; weitere procfs-Pfade sind schreibgeschützt.
+Der Kernel verweigert in einer untergeordneten User-Namespace einen neuen
+procfs-Mount, der diese eingeschränkte Sicht erweitern würde
+([Linux 7.0, mount_too_revealing/mnt_already_visible](https://github.com/torvalds/linux/blob/v7.0/fs/namespace.c)).
+### Separat freigegebener procfs-Vergleichstest
 
-Den BLOCKED-Status erst nach bestandenem vollständigem Smoke ändern. Das geladene
-Hostprofil allein ist kein Nachweis einer funktionsfähigen Sandbox.
+Nach ausdrücklicher Freigabe wurde ausschließlich für den isolierten Testcontainer
+die Docker-API-Konfiguration angepasst: `HostConfig.MaskedPaths` enthält weiterhin
+alle vom Daemon ermittelten `/sys`-Maskierungen, aber keine `/proc`-Pfade;
+`HostConfig.ReadonlyPaths` ist leer (die Standardliste bestand nur aus procfs-Pfaden).
+Das erweitert die zugängliche procfs-Sicht und ist eine zusätzliche Sicherheitsausnahme.
+AppArmor und Seccomp bleiben aktiv, UID/GID sind 1000, `CapDrop` ist `ALL`,
+Netzwerk ist `none`, Ressourcen sind 1 CPU, 1 GiB RAM und 256 Prozesse.
+Keine Host-Mounts, Geräte oder Ports. Der Testcontainer wurde danach entfernt.
+
+Dadurch wurde ein weiterer Runnerfehler sichtbar: `/delivery-home` konnte auf
+dem bereits schreibgeschützten Root-Dateisystem nicht angelegt werden.
+Das private Home wird jetzt unter dem privaten tmpfs `/tmp/delivery-home` eingebunden.
+Der Smoke prüft dessen Schreibbarkeit und den Erhalt der Datei im vorgesehenen Home.
+
+Ergebnis mit dem aktualisierten Runner: **PASSED, Exitcode 0, alle 13 Smoke-Prüfungen
+bestanden**, einschließlich Schreibgrenzen, Netzwerksperre, Originalerhalt und echter
+Headless-Hilfe von Codex, Claude Code und DSH. Keine Modellinferenz.
+Testimage: `devenv-template:procfs-smoke-fix`, ID
+`sha256:f6ff1e9a99219aa9fb05297e98ae9fefa1ea8bb381446e61054b7ce2f11f1e2f`.
+Zusätzlich: 67 Unit-/Integrationstests, davon 66 bestanden und ein Sandbox-Test
+unter den unveränderten Beschränkungen des aktuellen Entwicklungscontainers übersprungen.
+
+Die Basis-Compose-Konfiguration und das erzeugte Profil-Override enthalten diese
+procfs-Ausnahme nicht und bleiben deshalb für diesen Runner BLOCKED. Eine dauerhafte
+Übernahme der Ausnahme ist durch den Vergleichstest nicht autorisiert. Das geladene
+Hostprofil allein ist kein Nachweis einer funktionsfähigen Sandbox im Entwicklungscontainer.
