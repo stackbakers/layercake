@@ -6,6 +6,7 @@ from itertools import combinations
 import json
 from pathlib import Path
 import re
+from pathlib import PurePosixPath
 
 ROOT = Path(__file__).resolve().parent
 NAME = 'devenv-agent-delivery-v1'
@@ -84,11 +85,49 @@ def compose(project):
         'apparmor=' + NAME, 'seccomp=' + str(ROOT / 'seccomp.json')]}}}
 
 
+def engine_host_config(document):
+    """Build a HostConfig fragment for the separately approved procfs exception."""
+    if not isinstance(document, list) or len(document) != 1 or not isinstance(document[0], dict):
+        raise ValueError('Expected docker inspect JSON for exactly one container')
+    host = document[0].get('HostConfig')
+    if not isinstance(host, dict):
+        raise ValueError('Missing HostConfig')
+    result = {}
+    for key in ('MaskedPaths', 'ReadonlyPaths'):
+        paths = host.get(key)
+        if not isinstance(paths, list) or not paths:
+            raise ValueError(f'{key} must contain the daemon defaults from a standard container')
+        for path in paths:
+            if (not isinstance(path, str) or not path.startswith('/') or path.startswith('//')
+                    or str(PurePosixPath(path)) != path or '..' in PurePosixPath(path).parts
+                    or any(c.isspace() for c in path) or path == '/'):
+                raise ValueError(f'Invalid path in {key}')
+        result[key] = [path for path in paths if not path.startswith('/proc/')]
+    existing = host.get('SecurityOpt') or []
+    if not isinstance(existing, list) or not all(isinstance(value, str) for value in existing):
+        raise ValueError('Invalid SecurityOpt')
+    if any(value.startswith('systempaths') for value in existing):
+        raise ValueError('Use a standard container without systempaths exceptions')
+    result['SecurityOpt'] = [value for value in existing
+                             if not re.match(r'^(apparmor|seccomp)[=:]', value)]
+    result['SecurityOpt'] += ['apparmor=' + NAME,
+                             'seccomp=' + json.dumps(seccomp(), separators=(',', ':'))]
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--compose', type=Path, metavar='PROJECT_ROOT', help='Print opt-in Compose override JSON; no writes')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--compose', type=Path, metavar='PROJECT_ROOT', help='Print opt-in Compose override JSON; no writes')
+    mode.add_argument('--engine-host-config', type=Path, metavar='INSPECT_JSON',
+                      help='Print opt-in Engine HostConfig fragment with the procfs exception; no Docker calls')
     args = parser.parse_args()
-    if args.compose:
+    if args.engine_host_config:
+        try:
+            print(json.dumps(engine_host_config(json.loads(args.engine_host_config.read_text())), indent=2))
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+    elif args.compose:
         print(json.dumps(compose(args.compose.resolve()), indent=2))
     else:
         (ROOT / 'seccomp.json').write_text(json.dumps(seccomp(), indent=2) + '\n')

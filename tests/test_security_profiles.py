@@ -18,6 +18,30 @@ smoke_spec.loader.exec_module(smoke)
 
 
 class ProfileTests(unittest.TestCase):
+    def test_engine_fragment_preserves_other_masks_and_security_options(self):
+        host = {'MaskedPaths': ['/proc/keys', '/sys/firmware', '/custom/masked'],
+                'ReadonlyPaths': ['/proc/sys', '/custom/readonly'],
+                'SecurityOpt': ['no-new-privileges', 'apparmor=old', 'seccomp=old']}
+        original = json.dumps(host)
+        result = prepare.engine_host_config([{'HostConfig': host}])
+        self.assertEqual(result['MaskedPaths'], ['/sys/firmware', '/custom/masked'])
+        self.assertEqual(result['ReadonlyPaths'], ['/custom/readonly'])
+        self.assertEqual(result['SecurityOpt'][:2], ['no-new-privileges', 'apparmor=devenv-agent-delivery-v1'])
+        self.assertEqual(json.loads(result['SecurityOpt'][2].split('=', 1)[1]), prepare.seccomp())
+        self.assertEqual(json.dumps(host), original)
+        self.assertEqual(set(result), {'MaskedPaths', 'ReadonlyPaths', 'SecurityOpt'})
+
+    def test_engine_fragment_rejects_missing_or_ambiguous_defaults(self):
+        for document in ({}, [], [{}, {}], [{}], [{'HostConfig': {'MaskedPaths': [], 'ReadonlyPaths': []}}]):
+            with self.assertRaises(ValueError):
+                prepare.engine_host_config(document)
+        for path in ('relative', '/sys/../proc/keys', '//sys/firmware', '/sys//firmware', '/sys/firmware\n', '/'):
+            with self.assertRaises(ValueError):
+                prepare.engine_host_config([{'HostConfig': {'MaskedPaths': [path], 'ReadonlyPaths': ['/proc/sys']}}])
+        with self.assertRaises(ValueError):
+            prepare.engine_host_config([{'HostConfig': {'MaskedPaths': ['/sys/firmware'],
+                'ReadonlyPaths': ['/proc/sys'], 'SecurityOpt': ['systempaths=unconfined']}}])
+
     def test_generated_profiles_match_sources(self):
         self.assertEqual(json.loads((SECURITY / 'seccomp.json').read_text()), prepare.seccomp())
         self.assertEqual((SECURITY / 'apparmor.profile').read_text(), prepare.apparmor())

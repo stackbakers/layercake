@@ -151,7 +151,50 @@ Testimage: `devenv-template:procfs-smoke-fix`, ID
 Zusätzlich: 67 Unit-/Integrationstests, davon 66 bestanden und ein Sandbox-Test
 unter den unveränderten Beschränkungen des aktuellen Entwicklungscontainers übersprungen.
 
-Die Basis-Compose-Konfiguration und das erzeugte Profil-Override enthalten diese
+Die Basis-Compose-Konfiguration und das erzeugte Compose-Profil-Override enthalten diese
 procfs-Ausnahme nicht und bleiben deshalb für diesen Runner BLOCKED. Eine dauerhafte
 Übernahme der Ausnahme ist durch den Vergleichstest nicht autorisiert. Das geladene
 Hostprofil allein ist kein Nachweis einer funktionsfähigen Sandbox im Entwicklungscontainer.
+
+## Wiederverwendbare Engine-Konfiguration für die procfs-Ausnahme
+
+`prepare.py --engine-host-config` erzeugt jetzt offline ein Docker-Engine-
+`HostConfig`-Fragment für die getestete Ausnahme. Als Eingabe dient ein gespeicherter
+`docker inspect` eines einzelnen Standardcontainers desselben Daemons. Beide
+Pfadlisten müssen vorhanden und befüllt sein. Fehlende Defaults oder bereits mit
+`systempaths` veränderte Eingaben werden abgelehnt. Ein Container muss für die
+Erfassung seiner Konfiguration nicht gestartet werden.
+
+```sh
+docker inspect STANDARD_CONTAINER > .local/standard-container-inspect.json
+python3 infra/security/prepare.py \
+  --engine-host-config .local/standard-container-inspect.json \
+  > .local/agent-delivery-host-config.json
+```
+
+Der Generator entfernt nur Einträge unter `/proc/` aus `MaskedPaths` und
+`ReadonlyPaths`. Alle anderen Pfade werden unverändert übernommen. Er setzt die
+benannten AppArmor-/Seccomp-Profile und erhält sonstige vorhandene `SecurityOpt`-
+Einträge. Das Seccomp-Profil wird für die Engine als JSON-Inhalt eingebettet;
+die Engine erwartet dort keinen lokalen Dateinamen. Die Eingabedatei bleibt
+unverändert; der Generator führt keine Docker-Aufrufe aus.
+
+Das Fragment enthält ausschließlich diese drei Sicherheitsfelder und ist keine
+vollständige Container-Erstellungsanfrage. Vor einer dauerhaften Nutzung muss es
+in die `HostConfig` einer geprüften Engine-Erstellungsanfrage integriert werden;
+Image, Workspace-/Home-Mounts, Socket, Netzwerk und Lebenszyklus benötigen weiter
+eine eigene vollständige Konfiguration. Es wird kein Compose-Container nachträglich
+verändert. Nach Docker-Updates die Defaults vom selben Daemon neu erfassen.
+
+Compose hat keine entsprechenden `MaskedPaths`-/`ReadonlyPaths`-Servicefelder
+([Service-Referenz](https://docs.docker.com/reference/compose-file/services/)).
+Die pauschale Docker-Option `systempaths=unconfined` entfernt die Standardlisten
+vollständig und bildet die hier getestete Ausnahme mit erhaltenen `/sys`-
+Maskierungen nicht ab. Das bestehende `--compose` bleibt daher ein reines
+Profil-Override ohne procfs-Ausnahme.
+
+Geprüft: elf Profil-/Generatortests erfolgreich. Das aus einem frischen, nicht
+gestarteten Standardcontainer erzeugte Fragment stimmt in beiden Pfadlisten und
+den AppArmor-/Seccomp-Einstellungen mit der erfolgreichen Smoke-Konfiguration
+überein. Die lokale Ausgabe liegt unter `.local/agent-delivery/engine-host-config.json`.
+Eine dauerhafte Containerumstellung wurde nicht vorgenommen.
