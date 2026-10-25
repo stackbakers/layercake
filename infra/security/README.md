@@ -265,3 +265,40 @@ des laufenden Entwicklungscontainers übersprungen. Zusätzlich wurden die Anfra
 gegen einen echten Inspect abgeglichen und die Konflikt-/Eigentumsprüfungen mit
 simulierten Engine-Antworten getestet. Ein echter Start dieses vollständigen
 Entwicklungscontainers steht aus; der erfolgreiche isolierte Smoke ersetzt ihn nicht.
+
+## Integrationsstand am 26. Oktober 2026
+
+Das vollständige `infra/Dockerfile` wurde als `devenv-template:delivery-ready`
+gebaut, Image-ID
+`sha256:635418341a2eb381660b4a24dd021e6dd74af68f52c44ade2e838f989c25d6ef`.
+Die drei Versions-/Headless-Help-Prüfungen im Build bestanden. Mit diesem Image
+wurde der separat freigegebene isolierte procfs-Smoke wiederholt: alle 13
+Prüfungen bestanden, Exitcode 0; der Testcontainer wurde entfernt.
+Die Testsuite umfasst jetzt 73 Tests: 72 bestanden, ein Sandbox-Test im laufenden
+Standardcontainer übersprungen. Die Gateway-Prioritäten werden übernommen.
+
+Die lokale Datei `.local/agent-delivery/development-engine-request.json` wurde
+aus einem frischen Inspect des laufenden Entwicklungscontainers neu erzeugt
+und ausdrücklich auf diese neue Image-ID gesetzt (Modus 0600). Dadurch bleibt
+die Umgebung einschließlich der Mounts erhalten und das neue Image wird verwendet.
+Die Datei enthält möglicherweise Geheimnisse und bleibt lokal.
+Build-, Test- und Smoke-Protokolle liegen ebenfalls unter `.local/agent-delivery/`.
+
+Der dauerhafte Wechsel benötigt weiterhin eine eigene Freigabe. Vom Host-Terminal
+im Projektverzeichnis aus sind danach diese Befehle vorgesehen; der erste beendet
+die bisherige IDE-Sitzung:
+
+```sh
+docker stop devenv-template
+python3 infra/security/engine-container.py create devenv-template-sandbox \
+  --request .local/agent-delivery/development-engine-request.json
+python3 infra/security/engine-container.py start devenv-template-sandbox
+docker exec devenv-template-sandbox python3 /opt/agent-tools/sandbox-smoke.py
+```
+
+Bei Fehlern den neuen Container, sofern gestartet, mit dem Lifecycle-Werkzeug
+stoppen und `docker start devenv-template` ausführen. Den alten Container und die
+Volumes für diesen Rückweg erhalten. In VS Code anschließend an den laufenden
+neuen Container anhängen; die bestehende Compose-Devcontainer-Konfiguration startet
+weiterhin den bisherigen Service. Ein echter delegierter Modellauftrag mit der
+gewählten Providerkonfiguration steht nach dem Wechsel noch aus.
