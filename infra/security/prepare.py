@@ -148,6 +148,8 @@ def engine_create_request(document):
                 bindings[index] = ':'.join([name, *parts[1:]])
                 found = True
         if not found:
+            if host.get('Mounts') is None:
+                host['Mounts'] = []
             host.setdefault('Mounts', []).append({'Type': 'volume', 'Source': name,
                 'Target': target, 'ReadOnly': not mount['RW']})
     host.update(security)

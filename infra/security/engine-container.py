@@ -11,10 +11,11 @@ import subprocess
 from urllib.parse import quote
 
 LABEL = 'devenv.agent-delivery.engine'
+DOCKER = os.environ.get('DOCKER_CMD', 'docker')
 
 
 def docker_json(*args):
-    return json.loads(subprocess.check_output(['docker', *args], text=True))
+    return json.loads(subprocess.check_output([DOCKER, *args], text=True))
 
 
 def require_managed(name):
@@ -24,6 +25,16 @@ def require_managed(name):
     return details['Id']
 
 
+def local_endpoint():
+    endpoint = os.environ.get('DOCKER_HOST') if not os.environ.get('DOCKER_CONTEXT') else None
+    if not endpoint:
+        context = docker_json('context', 'inspect')[0]
+        endpoint = context['Endpoints']['docker']['Host']
+    if not endpoint.startswith('unix://'):
+        raise ValueError('Only local Unix-socket Docker endpoints are supported')
+    return endpoint
+
+
 def create(name, request):
     if request.get('Labels', {}).get(LABEL) != 'v1':
         raise ValueError('Request lacks the generator ownership label')
@@ -31,12 +42,7 @@ def create(name, request):
     if not str(request.get('Image', '')).startswith('sha256:'):
         raise ValueError('A pinned local image ID is required')
     docker_json('image', 'inspect', request['Image'])
-    endpoint = os.environ.get('DOCKER_HOST') if not os.environ.get('DOCKER_CONTEXT') else None
-    if not endpoint:
-        context = docker_json('context', 'inspect')[0]
-        endpoint = context['Endpoints']['docker']['Host']
-    if not endpoint.startswith('unix://'):
-        raise ValueError('Only local Unix-socket Docker endpoints are supported')
+    endpoint = local_endpoint()
 
     class Connection(http.client.HTTPConnection):
         def connect(self):
@@ -80,9 +86,9 @@ def main():
                 info = docker_json('inspect', container)[0]
                 print(json.dumps({'Id': container, 'State': info['State']}, indent=2))
             elif args.action == 'remove':
-                subprocess.run(['docker', 'rm', container], check=True)
+                subprocess.run([DOCKER, 'rm', container], check=True)
             else:
-                subprocess.run(['docker', args.action, container], check=True)
+                subprocess.run([DOCKER, args.action, container], check=True)
     except (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
         parser.exit(1, str(exc) + '\n')
 

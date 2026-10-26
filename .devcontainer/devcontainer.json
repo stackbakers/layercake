@@ -9,8 +9,9 @@
     "make",
     "-C",
     "${localWorkspaceFolder}",
-    "build"
+    "up"
   ],
+  "postStartCommand": ["python3", "/opt/agent-tools/runtime-check.py"],
   "updateRemoteUserUID": false,
   "workspaceFolder": "/workspace",
   "customizations": {

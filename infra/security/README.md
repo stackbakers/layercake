@@ -1,10 +1,133 @@
 # Optionale Profile für agent-delivery
 
-**Opt-in; Laufzeit-Smoke mit separat freigegebener procfs-Ausnahme bestanden.** Ziel ist ein
+**Regulärer Make-/VS-Code-Start mit gezielter procfs-Ausnahme; Hosteinrichtung erforderlich.** Ziel ist ein
 Linux-x86_64-Docker-Host mit AppArmor ABI 4 und Kernel-Usernamespace-Unterstützung.
-Der normale Compose-Start verwendet weiterhin die bisherigen Docker-Profile.
+`make up` und der VS-Code-Initialisierungsschritt verwenden den Engine-Start.
+Ein direkter Compose-Start verwendet weiterhin die bisherigen Docker-Profile.
 Die Profile gelten für den ganzen Entwicklungscontainer, nicht nur für Bubblewrap.
 Sie erweitern dessen erlaubte Kernel-Angriffsfläche; das ist eine bewusste Ausnahme.
+
+## Regulärer Template-Start
+
+Auf jedem neuen Docker-Host müssen Linux x86_64, AppArmor ABI 4, der AppArmor-Parser,
+Kernel-Usernamespaces, Python 3, Make und Docker mit Compose vorhanden sein.
+Rootless Docker und Docker Desktop sind für diesen Workflow nicht validiert.
+Das bekannte Basis-Image muss weiterhin vor dem Projekt gebaut werden.
+
+Nach Prüfung und ausdrücklicher administrativer Freigabe auf dem Docker-Host:
+
+```sh
+sudo sh infra/security/install-host.sh
+```
+
+Das Skript prüft die Profilsyntax, installiert ausschließlich
+`/etc/apparmor.d/devenv-agent-delivery-v1` und lädt dieses Profil. Ein vorhandenes
+abweichendes Profil wird nicht überschrieben. Ein identisches Profil kann nach
+Hostneustart erneut geladen werden. Keine Änderung an globalen Sysctls oder
+`docker-default`; keine automatischen Installationen im Make-/VS-Code-Start.
+Ein nicht unterstützter Parser/ABI-Stand führt zum Fehler.
+
+Ein frisches Template-Projekt anschließend auf dem Host starten:
+
+```sh
+make init
+make host-check
+make up
+```
+
+`host-check` prüft Plattform und Docker-AppArmor-Unterstützung ohne Containerstart.
+Ob das benannte Profil tatsächlich geladen ist, prüft Docker erst beim Start;
+fehlende Hostprofile führen zu einem Fehler mit Verweis auf diese Anleitung.
+`make up` baut das aktuelle Dockerfile, erzeugt einen **gestoppten** Compose-Container
+als Vorlage und übernimmt dessen Image-ID, Mounts, Ports, Netzwerke und Umgebung.
+Die Engine erstellt danach den gleichnamigen regulären Entwicklungscontainer mit
+den Sicherheitsoptionen und startet ihn über Compose mit `--no-recreate`.
+Die Vorlage wird niemals mit Standardprofilen gestartet.
+
+Die Compose-Projekt-/Service-Labels bleiben hierbei ausdrücklich erhalten.
+VS Code findet dadurch den bereits gestarteten Service. `make shell`, `make tmux`
+und `make down` arbeiten mit demselben Container; Home-Volumes bleiben bei `down`
+erhalten. Für diesen Ablauf gibt es keinen separaten `-sandbox`-Container.
+Andere Compose-Dienste und Abhängigkeiten werden mitgestartet; deren Image-Builds
+oder Pulls müssen bei Bedarf vorher erfolgen (`--no-build` beim Start).
+
+Der Start prüft das aktive AppArmor-Profil und beide Bubblewrap-Policies. Bei
+fehlgeschlagener Prüfung wird der Entwicklungscontainer gestoppt; kein ungeschützter
+Ersatz. Ein Konfigurationsfingerabdruck erkennt geänderte Images, Compose-Einstellungen
+und Richtlinien. Ein veränderter oder noch nicht integrierter Container wird erst
+nach ausdrücklichem Neubau ersetzt:
+
+```sh
+# Im Host-Terminal, beendet die IDE- und tmux-Sitzungen dieses Containers:
+make stop
+make recreate
+```
+
+Der alte Container muss vor `recreate` gestoppt sein. Das Werkzeug entfernt ihn
+ohne Force und ohne Volume-Löschung; Änderungen ausschließlich in seiner
+beschreibbaren Root-Schicht gehen dabei wie beim normalen Container-Neubau verloren.
+Ein privater Inspect wird zuvor unter `.local/dev-container/previous-inspect.json`
+gesichert, die neue Anfrage liegt unter `.local/dev-container/request.json`.
+Die Dateien haben Modus 0600 und können Geheimnisse enthalten; nicht veröffentlichen.
+Ein Prozesslock verhindert parallele Erstellungsversuche dieses Projekts.
+Anonyme Volumes werden bei unverändertem Ziel wiederverwendet; explizit neu
+konfigurierte benannte Volumes werden respektiert. Keine veralteten Image-IDs
+aus früheren Projekten oder Testläufen übernehmen.
+
+### VS Code
+
+Das Projekt lokal öffnen und **Dev Containers: Reopen in Container** ausführen.
+`initializeCommand` ruft auf dem Host `make up` auf; VS Code verbindet sich mit
+dem laufenden Compose-Service. Erweiterungen und Einstellungen bleiben in
+`.devcontainer/devcontainer.json`. `postStartCommand` prüft die Sandbox erneut.
+Die Wiederverwendung eines bereits laufenden Services entspricht dem
+[Devcontainer-CLI-Ablauf](https://github.com/devcontainers/cli/blob/main/src/spec-node/dockerCompose.ts).
+
+**Einschränkung:** Der native VS-Code-Befehl **Rebuild Container** kann den vom
+Initialisierungsschritt vorbereiteten Container anschließend entfernen und einen
+neuen mit Docker-Defaults erstellen. Die Post-Start-Prüfung meldet diesen Zustand.
+Für einen unterstützten Neubau auf dem Host `make stop; make recreate` ausführen
+und danach wieder **Reopen in Container**. Direkte `docker compose up`-Aufrufe
+ersetzen den Engine-Start nicht. Änderungen an Devcontainer-Features, zusätzlichen
+VS-Code-Mounts oder `runServices` werden nicht in die Engine-Anfrage übernommen;
+erforderliche Dienste, Mounts und Laufzeitoptionen in Compose beschreiben.
+
+### Migration vom separaten Testcontainer
+
+Auf dem Host zuerst `docker stop <projekt>-sandbox` ausführen, falls der alte
+Testcontainer noch läuft. Danach `make stop; make recreate` verwenden und das
+Projekt lokal über **Reopen in Container** öffnen. Paralleler Betrieb des alten
+`-sandbox`-Containers wird wegen des gemeinsam verwendeten Home-Volumes abgelehnt.
+Der Testcontainer wird nicht automatisch gelöscht. Bestehende Nutzeranmeldungen
+und Dotfiles im regulären Home-Volume bleiben erhalten.
+
+### Verifikation der Integration
+
+Der neue Startweg wurde auf dem vorhandenen Docker-Host mit einem frisch
+initialisierten, eindeutig benannten Testprojekt tatsächlich ausgeführt:
+Engine-Erstellung, Erhalt der Compose-Servicezuordnung, Wiederverwendung derselben
+Container-ID, Stop/Start, ausdrücklicher Neubau mit neuer ID und alle 13
+Sandbox-Smoke-Prüfungen bestanden. Das vollständige Dockerfile wurde dafür neu
+gebaut. Der Testservice lief mit UID/GID 1000, `CapDrop=ALL`, Netzwerk `none`,
+1 CPU, 1 GiB RAM und 256 Prozessen; keine Host-Mounts, Geräte, Ports oder
+Provideraufrufe. Die Testcontainer wurden entfernt.
+
+Die Exec-Prüfungen verwendeten im Live-Test abgekoppelte Prozesse und das Auslesen
+von Ergebnisdatei und Exitcode: Die Streaming-Verbindung über den bestehenden
+Socket-Proxy des laufenden Entwicklungscontainers verlor Ausgaben vorzeitig.
+Der produktive Startweg läuft auf dem Host und verwendet dessen lokalen Docker-
+Socket. Dieser Proxy wurde im Rahmen der Integration nicht verändert.
+
+Automatisierte Tests prüfen zusätzlich Konfigurationsänderungen, Verweigerung
+fremder/laufender Container, Migration, Volume-Erhalt und Abbruch bei fehlender,
+ungültiger oder zeitlich überschrittener Laufzeitbestätigung. Die tatsächliche
+VS-Code-Oberfläche, der neue Startweg mit dem vollständigen Workspace-/Socket-Mount
+und ein echter delegierter Modellauftrag wurden noch nicht ausgeführt.
+Die bereits separat bestandene vollständige Sandbox-Prüfung ersetzt diese
+abschließende Prüfung des integrierten Host-/IDE-Ablaufs nicht.
+
+Die folgenden Abschnitte dokumentieren Entwurf, frühere Einzelprüfungen und den
+manuellen Engine-Weg. Für neue Projekte gilt der oben beschriebene Make-Start.
 
 ## Quellen und Umfang
 

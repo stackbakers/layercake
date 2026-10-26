@@ -6,9 +6,17 @@ Das Projekt-Image erbt über `FROM` vom separat gebauten Basis-Image
 
 ## Voraussetzungen
 
-Auf dem Host werden Docker mit Compose v2 und Make benötigt. Für VS Code wird
+Auf dem Host werden Python 3, Docker mit Compose v2 oder neuer und Make benötigt.
+Der Sandbox-Start setzt einen lokalen Linux-x86_64-Docker-Daemon mit AppArmor
+ABI 4 voraus; Rootless Docker ist für diesen Startweg nicht freigegeben.
+Für VS Code wird
 zusätzlich die Erweiterung **Dev Containers** benötigt. Docker-Builds und die
 Container-Verwaltung erfolgen auf dem Host.
+
+Einmal je Docker-Host das [Sandboxprofil prüfen und einrichten](infra/security/README.md#regulärer-template-start).
+Die Installation erfolgt ausdrücklich auf dem Host; `make init` und der Image-Build
+ändern dessen Sicherheitskonfiguration nicht. Für weitere Projekte auf demselben
+Host kann das unveränderte Profil wiederverwendet werden.
 
 Vor der ersten Nutzung im Basis-Repository `make build` ausführen. Das Basis-Image
 muss im selben Docker-Daemon verfügbar sein, mit dem das Projekt gebaut wird.
@@ -30,6 +38,7 @@ Im neuen Projekt:
 ```sh
 make init
 # .env bei Bedarf anpassen
+make host-check
 make up
 make shell
 ```
@@ -64,17 +73,35 @@ einen eigenen Namen, damit Container und Home-Volumes getrennt bleiben.
 ```sh
 make build   # baut das Projekt-Image auf dem vorhandenen Basis-Image
 make up      # baut das Projekt-Image und startet den benannten Container
+make stop    # stoppt den Entwicklungscontainer; beendet dessen IDE-/tmux-Sitzungen
+make recreate # nach make stop: baut neu und erstellt den Container neu, Volumes bleiben
 make shell   # öffnet zsh im laufenden Container
 make tmux    # öffnet oder erstellt die tmux-Sitzung docker im Container
 make config  # prüft die Compose-Konfiguration
 make down    # entfernt Container und Netzwerk; das Home-Volume bleibt erhalten
 ```
 
-Für VS Code das neue Projekt auf dem Host öffnen und
-**Dev Containers: Reopen in Container** ausführen. Der `initializeCommand` führt
-`make build` auf dem Host aus. VS Code startet den beim Initialisieren benannten Service und
-öffnet `/workspace` mit dem im Image festgelegten Benutzer. Die automatische
-UID/GID-Anpassung ist wie im Basis-Repository deaktiviert.
+`make up` verwendet Compose als Projektbeschreibung. Ein gestoppter Compose-Container
+liefert die vom Daemon aufgelösten Mounts, Netzwerke und Standardmaskierungen.
+Der Engine-Start ersetzt diese Vorlage vor dem ersten Start durch den gleichnamigen
+Entwicklungscontainer mit dem geprüften AppArmor-/Seccomp-Profil und der gezielten
+procfs-Ausnahme. Andere Pfadmaskierungen bleiben erhalten. Es gibt keinen zusätzlichen
+`-sandbox`-Container und keinen ungeschützten Fallback. Compose-Labels bleiben erhalten,
+damit `make shell`, `make down` und VS Code denselben Service finden.
+
+Für VS Code das Projekt auf dem Host öffnen und **Dev Containers: Reopen in Container**
+ausführen. Der `initializeCommand` führt `make up` auf dem Host aus. VS Code verbindet
+sich mit dem bereits laufenden Service und übernimmt weiterhin Erweiterungen und
+Einstellungen aus `.devcontainer/devcontainer.json`. Ein `postStartCommand` prüft
+das aktive Profil und beide Bubblewrap-Policies. Die automatische UID/GID-Anpassung
+bleibt deaktiviert.
+
+Nach Image- oder Konfigurationsänderungen im Host-Terminal `make stop` und
+`make recreate` ausführen, danach **Reopen in Container**. Den nativen Befehl
+**Rebuild Container** nicht verwenden: VS Code kann den zuvor vorbereiteten
+Container selbst entfernen und mit Docker-Defaults erstellen. Die Laufzeitprüfung
+meldet diesen Fehler; zur Wiederherstellung ebenfalls `make stop; make recreate`.
+Direktes `docker compose up` ist kein unterstützter Sandbox-Startweg.
 
 ## Projekt erweitern
 
@@ -104,8 +131,8 @@ ist SSH-Zugriff nötig. VS Code kann den SSH-Agent des Hosts weiterreichen.
 
 Nach einem Basis-Image-Update das neue Image im selben Docker-Daemon bereitstellen
 (lokal neu bauen oder aus der Registry ziehen), gegebenenfalls `CORE_IMAGE`
-anpassen und `make up` ausführen. In VS Code anschließend
-**Dev Containers: Rebuild Container** verwenden.
+anpassen und auf dem Host `make stop; make recreate` ausführen. In VS Code anschließend
+**Dev Containers: Reopen in Container** verwenden.
 
 Änderungen am Template werden nicht automatisch in bereits erstellte Projekte
 übertragen. Die gemeinsame Entwicklungsumgebung wird im Basis-Repository
@@ -232,11 +259,11 @@ Die lokale Zustimmung liegt im gemeinsamen Git-Verzeichnis; neue Klone starten
 unkonfiguriert. Credentials werden erst zur Laufzeit eingerichtet und bleiben im
 bestehenden Home-Volume. Es werden keine Modelle durch den Build authentifiziert.
 
-**Aktuelle Einschränkung:** Auf dem geprüften Docker-Host sind unprivilegierte
-User-Namespaces für Bubblewrap gesperrt. Der Runner blockiert dort vor dem ersten
-Agentenaufruf. Ein nutzbarer isolierter End-to-End-Lauf auf diesem Host ist daher
-noch nicht nachgewiesen. Die Sicherheitskontrolle wurde nicht abgeschaltet.
-Siehe [Prüfstand und Harnessdetails](.agents/skills/delegate-change/references/harnesses.md).
+Die Sandbox benötigt die Hosteinrichtung und den Engine-Start durch `make up`.
+Der separat geprüfte Lauf mit diesen Sicherheitsoptionen hat alle 13 Smoke-Prüfungen
+bestanden. Ein echter delegierter Modellauftrag erfordert zusätzlich die bestätigte
+Skill-Konfiguration und nutzbare Provideranmeldungen; der Image-Build richtet diese
+nicht ein. Siehe [Prüfstand und Harnessdetails](.agents/skills/delegate-change/references/harnesses.md).
 
 Die zusätzlichen Tests benötigen `python3-jsonschema` (im Image enthalten):
 
@@ -245,7 +272,6 @@ python3 -m unittest discover -s tests -v
 python3 /opt/agent-tools/smoke.py
 ```
 
-Für die noch ausstehende Hostfreigabe liegen [optionale Sandboxprofile](infra/security/README.md)
-mit einem Compose-Override-Generator vor. Sie werden weder durch `make up` noch durch
-`make init` automatisch aktiviert. Syntax- und Konfigurationsprüfung sind erfolgt;
-die Laufzeitprüfung nach administrativer Freigabe steht aus.
+Die [Sandboxdokumentation](infra/security/README.md#regulärer-template-start)
+beschreibt Hostinstallation, Migration vom bisherigen separaten Container und
+die Grenzen der VS-Code-Integration. Hostprofile werden niemals automatisch geladen.

@@ -1,5 +1,22 @@
 # Harnessintegration und Prüfstand
 
+## Aktueller Integrationsstand (26.10.2026)
+
+Bubblewrap und die drei Harnesses werden im Image installiert. Der reguläre
+Template-Start verwendet jetzt `make up` beziehungsweise den VS-Code-
+Initialisierungsschritt: Compose liefert eine gestoppte Konfigurationsvorlage,
+die Engine erstellt den gleichnamigen Entwicklungscontainer mit den geprüften
+AppArmor-/Seccomp-Regeln und der gezielten procfs-Ausnahme. Voraussetzung ist die
+einmalige Hosteinrichtung. Ein separater `-sandbox`-Container ist dafür nicht nötig.
+
+Ein isolierter Live-Test des neuen Startwegs mit neuem Projektnamen bestand
+Erstellung, Wiederverwendung, Neustart, Neubau und alle 13 Sandbox-Smoke-Prüfungen.
+Die vollständige Host-/VS-Code-Migration und authentifizierte Modellaufträge
+stehen noch aus. Neubauten erfolgen auf dem Host mit `make stop; make recreate`,
+danach **Reopen in Container**; der native VS-Code-Rebuild wird nicht unterstützt.
+Details und Grenzen: [regulärer Template-Start](../../../../infra/security/README.md#regulärer-template-start).
+Die späteren datierten Befunde dokumentieren den vorherigen Stand.
+
 Die Installation gehört ausschließlich zum Image-Build in `infra/Dockerfile`,
 unmittelbar neben OpenCode/OpenSpec. Der separate npm-Baum unter `/opt/agent-tools`
 vermeidet Änderungen an Anwendungsabhängigkeiten und überlebt Home-Volume-Updates.
@@ -41,7 +58,7 @@ Maßgeblich für Adapterdetails sind die oben gepinnten Pakete.
 - Unabhängige Vorwärtsprüfung identifizierte Fehler bei Resume und finaler
   Schlichtungsevidenz; diese wurden korrigiert und Regressionstests ergänzt.
 
-## Offene Abnahmegrenzen
+## Frühere Abnahmegrenzen vor Host-/Engine-Integration
 
 Bubblewrap kann auf diesem Host weder im laufenden noch im neu gebauten
 Standardcontainer User-Namespaces anlegen. Die reale Schreibschutzprüfung und
