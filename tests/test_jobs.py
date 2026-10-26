@@ -933,3 +933,57 @@ elif {boundary!r} == "commit":
         with patch("mdma.removable.UDisks", return_value=adapter):
             result = resume_job(self.store, self.backend, job_id)
         self.assertEqual(result.status, "interrupted")
+
+    def test_removal_after_publication_returns_interrupted_cli_result_and_journal(self):
+        import shutil
+
+        from mdma import barriers
+        from tests.test_removable import CARD
+
+        adapter, _saved_job = self._device_job()
+        removed = False
+
+        def remove_at_publication(boundary):
+            nonlocal removed
+            if boundary == barriers.PUBLICATION and not removed:
+                removed = True
+                shutil.rmtree(self.source_root)
+                del adapter.transport.objects[CARD]
+
+        with (
+            patch("mdma.cli.UDisks", return_value=adapter),
+            patch("mdma.removable.UDisks", return_value=adapter),
+            patch("mdma.cli.StateStore", return_value=self.store),
+            patch("mdma.jobs.barriers.reach", side_effect=remove_at_publication),
+        ):
+            code, output, error = self.run_cli(
+                "import", "--device", CARD, "--profile", "test",
+                "--config", self.config_path, "--json",
+            )
+
+        self.assertTrue(removed, "import never reached publication")
+        self.assertEqual(code, 3, error)
+        self.assertEqual(error, "")
+        result = json.loads(output)
+        self.assertEqual(result["status"], "interrupted")
+        self.assertEqual(result["selected_media"]["confirmed"], 0)
+        self.assertEqual(result["groups"]["confirmed"], 0)
+        self.assertFalse(result["whole_card_covered"])
+        self.assertTrue(any("source medium unavailable" in issue for issue in result["issues"]))
+        status = job_status(self.store, result["job_id"])
+        self.assertEqual(status["status"], "interrupted")
+        self.assertEqual(status["groups"], {"incomplete": 1})
+        self.assertEqual(status["entries"], {"failed": 2})
+        self.assertEqual(self.backend.read_receipts(result["job_id"]), [])
+
+    def test_unrelated_errors_with_unchanged_medium_are_not_reported_as_interruption(self):
+        adapter, job_id = self._device_job()
+        for failure in (ValueError("invalid operation"), OSError("target IO failed")):
+            with (
+                self.subTest(failure=type(failure).__name__),
+                patch("mdma.removable.UDisks", return_value=adapter),
+                patch("mdma.jobs._resume_job", side_effect=failure),
+                self.assertRaises(type(failure)) as raised,
+            ):
+                resume_job(self.store, self.backend, job_id)
+            self.assertIs(raised.exception, failure)

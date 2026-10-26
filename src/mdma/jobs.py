@@ -592,7 +592,15 @@ def _resume_observed_job(store, backend, job_id, row, observation) -> JobResult:
 
     try:
         with guarded_source(UDisks().guard(observation)):
-            result = _resume_job(store, backend, job_id)
+            try:
+                result = _resume_job(store, backend, job_id)
+            except (OSError, ValueError):
+                # Inventory/path operations can fail before a guarded file
+                # read when the mount vanishes. Re-resolve the medium so the
+                # normal interruption handler also finalizes these jobs.
+                # Preserve the original error if the source is still stable.
+                check_source_guard()
+                raise
             check_source_guard()
             return result
     except SourceChangedError as exc:
