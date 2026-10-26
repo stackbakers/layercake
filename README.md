@@ -62,10 +62,11 @@ Benutzername und Home-Verzeichnis müssen zum Basis-Image passen. Für stabile
 Ableitungen einen festen Image-Tag oder Digest statt `latest` verwenden.
 
 `COMPOSE_PROJECT_NAME` legt sowohl den Compose-Projektnamen als auch den
-Containernamen fest. `make init` synchronisiert außerdem den Service-Schlüssel
-in `docker-compose.yml` sowie `name`, `service` und `runServices` in
-`.devcontainer/devcontainer.json`. Andere Make-Ziele gleichen diese Werte mit
-`.env` ab. Jedes Projekt benötigt
+Containernamen fest. `make init` synchronisiert bei der Standardvorlage außerdem
+den Service-Schlüssel in `docker-compose.yml` sowie die zugehörigen Namensverweise
+in `.devcontainer/devcontainer.json`. Bei eigenen Compose-Dateien bleiben die
+Service-Namen erhalten. Andere Make-Ziele prüfen die Konfiguration, ohne Services
+umzubenennen. Jedes Projekt benötigt
 einen eigenen Namen, damit Container und Home-Volumes getrennt bleiben.
 
 ## Verwendung

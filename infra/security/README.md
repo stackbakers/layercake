@@ -41,8 +41,11 @@ fehlende Hostprofile führen zu einem Fehler mit Verweis auf diese Anleitung.
 `make up` baut das aktuelle Dockerfile, erzeugt einen **gestoppten** Compose-Container
 als Vorlage und übernimmt dessen Image-ID, Mounts, Ports, Netzwerke und Umgebung.
 Die Engine erstellt danach den gleichnamigen regulären Entwicklungscontainer mit
-den Sicherheitsoptionen. Andere Services werden zunächst mit `up --no-start --no-deps`
-auf ihre aktuelle Konfiguration gebracht; anschließend startet Compose den Graphen
+den Sicherheitsoptionen. Unabhängige Services werden zunächst mit `up --no-start --no-deps`
+auf ihre aktuelle Konfiguration gebracht. Direkte und indirekte Abhängige des
+Entwicklungsservices folgen nach dessen Engine-Erstellung. Beim Austausch werden
+diese neu erstellt, damit etwa `network_mode: service:<dev>` auf den endgültigen
+Container verweist. Anschließend startet Compose den Graphen
 mit `--no-recreate`. So bleiben Abhängigkeitsreihenfolge und Healthchecks erhalten,
 ohne den vorbereiteten Entwicklungscontainer durch einen Standardcontainer zu ersetzen.
 Die Vorlage wird niemals mit Standardprofilen gestartet.
@@ -94,6 +97,9 @@ Die Wiederverwendung eines bereits laufenden Services entspricht dem
 [Devcontainer-CLI-Ablauf](https://github.com/devcontainers/cli/blob/main/src/spec-node/dockerCompose.ts).
 
 Kommentare und abschließende Kommas in `devcontainer.json` werden unterstützt.
+Die vorgeschaltete Make-Initialisierung verwendet denselben Parser. Bei bestehender
+Konfiguration benennt `ensure-env` keine Services oder Dateien um; die ausdrückliche
+Initialisierung benennt nur Services in der konventionell aufgebauten Standardvorlage um.
 `dockerComposeFile` kann eine Datei oder eine geordnete Liste relativer/absoluter
 Dateipfade enthalten. Build, Start, Stop, Konfigurationsprüfung, Shell und `down`
 verwenden dieselbe Liste. Pfadvariablen wie `${localWorkspaceFolder}` werden in
@@ -155,6 +161,14 @@ blieb erhalten. Danach bestanden erneut alle 13 Sandbox-Smoke-Prüfungen.
 Docker-Kontextauswahl und sämtliche Make-Compose-Aktionen sind durch zusätzliche
 Regressionstests abgesichert; `check-host` und `config` wurden mit
 `DOCKER_CMD='docker --context default'` tatsächlich aufgerufen.
+
+Die nachfolgende Sidecar-Korrektur wurde ebenfalls isoliert mit Docker geprüft:
+Ein Service mit `network_mode: service:<dev>` startete nach der Engine-Erstellung,
+blieb bei Wiederverwendung erhalten und verwies nach dem Austausch auf die neue
+Container-ID. Fehlerwiederaufnahme und Home-Daten blieben erhalten; alle 13
+Sandbox-Smoke-Prüfungen bestanden. Regressionstests rufen außerdem die Make-Ziele
+einschließlich `ensure-env` mit JSONC, alternativen Compose-Dateien und eigenen
+Service-Namen auf.
 
 Die folgenden Abschnitte dokumentieren Entwurf, frühere Einzelprüfungen und den
 manuellen Engine-Weg. Für neue Projekte gilt der oben beschriebene Make-Start.

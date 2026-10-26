@@ -177,6 +177,44 @@ class DevContainerTests(unittest.TestCase):
             unittest.mock.call('up', '--no-start', '--no-deps', '--no-build', 'database'),
             unittest.mock.call('up', '-d', '--no-build', '--no-recreate')])
 
+    def test_namespace_sidecars_are_created_after_final_engine_container(self):
+        self.config['services'].update({
+            'database': {'image': 'database:v2'},
+            'sidecar': {'network_mode': 'service:fresh-project'},
+            'observer': {'depends_on': {'sidecar': {'condition': 'service_started'}}}})
+        mocks, create = self.patches()
+        events = []
+        mocks['compose'].side_effect = lambda *args, **kwargs: events.append(args)
+        create.side_effect = lambda *args: events.append(('engine-created',))
+        dev.up()
+        self.assertEqual(events, [
+            ('up', '--no-start', '--no-deps', '--no-build', 'database'),
+            ('create', '--no-build', '--no-recreate', 'fresh-project'),
+            ('engine-created',),
+            ('up', '--no-start', '--no-deps', '--no-build', '--force-recreate', 'sidecar', 'observer'),
+            ('up', '-d', '--no-build', '--no-recreate')])
+
+    def test_reusing_engine_container_does_not_force_recreate_sidecars(self):
+        self.config['services']['sidecar'] = {'ipc': 'service:fresh-project'}
+        mocks, create = self.patches(self.configured())
+        dev.up()
+        create.assert_not_called()
+        self.assertEqual(mocks['compose'].call_args_list, [
+            unittest.mock.call('up', '--no-start', '--no-deps', '--no-build', 'sidecar'),
+            unittest.mock.call('up', '-d', '--no-build', '--no-recreate')])
+
+    def test_resuming_after_engine_creation_refreshes_namespace_sidecars(self):
+        self.config['services']['sidecar'] = {'network_mode': 'service:fresh-project'}
+        current = self.configured()
+        mocks, create = self.patches(current)
+        # Persist the transaction independently of the write spy used by up().
+        dev.checkpoint_path().write_text(json.dumps({'version': 1, 'project': self.config['name'],
+            'service': 'fresh-project', 'name': 'fresh-project', 'previous': current}))
+        dev.up()
+        create.assert_not_called()
+        mocks['compose'].assert_any_call('up', '--no-start', '--no-deps', '--no-build',
+                                        '--force-recreate', 'sidecar')
+
     def test_wrong_project_is_never_removed(self):
         self.prototype['Config']['Labels']['com.docker.compose.project'] = 'other'
         mocks, create = self.patches(self.prototype)

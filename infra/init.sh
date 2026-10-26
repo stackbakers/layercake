@@ -22,28 +22,14 @@ synchronize_env() {
 }
 
 synchronize_service() {
-    old_service=$(sed -n 's/.*"service": "\([a-z0-9][a-z0-9_-]*\)".*/\1/p' .devcontainer/devcontainer.json)
-    if [ -z "$old_service" ]; then
-        printf 'Service in .devcontainer/devcontainer.json nicht gefunden.\n' >&2
-        exit 1
-    fi
-    config_tmp=$(mktemp)
-    trap 'rm -f "$config_tmp"' EXIT HUP INT TERM
-    sed "s/^  $old_service:\$/  $project_name:/" docker-compose.yml > "$config_tmp"
-    cat "$config_tmp" > docker-compose.yml
-    sed -e "s/\"$old_service\"/\"$project_name\"/g" \
-        -e "s/^  \"name\": \"[^\"]*\",/  \"name\": \"$project_name\",/" \
-        .devcontainer/devcontainer.json > "$config_tmp"
-    cat "$config_tmp" > .devcontainer/devcontainer.json
-    rm -f "$config_tmp"
-    trap - EXIT HUP INT TERM
+    python3 infra/project_config.py init "$project_name"
 }
 
 if [ "${1:-}" = --ensure ] && [ -f .env ] &&
     awk -F= '/^COMPOSE_PROJECT_NAME=/ { if ($2 ~ /^[a-z0-9][a-z0-9_-]*$/) found = 1 } END { exit !found }' .env; then
     project_name=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env)
+    python3 infra/project_config.py check
     synchronize_env
-    synchronize_service
     exit 0
 fi
 

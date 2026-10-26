@@ -1,8 +1,11 @@
 """Read the project's JSONC Dev Container configuration without extra dependencies."""
 import json
+from pathlib import Path
+import re
+import sys
 
 
-def loads_jsonc(source):
+def jsonc_text(source):
     # Blank comments rather than deleting them: preserve token boundaries and
     # line numbers, and never treat comment markers inside strings as comments.
     chars = list(source.lstrip('\ufeff'))
@@ -56,7 +59,11 @@ def loads_jsonc(source):
             if following < len(chars) and chars[following] in ']}':
                 chars[index] = ' '
         index += 1
-    return json.loads(''.join(chars))
+    return ''.join(chars)
+
+
+def loads_jsonc(source):
+    return json.loads(jsonc_text(source))
 
 
 def read_devcontainer(root):
@@ -79,3 +86,44 @@ def compose_files(root):
             raise ValueError('Compose file not found: ' + str(path))
         result.append(str(path))
     return result
+
+
+def initialize_service(root, name):
+    """Rename the conventional template; custom Compose service names stay stable."""
+    document = read_devcontainer(root)
+    files = compose_files(root)
+    if files != [str((root / 'docker-compose.yml').resolve())]:
+        return
+    old = document['service']
+    path = root / 'docker-compose.yml'
+    source = path.read_text()
+    pattern = re.compile(r'^(  )' + re.escape(old) + r':(?=\s|$)', re.MULTILINE)
+    if not pattern.search(source):
+        return  # Custom YAML layout: service names need not match project names.
+    path.write_text(pattern.sub(lambda match: match[1] + name + ':', source))
+    path = root / '.devcontainer/devcontainer.json'
+    source = path.read_text()
+    # Comment stripping preserves offsets. Replace string tokens only, retaining
+    # comments, whitespace, escaping and the rest of the JSONC document.
+    offset = len(source) - len(source.lstrip('\ufeff'))
+    tokens = re.finditer(r'"(?:[^"\\]|\\.)*"', jsonc_text(source))
+    spans = [(token.start() + offset, token.end() + offset) for token in tokens
+             if json.loads(token.group()) == old]
+    for start, end in reversed(spans):
+        source = source[:start] + json.dumps(name) + source[end:]
+    path.write_text(source)
+
+
+if __name__ == '__main__':
+    try:
+        root = Path.cwd()
+        document = read_devcontainer(root)
+        if not isinstance(document.get('service'), str) or not document['service']:
+            raise ValueError('Service in .devcontainer/devcontainer.json nicht gefunden.')
+        compose_files(root)
+        if len(sys.argv) == 3 and sys.argv[1] == 'init':
+            initialize_service(root, sys.argv[2])
+        elif sys.argv[1:] != ['check']:
+            raise ValueError('Usage: project_config.py check | init NAME')
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        sys.exit(str(exc))

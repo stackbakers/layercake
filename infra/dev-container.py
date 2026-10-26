@@ -150,6 +150,27 @@ def save_replacement(config, service, name, previous):
     write_private(ROOT / '.local/dev-container/previous-inspect.json', [previous])
 
 
+def dependent_services(config, service):
+    """Include indirect dependents and namespace references, even before normalization."""
+    selected = {service}
+    while True:
+        added = set()
+        for name, entry in config['services'].items():
+            dependencies = set(entry.get('depends_on') or [])
+            for key in ('network_mode', 'ipc', 'pid'):
+                value = entry.get(key) or ''
+                if value.startswith('service:'):
+                    dependencies.add(value[len('service:'):])
+            dependencies.update(value.split(':', 1)[0] for value in entry.get('links') or [])
+            dependencies.update(value.split(':', 1)[0] for value in entry.get('volumes_from') or []
+                                if not value.startswith('container:'))
+            if name not in selected and dependencies & selected:
+                added.add(name)
+        if not added:
+            return selected - {service}
+        selected.update(added)
+
+
 def up(recreate=False):
     preflight()
     config, service, name = configuration()
@@ -180,9 +201,11 @@ def up(recreate=False):
     # Update other services without traversing back to the Engine-managed
     # development service. --no-start leaves dependency ordering/health checks
     # to the final up, after all containers have their desired configuration.
-    others = [entry for entry in config['services'] if entry != service]
+    deferred = dependent_services(config, service)
+    others = [entry for entry in config['services'] if entry != service and entry not in deferred]
     if others:
         compose('up', '--no-start', '--no-deps', '--no-build', *others)
+    replacing = not current or previous is not None
     if not current:
         # Compose resolves mounts, networks, ports, dependencies and daemon defaults.
         # This prototype is never started with the default security policy.
@@ -205,6 +228,12 @@ def up(recreate=False):
         write_private(ROOT / '.local/dev-container/request.json', request)
         run(*DOCKER, 'rm', prototype['Id'])
         engine.create(name, request)
+    if deferred:
+        # Namespace-sharing services must reference the final Engine container,
+        # never the disposable prototype or a removed predecessor.
+        compose('up', '--no-start', '--no-deps', '--no-build',
+                *(['--force-recreate'] if replacing else []),
+                *(entry for entry in config['services'] if entry in deferred))
     try:
         # Compose starts dependencies while --no-recreate preserves the Engine policy.
         compose('up', '-d', '--no-build', '--no-recreate')
