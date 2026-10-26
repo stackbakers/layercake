@@ -6,16 +6,17 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import socket
 import subprocess
 from urllib.parse import quote
 
 LABEL = 'devenv.agent-delivery.engine'
-DOCKER = os.environ.get('DOCKER_CMD', 'docker')
+DOCKER = shlex.split(os.environ.get('DOCKER_CMD', 'docker'))
 
 
 def docker_json(*args):
-    return json.loads(subprocess.check_output([DOCKER, *args], text=True))
+    return json.loads(subprocess.check_output([*DOCKER, *args], text=True))
 
 
 def require_managed(name):
@@ -26,9 +27,31 @@ def require_managed(name):
 
 
 def local_endpoint():
-    endpoint = os.environ.get('DOCKER_HOST') if not os.environ.get('DOCKER_CONTEXT') else None
+    selected = {}
+    iterator = iter(DOCKER[1:])
+    for argument in iterator:
+        if argument in ('--context', '-c', '--host', '-H'):
+            value = next(iterator, None)
+            if value is None:
+                raise ValueError('Missing Docker global option value: ' + argument)
+            selected['context' if argument in ('--context', '-c') else 'host'] = value
+        elif argument.startswith(('--context=', '--host=')):
+            key, value = argument[2:].split('=', 1)
+            selected[key] = value
+        elif argument.startswith('-H') and len(argument) > 2:
+            selected['host'] = argument[2:]
+        elif argument.startswith('-c') and len(argument) > 2:
+            selected['context'] = argument[2:]
+    if 'host' in selected and 'context' in selected:
+        raise ValueError('Docker --host and --context cannot be combined')
+    context_name = selected.get('context')
+    endpoint = selected.get('host')
+    if not context_name and not endpoint:
+        context_name = os.environ.get('DOCKER_CONTEXT')
+        if not context_name:
+            endpoint = os.environ.get('DOCKER_HOST')
     if not endpoint:
-        context = docker_json('context', 'inspect')[0]
+        context = docker_json('context', 'inspect', *([context_name] if context_name else []))[0]
         endpoint = context['Endpoints']['docker']['Host']
     if not endpoint.startswith('unix://'):
         raise ValueError('Only local Unix-socket Docker endpoints are supported')
@@ -61,6 +84,7 @@ def create(name, request):
         print(result['Id'])
         for warning in result.get('Warnings') or []:
             print(warning, file=__import__('sys').stderr)
+        return result['Id']
     finally:
         connection.close()
 
@@ -86,9 +110,9 @@ def main():
                 info = docker_json('inspect', container)[0]
                 print(json.dumps({'Id': container, 'State': info['State']}, indent=2))
             elif args.action == 'remove':
-                subprocess.run([DOCKER, 'rm', container], check=True)
+                subprocess.run([*DOCKER, 'rm', container], check=True)
             else:
-                subprocess.run([DOCKER, args.action, container], check=True)
+                subprocess.run([*DOCKER, args.action, container], check=True)
     except (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
         parser.exit(1, str(exc) + '\n')
 

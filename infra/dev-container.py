@@ -9,10 +9,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-DOCKER = os.environ.get('DOCKER_CMD', 'docker')
 
 
 def load_module(name, path):
@@ -24,6 +24,8 @@ def load_module(name, path):
 
 policy = load_module('sandbox_policy', ROOT / 'infra/security/prepare.py')
 engine = load_module('engine_container', ROOT / 'infra/security/engine-container.py')
+project = load_module('project_config', ROOT / 'infra/project_config.py')
+DOCKER = engine.DOCKER
 STAMP = 'devenv.agent-delivery.configuration'
 
 
@@ -33,16 +35,17 @@ def run(*args, capture=False, timeout=None):
 
 
 def docker_json(*args):
-    return json.loads(run(DOCKER, *args, capture=True))
+    return json.loads(run(*DOCKER, *args, capture=True))
 
 
 def compose(*args, capture=False):
-    return run(DOCKER, 'compose', '-f', 'docker-compose.yml', *args, capture=capture)
+    files = [argument for path in project.compose_files(ROOT) for argument in ('-f', path)]
+    return run(*DOCKER, 'compose', *files, *args, capture=capture)
 
 
 def configuration():
     config = json.loads(compose('config', '--format', 'json', capture=True))
-    dev = json.loads((ROOT / '.devcontainer/devcontainer.json').read_text())
+    dev = project.read_devcontainer(ROOT)
     for key in ('features', 'mounts', 'containerEnv', 'containerUser', 'capAdd', 'securityOpt', 'privileged'):
         if dev.get(key):
             raise ValueError('Devcontainer option ' + key + ' is not supported by the Engine workflow; use Dockerfile/Compose')
@@ -108,7 +111,7 @@ def integrated_request(details, stamp, previous=None):
 
 
 def find_container(name):
-    ids = run(DOCKER, 'container', 'ls', '-aq', '--filter', 'name=^/' + re.escape(name) + '$', capture=True).split()
+    ids = run(*DOCKER, 'container', 'ls', '-aq', '--filter', 'name=^/' + re.escape(name) + '$', capture=True).split()
     return docker_json('inspect', ids[0])[0] if ids else None
 
 
@@ -124,6 +127,29 @@ def matches_policy(details):
                         for path in host.get(key) or []))
 
 
+def checkpoint_path():
+    return ROOT / '.local/dev-container/replacement.json'
+
+
+def pending_replacement(config, service, name):
+    path = checkpoint_path()
+    if not path.exists():
+        return None
+    saved = json.loads(path.read_text())
+    if (saved.get('version') != 1 or saved.get('project') != config['name']
+            or saved.get('service') != service or saved.get('name') != name):
+        raise ValueError('Pending container replacement belongs to another configuration; inspect ' + str(path))
+    return saved['previous']
+
+
+def save_replacement(config, service, name, previous):
+    # This is a transaction checkpoint, separate from the historical backup.
+    # Never overwrite it with a newly created prototype on a retry.
+    write_private(checkpoint_path(), {'version': 1, 'project': config['name'],
+                  'service': service, 'name': name, 'previous': previous})
+    write_private(ROOT / '.local/dev-container/previous-inspect.json', [previous])
+
+
 def up(recreate=False):
     preflight()
     config, service, name = configuration()
@@ -133,7 +159,7 @@ def up(recreate=False):
     if legacy and legacy['State']['Running']:
         raise ValueError('Stop the legacy ' + name + '-sandbox container on the host first; shared HOME must not run twice')
     current = find_container(name)
-    previous = None
+    previous = pending_replacement(config, service, name)
     if current:
         labels = current['Config'].get('Labels') or {}
         if (labels.get('com.docker.compose.project') != config['name']
@@ -142,14 +168,21 @@ def up(recreate=False):
         ready = (labels.get(engine.LABEL) == 'v1' and labels.get(STAMP) == stamp
                  and matches_policy(current) and current['Image'] == image)
         if not ready or recreate:
-            if not recreate:
+            if not recreate and previous is None:
                 raise ValueError('Container configuration/image changed. On the host: make stop; make recreate')
             if current['State']['Running']:
                 raise ValueError('Stop the development container from a host terminal with make stop first')
-            previous = current
-            write_private(ROOT / '.local/dev-container/previous-inspect.json', [current])
-            run(DOCKER, 'rm', current['Id'])  # No force and no volume deletion.
+            if previous is None:
+                previous = current
+                save_replacement(config, service, name, previous)
+            run(*DOCKER, 'rm', current['Id'])  # No force and no volume deletion.
             current = None
+    # Update other services without traversing back to the Engine-managed
+    # development service. --no-start leaves dependency ordering/health checks
+    # to the final up, after all containers have their desired configuration.
+    others = [entry for entry in config['services'] if entry != service]
+    if others:
+        compose('up', '--no-start', '--no-deps', '--no-build', *others)
     if not current:
         # Compose resolves mounts, networks, ports, dependencies and daemon defaults.
         # This prototype is never started with the default security policy.
@@ -159,33 +192,58 @@ def up(recreate=False):
             raise ValueError('Unexpected running prototype; refusing removal')
         if prototype['Image'] != image:
             raise ValueError('Image changed during creation; retry after the concurrent build finishes')
+        if previous is None:
+            previous = prototype
+            save_replacement(config, service, name, previous)
         request = integrated_request(prototype, stamp, previous)
+        # Docker creates an empty named volume if an old anonymous volume was
+        # pruned. Refuse that apparent recovery instead of silently losing data.
+        names = [mount['Source'] for mount in request['HostConfig'].get('Mounts') or []
+                 if mount['Type'] == 'volume' and mount.get('Source')]
+        if names:
+            docker_json('volume', 'inspect', *names)
         write_private(ROOT / '.local/dev-container/request.json', request)
-        run(DOCKER, 'rm', prototype['Id'])
+        run(*DOCKER, 'rm', prototype['Id'])
         engine.create(name, request)
     try:
         # Compose starts dependencies while --no-recreate preserves the Engine policy.
         compose('up', '-d', '--no-build', '--no-recreate')
-        result = json.loads(run(DOCKER, 'exec', name, 'python3', '/opt/agent-tools/runtime-check.py', capture=True, timeout=180))
+        result = json.loads(run(*DOCKER, 'exec', name, 'python3', '/opt/agent-tools/runtime-check.py', capture=True, timeout=180))
         if (not isinstance(result, dict) or result.get('filesystem_sandbox') is not True
                 or result.get('apparmor_profile') != policy.NAME + ' (enforce)'):
             raise ValueError('Incomplete runtime verification')
     except (ValueError, OSError, subprocess.SubprocessError):
         # A failed sandbox must never be presented to VS Code as usable.
-        run(DOCKER, 'stop', name)
+        run(*DOCKER, 'stop', name)
         raise ValueError('Sandbox start/check failed; see infra/security/README.md for host setup')
+    checkpoint_path().unlink(missing_ok=True)
     print('Development container ready: ' + name)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('up', 'check-host'))
+    parser.add_argument('action', choices=('up', 'check-host', 'build', 'stop', 'down', 'config', 'shell', 'tmux'))
     parser.add_argument('--recreate', action='store_true')
     args = parser.parse_args()
     try:
         if args.action == 'check-host':
             preflight()
             print('Docker platform supports the workflow; profile loading is verified at start.')
+            return
+        if args.action != 'up':
+            service = project.read_devcontainer(ROOT)['service']
+            if args.action == 'build':
+                compose('build', service)
+            elif args.action == 'stop':
+                compose('stop', service)
+            elif args.action == 'down':
+                compose('down')
+            elif args.action == 'config':
+                compose('config', '--quiet')
+            else:
+                command = (shlex.split(os.environ.get('CONTAINER_SHELL', 'zsh')) if args.action == 'shell'
+                           else [*shlex.split(os.environ.get('TMUX', 'tmux')), 'new-session', '-A', '-s', 'docker'])
+                compose('exec', '-e', 'TERM=' + os.environ.get('TERM', ''), service, *command)
             return
         if Path('/.dockerenv').exists():
             raise ValueError('Run make up/recreate on the Docker host; workspace bind sources are host paths')

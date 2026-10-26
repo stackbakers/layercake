@@ -41,7 +41,10 @@ fehlende Hostprofile führen zu einem Fehler mit Verweis auf diese Anleitung.
 `make up` baut das aktuelle Dockerfile, erzeugt einen **gestoppten** Compose-Container
 als Vorlage und übernimmt dessen Image-ID, Mounts, Ports, Netzwerke und Umgebung.
 Die Engine erstellt danach den gleichnamigen regulären Entwicklungscontainer mit
-den Sicherheitsoptionen und startet ihn über Compose mit `--no-recreate`.
+den Sicherheitsoptionen. Andere Services werden zunächst mit `up --no-start --no-deps`
+auf ihre aktuelle Konfiguration gebracht; anschließend startet Compose den Graphen
+mit `--no-recreate`. So bleiben Abhängigkeitsreihenfolge und Healthchecks erhalten,
+ohne den vorbereiteten Entwicklungscontainer durch einen Standardcontainer zu ersetzen.
 Die Vorlage wird niemals mit Standardprofilen gestartet.
 
 Die Compose-Projekt-/Service-Labels bleiben hierbei ausdrücklich erhalten.
@@ -68,6 +71,13 @@ ohne Force und ohne Volume-Löschung; Änderungen ausschließlich in seiner
 beschreibbaren Root-Schicht gehen dabei wie beim normalen Container-Neubau verloren.
 Ein privater Inspect wird zuvor unter `.local/dev-container/previous-inspect.json`
 gesichert, die neue Anfrage liegt unter `.local/dev-container/request.json`.
+Zusätzlich hält `.local/dev-container/replacement.json` die ursprüngliche Volume-
+Zuordnung über Fehler und Prozessabbrüche hinweg fest. Ein erneutes `make up`
+setzt den begonnenen Austausch fort, ohne diese Zuordnung durch die zwischenzeitliche
+Vorlage zu überschreiben. Erst nach erfolgreicher Laufzeitprüfung wird dieser
+Wiederaufnahmestand entfernt. Er ist keine historische Sicherung und darf während
+eines ausstehenden Austauschs nicht gelöscht werden. Fehlt ein benötigtes Volume,
+bricht der Start ab, statt es leer neu anzulegen.
 Die Dateien haben Modus 0600 und können Geheimnisse enthalten; nicht veröffentlichen.
 Ein Prozesslock verhindert parallele Erstellungsversuche dieses Projekts.
 Anonyme Volumes werden bei unverändertem Ziel wiederverwendet; explizit neu
@@ -82,6 +92,16 @@ dem laufenden Compose-Service. Erweiterungen und Einstellungen bleiben in
 `.devcontainer/devcontainer.json`. `postStartCommand` prüft die Sandbox erneut.
 Die Wiederverwendung eines bereits laufenden Services entspricht dem
 [Devcontainer-CLI-Ablauf](https://github.com/devcontainers/cli/blob/main/src/spec-node/dockerCompose.ts).
+
+Kommentare und abschließende Kommas in `devcontainer.json` werden unterstützt.
+`dockerComposeFile` kann eine Datei oder eine geordnete Liste relativer/absoluter
+Dateipfade enthalten. Build, Start, Stop, Konfigurationsprüfung, Shell und `down`
+verwenden dieselbe Liste. Pfadvariablen wie `${localWorkspaceFolder}` werden in
+diesem Feld ausdrücklich abgelehnt; relative Pfade sind relativ zu `.devcontainer/`.
+`DOCKER_CMD='docker --context name'` beziehungsweise `docker --host unix:///…`
+werden als Argumentliste ausgeführt. Die Engine-Anfrage verwendet denselben
+Kontext/Host; SSH-/TCP-Endpunkte bleiben ausgeschlossen. Es wird keine Shell
+zur Auswertung des Docker-Kommandos verwendet.
 
 **Einschränkung:** Der native VS-Code-Befehl **Rebuild Container** kann den vom
 Initialisierungsschritt vorbereiteten Container anschließend entfernen und einen
@@ -125,6 +145,16 @@ VS-Code-Oberfläche, der neue Startweg mit dem vollständigen Workspace-/Socket-
 und ein echter delegierter Modellauftrag wurden noch nicht ausgeführt.
 Die bereits separat bestandene vollständige Sandbox-Prüfung ersetzt diese
 abschließende Prüfung des integrierten Host-/IDE-Ablaufs nicht.
+
+Nach den Reviewkorrekturen wurde der Live-Test zusätzlich mit JSONC und einer
+zweiten Compose-Datei ausgeführt. Eine Änderung der Datenbankumgebung führte
+tatsächlich zur Neuerstellung des Datenbankcontainers. Ein absichtlich nach
+Entfernung des alten Entwicklungscontainers ausgelöster Erstellungsfehler wurde
+mit `up` wiederaufgenommen: Eine zuvor geschriebene Datei im anonymen Home-Volume
+blieb erhalten. Danach bestanden erneut alle 13 Sandbox-Smoke-Prüfungen.
+Docker-Kontextauswahl und sämtliche Make-Compose-Aktionen sind durch zusätzliche
+Regressionstests abgesichert; `check-host` und `config` wurden mit
+`DOCKER_CMD='docker --context default'` tatsächlich aufgerufen.
 
 Die folgenden Abschnitte dokumentieren Entwurf, frühere Einzelprüfungen und den
 manuellen Engine-Weg. Für neue Projekte gilt der oben beschriebene Make-Start.

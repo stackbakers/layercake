@@ -21,6 +21,13 @@ runtime_spec.loader.exec_module(runtime)
 
 class DevContainerTests(unittest.TestCase):
     def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.project_root = Path(temporary.name)
+        (self.project_root / '.local/dev-container').mkdir(parents=True)
+        root_patch = patch.object(dev, 'ROOT', self.project_root)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
         self.config = {'name': 'fresh-project', 'services': {'fresh-project': {
             'container_name': 'fresh-project', 'image': 'fresh-project:latest'}}}
         self.prototype = {'Id': 'prototype', 'Image': 'sha256:current',
@@ -72,7 +79,7 @@ class DevContainerTests(unittest.TestCase):
         self.assertEqual(request['HostConfig']['ReadonlyPaths'], [])
         self.assertEqual(request['Env'], ['EXAMPLE=value'])
         self.assertEqual(request['HostConfig']['Mounts'][0]['Source'], 'anonymous-cache')
-        mocks['run'].assert_any_call(dev.DOCKER, 'rm', 'prototype')
+        mocks['run'].assert_any_call(*dev.DOCKER, 'rm', 'prototype')
         self.assertFalse(any(call.args[1:2] == ('start',) for call in mocks['run'].call_args_list))
 
     def test_existing_managed_container_is_reused(self):
@@ -101,7 +108,7 @@ class DevContainerTests(unittest.TestCase):
         current = self.configured()
         mocks, create = self.patches(current)
         dev.up(recreate=True)
-        mocks['run'].assert_any_call(dev.DOCKER, 'rm', current['Id'])
+        mocks['run'].assert_any_call(*dev.DOCKER, 'rm', current['Id'])
         create.assert_called_once()
 
     def test_recreate_archives_stopped_container_and_reuses_anonymous_volume(self):
@@ -110,10 +117,65 @@ class DevContainerTests(unittest.TestCase):
         previous['Mounts'][0]['Name'] = 'old-cache'
         mocks, create = self.patches(previous)
         dev.up(recreate=True)
-        self.assertEqual(mocks['write_private'].call_args_list[0].args[1], [previous])
-        mocks['run'].assert_any_call(dev.DOCKER, 'rm', 'old')
+        self.assertEqual(mocks['write_private'].call_args_list[0].args[1]['previous'], previous)
+        mocks['run'].assert_any_call(*dev.DOCKER, 'rm', 'old')
         mounts = create.call_args.args[1]['HostConfig']['Mounts']
         self.assertEqual(mounts[0]['Source'], 'old-cache')
+
+    def test_recreate_retry_retains_volume_after_prototype_creation_failure(self):
+        original_write = dev.write_private
+        previous = self.configured()
+        previous['Id'] = 'old'
+        previous['Mounts'][0]['Name'] = 'old-data'
+        mocks, create = self.patches(previous)
+        mocks['write_private'].side_effect = original_write
+        mocks['compose'].side_effect = subprocess.CalledProcessError(1, 'compose create')
+        with self.assertRaises(subprocess.CalledProcessError):
+            dev.up(recreate=True)
+        self.assertEqual(json.loads(dev.checkpoint_path().read_text())['previous']['Id'], 'old')
+        self.assertEqual(dev.checkpoint_path().stat().st_mode & 0o777, 0o600)
+        mocks['compose'].side_effect = None
+        with patch.object(dev, 'find_container', return_value=None):
+            dev.up()
+        self.assertEqual(create.call_args.args[1]['HostConfig']['Mounts'][0]['Source'], 'old-data')
+        self.assertFalse(dev.checkpoint_path().exists())
+
+    def test_retry_with_leftover_prototype_does_not_overwrite_old_mapping(self):
+        original_write = dev.write_private
+        previous = self.configured()
+        previous['Mounts'][0]['Name'] = 'original-cache'
+        mocks, create = self.patches(previous)
+        mocks['write_private'].side_effect = original_write
+        # Failure while resolving the replacement leaves the stopped prototype.
+        with patch.object(dev, 'integrated_request', side_effect=ValueError('planned failure')):
+            with self.assertRaisesRegex(ValueError, 'planned failure'):
+                dev.up(recreate=True)
+        with patch.object(dev, 'find_container', side_effect=lambda name:
+                          None if name.endswith('-sandbox') else self.prototype):
+            dev.up()
+        self.assertEqual(create.call_args.args[1]['HostConfig']['Mounts'][0]['Source'], 'original-cache')
+        backup = json.loads((self.project_root / '.local/dev-container/previous-inspect.json').read_text())
+        self.assertEqual(backup[0]['Mounts'][0]['Name'], 'original-cache')
+
+    def test_initial_creation_retry_preserves_first_anonymous_volume(self):
+        original_write = dev.write_private
+        mocks, create = self.patches()
+        mocks['write_private'].side_effect = original_write
+        create.side_effect = ValueError('engine unavailable')
+        with self.assertRaisesRegex(ValueError, 'engine unavailable'):
+            dev.up()
+        self.prototype['Mounts'][0]['Name'] = 'new-unused-cache'
+        create.side_effect = None
+        dev.up()
+        self.assertEqual(create.call_args.args[1]['HostConfig']['Mounts'][0]['Source'], 'anonymous-cache')
+
+    def test_other_services_update_without_recreating_development_service(self):
+        self.config['services']['database'] = {'image': 'database:v2', 'environment': {'MODE': 'new'}}
+        mocks, _ = self.patches(self.configured())
+        dev.up()
+        self.assertEqual(mocks['compose'].call_args_list, [
+            unittest.mock.call('up', '--no-start', '--no-deps', '--no-build', 'database'),
+            unittest.mock.call('up', '-d', '--no-build', '--no-recreate')])
 
     def test_wrong_project_is_never_removed(self):
         self.prototype['Config']['Labels']['com.docker.compose.project'] = 'other'
@@ -136,21 +198,21 @@ class DevContainerTests(unittest.TestCase):
         mocks['run'].side_effect = [subprocess.CalledProcessError(1, 'runtime-check'), None]
         with self.assertRaisesRegex(ValueError, 'Sandbox start/check failed'):
             dev.up()
-        mocks['run'].assert_called_with(dev.DOCKER, 'stop', 'fresh-project')
+        mocks['run'].assert_called_with(*dev.DOCKER, 'stop', 'fresh-project')
 
     def test_empty_runtime_output_is_not_accepted_as_verification(self):
         mocks, _ = self.patches(self.configured())
         mocks['run'].return_value = ''
         with self.assertRaisesRegex(ValueError, 'Sandbox start/check failed'):
             dev.up()
-        mocks['run'].assert_called_with(dev.DOCKER, 'stop', 'fresh-project')
+        mocks['run'].assert_called_with(*dev.DOCKER, 'stop', 'fresh-project')
 
     def test_runtime_timeout_stops_container(self):
         mocks, _ = self.patches(self.configured())
         mocks['run'].side_effect = [subprocess.TimeoutExpired('runtime-check', 180), None]
         with self.assertRaisesRegex(ValueError, 'Sandbox start/check failed'):
             dev.up()
-        mocks['run'].assert_called_with(dev.DOCKER, 'stop', 'fresh-project')
+        mocks['run'].assert_called_with(*dev.DOCKER, 'stop', 'fresh-project')
 
     def test_preflight_rejects_unsupported_hosts(self):
         for info in ({'OSType': 'windows', 'Architecture': 'amd64'},
