@@ -201,6 +201,31 @@ Eine dauerhafte Containerumstellung wurde nicht vorgenommen.
 
 ## Vollständige Engine-Erstellung und Lebenszyklus
 
+### Veraltete lokale Image-ID
+
+Eine gespeicherte Anfrage ist an ein konkretes lokales Image gebunden. Nach
+Image-Bereinigung oder Container-Neubau kann `No such image: sha256:…` auftreten.
+Dann die Anfrage aus dem aktuellen, mit dem gewünschten Image neu gebauten
+Standardcontainer erzeugen, statt eine historische Image-ID zu übernehmen:
+
+```sh
+(
+  set -eu
+  umask 077
+  mkdir -p .local/agent-delivery
+  task_tmp=$(mktemp -d .local/agent-delivery/request.XXXXXX)
+  trap 'rm -rf "$task_tmp"' EXIT
+  docker inspect devenv-template > "$task_tmp/inspect.json"
+  python3 infra/security/prepare.py --engine-create-request "$task_tmp/inspect.json" \
+    > "$task_tmp/request.json"
+  mv "$task_tmp/request.json" .local/agent-delivery/development-engine-request.json
+)
+```
+
+Danach `create` erneut ausführen und nur bei Erfolg mit dem Wechsel fortfahren.
+Die nachfolgenden historischen Image-IDs dokumentieren frühere Prüfungen;
+sie sind keine dauerhaft verfügbare Installationsquelle.
+
 `--engine-create-request INSPECT_JSON` übernimmt zusätzlich die vollständige
 `Config`, `HostConfig` und die konfigurierten Netzwerkendpunkte aus einem
 Container-Inspect. Das Image wird auf dessen tatsächliche Image-ID fixiert.
