@@ -1,0 +1,598 @@
+{
+  "schema": "mdma.acceptance.evidence-manifest",
+  "version": 1,
+  "source_bundle": {
+    "filename": "mdma-acceptance-evidence.tar.gz",
+    "sha256": "0ce9ee041581153c02f0500486bc5631c700a2013b4ba70f262039dfb6f2029f",
+    "inner_file_count": 64
+  },
+  "scope": "Curated historical evidence, not executable test fixtures or complete feature acceptance.",
+  "sanitization": {
+    "text_replacements": [
+      {
+        "category": "acceptance directory absolute path",
+        "replacement": "<ACCEPTANCE_DIR>"
+      },
+      {
+        "category": "host repository absolute path",
+        "replacement": "<HOST_REPOSITORY>"
+      },
+      {
+        "category": "desktop user in mount path",
+        "replacement": "USER"
+      },
+      {
+        "category": "reader serial in field and UDisks object path",
+        "replacement": "READER_A"
+      },
+      {
+        "category": "on-card generated mutation directory",
+        "replacement": "mutation-source"
+      },
+      {
+        "category": "test image basename",
+        "replacement": "TEST0001.JPG"
+      }
+    ],
+    "preserved": [
+      "job IDs",
+      "timestamps",
+      "media generations",
+      "mount IDs",
+      "device nodes and numbers",
+      "error codes",
+      "statuses and counters",
+      "mutation content hashes",
+      "complete progress-event histories"
+    ],
+    "scan_projection_omissions": [
+      "effective_configuration",
+      "source path encodings and source_key",
+      "per-file inventory and media metadata/hashes",
+      "groups and mappings; only their reported file count is retained"
+    ],
+    "excluded": [
+      "archive files",
+      "state databases",
+      "camera media",
+      "barrier marker files and PIDs",
+      "empty reports and empty stderr",
+      "raw source-root paths",
+      "redundant target diagnoses"
+    ],
+    "note": "Source file hashes describe original bytes; curated file hashes describe sanitized or derived bytes. Identity strings and paths are placeholders; these files must not be used to address real devices."
+  },
+  "files": [
+    {
+      "path": "checklist-state.json",
+      "sha256": "7cb20b290402c57c9ed4ab923b280a36c6cde4916330fe155b45c64e979736a7",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "outer",
+          "path": "checklist-state.json",
+          "sha256": "50708e67b2f30505620c8058ee41493ab204fdc2f90eb5b08e1baf14887bd373"
+        }
+      ]
+    },
+    {
+      "path": "claims/after-worker-eject.json",
+      "sha256": "f071498348b3cb6e632fda8b14ac358291c61e309b58dd13938febac0e9cd05f",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "worker-survival.8QV84X/eject-after-worker.json",
+          "sha256": "b87505d18c80485cd79d356b029ff01c8a9f332cd3278173d1784c7dff460505"
+        }
+      ]
+    },
+    {
+      "path": "claims/eject.json",
+      "sha256": "93d8f672cfba1c5efdb8c0a9693e1a4501ce012a0d87d9e0c52c7d42f1f0d9f6",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "eject-claimed.json",
+          "sha256": "3b308df5889c51822d171b2addbf9376dcabe8981c3714f523241bbbf202d852"
+        }
+      ]
+    },
+    {
+      "path": "claims/scan.stderr",
+      "sha256": "dd4ea74fcd1ed6184d9b037ffaa8fde3217eeec3a52e0f7f31a80483717d174c",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "scan-claimed.stderr",
+          "sha256": "15a154fb45aa901125cfb830e497dbf449b35efca45122fea86b6ec168b636fa"
+        }
+      ]
+    },
+    {
+      "path": "claims/worker-eject.json",
+      "sha256": "93d8f672cfba1c5efdb8c0a9693e1a4501ce012a0d87d9e0c52c7d42f1f0d9f6",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "worker-survival.8QV84X/eject.json",
+          "sha256": "3b308df5889c51822d171b2addbf9376dcabe8981c3714f523241bbbf202d852"
+        }
+      ]
+    },
+    {
+      "path": "eject/busy.json",
+      "sha256": "51334e746f60e6e41d36c5485a06114d8ccb19673d8e094d72d92caf3cb0f8d5",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "eject-busy.json",
+          "sha256": "111afa24f9bc235981809bdadf0c154e2251725726d13727c3a437ef9ef65df3"
+        }
+      ]
+    },
+    {
+      "path": "eject/success.json",
+      "sha256": "f071498348b3cb6e632fda8b14ac358291c61e309b58dd13938febac0e9cd05f",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "eject-success.json",
+          "sha256": "b87505d18c80485cd79d356b029ff01c8a9f332cd3278173d1784c7dff460505"
+        }
+      ]
+    },
+    {
+      "path": "environment.json",
+      "sha256": "e513497fdb5563dbfa8407e2635b577b59e5281ce21e4a130f7f3b8178958ef3",
+      "kind": "derived-summary-with-operator-context",
+      "sources": [
+        {
+          "archive": "outer",
+          "path": "revision.txt",
+          "sha256": "1472f28a882d8464e44d0e94dba7686ea55bbc14824d7a01d126feeb918ab3c2"
+        },
+        {
+          "archive": "outer",
+          "path": "git-status.txt",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "mutation.NnKlpY/init-target.json",
+          "sha256": "fb2f9412773c48e5d62351b62a91084e75b25099de3d3d26582188ae4e9a966e"
+        }
+      ]
+    },
+    {
+      "path": "existing-mount/import.json",
+      "sha256": "4eb4bd025de19d2b58d4c62b0003cbbb90b23fbde262a291903bdc0797d6ea04",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "import-existing-mount.json",
+          "sha256": "4eb4bd025de19d2b58d4c62b0003cbbb90b23fbde262a291903bdc0797d6ea04"
+        }
+      ]
+    },
+    {
+      "path": "existing-mount/scan-summary.json",
+      "sha256": "ded8d8a92eae3555cd4e553ab2203f193a98c1c1b14a2e948ed528304568a4ef",
+      "kind": "derived-summary",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "scan-existing-mount.json",
+          "sha256": "e0ef634fcb579c652ecc06b81ecdd8db550120f2b4f46126a59b79b46c60dc08"
+        }
+      ]
+    },
+    {
+      "path": "mutation/checksums.json",
+      "sha256": "bc03ce7d44997973687b3997852d36a39fe0a9f6769fbca71d9a0eff1e9ddefb",
+      "kind": "derived-summary",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "mutation.NnKlpY/source-before.sha256",
+          "sha256": "785c0cd6198b4ccce4efc2dbe3ca7284e340d999d74f257e217ebae618553526"
+        },
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "mutation.NnKlpY/source-after.sha256",
+          "sha256": "61e6959cc135bd5faa8841de9ad9c204626aa938c0c0fcbba1c6f4ed5210d2ca"
+        }
+      ]
+    },
+    {
+      "path": "mutation/import.exitcode",
+      "sha256": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "mutation.NnKlpY/import.exitcode",
+          "sha256": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2"
+        }
+      ]
+    },
+    {
+      "path": "mutation/import.json",
+      "sha256": "05629603c9fda0772618b184ecf5841cacc2553f6889038e61ad501de71c4978",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "mutation.NnKlpY/import.json",
+          "sha256": "44dcbc8847705caa00817463257eddcd0784b885ea4d5b80e97f1d6bdf44bec0"
+        }
+      ]
+    },
+    {
+      "path": "mutation/status.json",
+      "sha256": "cef00ef13980ac4bd5c950967875336421abdd7005479eff4a65aade60f81f5f",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "mutation.NnKlpY/status-after-mutation.json",
+          "sha256": "cef00ef13980ac4bd5c950967875336421abdd7005479eff4a65aade60f81f5f"
+        }
+      ]
+    },
+    {
+      "path": "observations/post-suspend/devices-after-eject.json",
+      "sha256": "445a4b92864d6d1fbc45f38e04443935c4d36718481a9832ecdef53c8faa987d",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "devices-after-eject-before-polkit.json",
+          "sha256": "1540563c6013194d9ce70ce7f013e9edaa9346baeea6681bd85766c642c79b78"
+        }
+      ]
+    },
+    {
+      "path": "observations/post-suspend/eject.json",
+      "sha256": "49b5bc168dd8ff549e81aae5328214109c989939cf346d8c5cc14656e47a1e57",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "eject-before-polkit.json",
+          "sha256": "ba20371ab81af8ad94e985444229895b79c49ce13d4f41a0297ed7ac47ca0b62"
+        }
+      ]
+    },
+    {
+      "path": "observations/rapid-swap/devices-after-swap-check.json",
+      "sha256": "c1dfc71501f93539d230f79615f1677e106806b67d2f8176edf0fa0b0eca812a",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "swap-during-import.lfvCei/devices-after-swap-check.json",
+          "sha256": "bdc999c94dc5a3d66e1cacb7b0507d92f6c54e8e649f311a550dbd059cae6612"
+        }
+      ]
+    },
+    {
+      "path": "observations/rapid-swap/devices-after-swap.json",
+      "sha256": "c1dfc71501f93539d230f79615f1677e106806b67d2f8176edf0fa0b0eca812a",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "swap-during-import.lfvCei/devices-after-swap.json",
+          "sha256": "bdc999c94dc5a3d66e1cacb7b0507d92f6c54e8e649f311a550dbd059cae6612"
+        }
+      ]
+    },
+    {
+      "path": "observations/rapid-swap/devices-before-swap.json",
+      "sha256": "c1dfc71501f93539d230f79615f1677e106806b67d2f8176edf0fa0b0eca812a",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "swap-during-import.lfvCei/devices-before-swap.json",
+          "sha256": "bdc999c94dc5a3d66e1cacb7b0507d92f6c54e8e649f311a550dbd059cae6612"
+        }
+      ]
+    },
+    {
+      "path": "observations/rapid-swap/devices-slot-empty.json",
+      "sha256": "ab14036a1809122f37833be895f923a053fd68ce0107bedbf451014062311fac",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "swap-during-import.lfvCei/devices-slot-empty.json",
+          "sha256": "ab14036a1809122f37833be895f923a053fd68ce0107bedbf451014062311fac"
+        }
+      ]
+    },
+    {
+      "path": "observations/rapid-swap/import.exitcode",
+      "sha256": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "swap-during-import.lfvCei/import.exitcode",
+          "sha256": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865"
+        }
+      ]
+    },
+    {
+      "path": "observations/rapid-swap/import.stderr",
+      "sha256": "ad8f4c2feae8d281e27b36e363a793968f4899afe86431bf30d59c85b6b2402f",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "swap-during-import.lfvCei/import.stderr",
+          "sha256": "31892704d55735b986e1a65bf566623bfb78bddc779711ef3f07cded08f0e2ea"
+        }
+      ]
+    },
+    {
+      "path": "polkit/mount-denied.exitcode",
+      "sha256": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "scan-mount-denied.exitcode",
+          "sha256": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2"
+        }
+      ]
+    },
+    {
+      "path": "polkit/mount-denied.stderr",
+      "sha256": "49a6e70d0c77bc6fcf969d40762ae6e60f7630366d6e9360d0415d9ba93e964b",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "scan-mount-denied.stderr",
+          "sha256": "49a6e70d0c77bc6fcf969d40762ae6e60f7630366d6e9360d0415d9ba93e964b"
+        }
+      ]
+    },
+    {
+      "path": "polkit/restored-eject.exitcode",
+      "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "eject-after-polkit.exitcode",
+          "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+        }
+      ]
+    },
+    {
+      "path": "polkit/restored-eject.json",
+      "sha256": "f071498348b3cb6e632fda8b14ac358291c61e309b58dd13938febac0e9cd05f",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "eject-after-polkit.json",
+          "sha256": "b87505d18c80485cd79d356b029ff01c8a9f332cd3278173d1784c7dff460505"
+        }
+      ]
+    },
+    {
+      "path": "polkit/restored-mount.txt",
+      "sha256": "7cdfe9c81255922bc99ba3036a038cbf846700be9bbb97b0fd29becc0241a014",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "mount-after-polkit.txt",
+          "sha256": "936edf913b48fc1ac74074814083fd45ffbfceb2b553bf6168aa99118711ccfd"
+        }
+      ]
+    },
+    {
+      "path": "polkit/unmount-denied.exitcode",
+      "sha256": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "eject-polkit-denied.exitcode",
+          "sha256": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2"
+        }
+      ]
+    },
+    {
+      "path": "polkit/unmount-denied.json",
+      "sha256": "45cf04c2e3e5ce1430e22fbc0a26ba2d2d23627a089c480efb1421b6ed1f04f9",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "eject-polkit-denied.json",
+          "sha256": "ae0e5cb9ced856fc129b27806dd36388fc1c98e22748ff7bb93ef2428e4fcb3c"
+        }
+      ]
+    },
+    {
+      "path": "readonly-mount/scan-summary.json",
+      "sha256": "cd5fc4303d9573a26e8cfeead23a02fb74aab93355c8f5fb7380baec48494bed",
+      "kind": "derived-summary",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "scan-mdma-mount.json",
+          "sha256": "bfa0b438638473ef6145ea3093d9df0dc5effc235a06462da3c41943a48f4a3b"
+        }
+      ]
+    },
+    {
+      "path": "removal/devices-after-removal.json",
+      "sha256": "ab14036a1809122f37833be895f923a053fd68ce0107bedbf451014062311fac",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "removal-retest.mzvU1j/devices-after-removal.json",
+          "sha256": "ab14036a1809122f37833be895f923a053fd68ce0107bedbf451014062311fac"
+        }
+      ]
+    },
+    {
+      "path": "removal/import.exitcode",
+      "sha256": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "removal-retest.mzvU1j/import.exitcode",
+          "sha256": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2"
+        }
+      ]
+    },
+    {
+      "path": "removal/import.json",
+      "sha256": "2bf20306d79d5c9c829997953201b3d0be77089f81bda8cd374e2fdf8fa8fd02",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "removal-retest.mzvU1j/import.json",
+          "sha256": "2bf20306d79d5c9c829997953201b3d0be77089f81bda8cd374e2fdf8fa8fd02"
+        }
+      ]
+    },
+    {
+      "path": "removal/status.json",
+      "sha256": "cb240a141348a8338549d4970226a781cb6ed4588316cd37c55f5dd4ec403ce7",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "removal-retest.mzvU1j/status-after-removal.json",
+          "sha256": "cb240a141348a8338549d4970226a781cb6ed4588316cd37c55f5dd4ec403ce7"
+        }
+      ]
+    },
+    {
+      "path": "saved-job-replacement/card-a.json",
+      "sha256": "dc98dedf02a6c03fd5770e131779c7b45baa3edc7b79aa37cfe0fb908bd508ee",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "devices-card-a.json",
+          "sha256": "7896e9e70f01cc6e98cd31b9121d9a1280bd3a9f097937355b32a210b37d5b69"
+        }
+      ]
+    },
+    {
+      "path": "saved-job-replacement/card-b.json",
+      "sha256": "81aebbd1acf12a76a99548e92d72ea133cb8158bc412e7a2833ff45f9b648bc8",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "devices-card-b.json",
+          "sha256": "3e36c793c59ba07e4191f98edbd3c921aa50d0cf38a5eed4a5e1295b75c4e442"
+        }
+      ]
+    },
+    {
+      "path": "saved-job-replacement/resume.json",
+      "sha256": "5119f52bcf3470a607c40f93c2cbb3d4432a41350699c7006df4e80e4cec7090",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "resume-card-a-on-b.json",
+          "sha256": "5119f52bcf3470a607c40f93c2cbb3d4432a41350699c7006df4e80e4cec7090"
+        }
+      ]
+    },
+    {
+      "path": "swap/devices-after-swap.json",
+      "sha256": "93d3a9079029a137589f1192a4acfc242d77483a893aa170edcd24afe51e596c",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "swap-retest.9A6G2c/devices-after-swap.json",
+          "sha256": "78723adedbf3a30050cd44fa2081429c5edb6e6793925ee48f9ab2c4c05b269a"
+        }
+      ]
+    },
+    {
+      "path": "swap/devices-before-swap.json",
+      "sha256": "f87ec7c2c89628d7d27004463b0963b92581edd6c4e5bf0fca75af06b0301103",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "swap-retest.9A6G2c/devices-before-swap.json",
+          "sha256": "cde0247e6cf22506942b7b398a80766d9a4b6e932b26919e0dd15d7b6eca0746"
+        }
+      ]
+    },
+    {
+      "path": "swap/devices-slot-empty.json",
+      "sha256": "ab14036a1809122f37833be895f923a053fd68ce0107bedbf451014062311fac",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "swap-retest.9A6G2c/devices-slot-empty.json",
+          "sha256": "ab14036a1809122f37833be895f923a053fd68ce0107bedbf451014062311fac"
+        }
+      ]
+    },
+    {
+      "path": "swap/import.exitcode",
+      "sha256": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "swap-retest.9A6G2c/import.exitcode",
+          "sha256": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2"
+        }
+      ]
+    },
+    {
+      "path": "swap/import.json",
+      "sha256": "bd7194820e46ff8485f08f503c39e8664c538db1e5001602294a0cfbaaeb7803",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "swap-retest.9A6G2c/import.json",
+          "sha256": "bd7194820e46ff8485f08f503c39e8664c538db1e5001602294a0cfbaaeb7803"
+        }
+      ]
+    },
+    {
+      "path": "swap/status.json",
+      "sha256": "99419cb01f6dcf5b506776dc31ccb07b659071601cba99963f44bb28c2248573",
+      "kind": "sanitized-report",
+      "sources": [
+        {
+          "archive": "acceptance-reports.tar.gz",
+          "path": "swap-retest.9A6G2c/status-after-swap.json",
+          "sha256": "99419cb01f6dcf5b506776dc31ccb07b659071601cba99963f44bb28c2248573"
+        }
+      ]
+    }
+  ]
+}

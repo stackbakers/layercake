@@ -1,0 +1,18 @@
+{
+  "created_at": "2026-10-26T15:46:40.363891+00:00",
+  "entries": {
+    "failed": 6,
+    "unknown": 8,
+    "unsupported": 1
+  },
+  "groups": {
+    "incomplete": 3
+  },
+  "historical": true,
+  "job_id": "6c9f480a-60a4-493b-a52e-0dc89748a4b6",
+  "last_verified_at": "2026-10-26T15:46:41.115264+00:00",
+  "schema": "mdma.job-status",
+  "status": "interrupted",
+  "updated_at": "2026-10-26T15:51:50.404703+00:00",
+  "version": 1
+}

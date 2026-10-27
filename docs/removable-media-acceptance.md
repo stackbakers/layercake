@@ -37,8 +37,11 @@ It contains `revision.txt`, `git-status.txt`, `checklist-state.json` and a
 nested `acceptance-reports.tar.gz` with 64 evidence files. All 35 nonempty
 JSON reports parsed successfully; four JSON files are empty for failed or
 denied operations. References below are relative to the acceptance directory
-inside the nested archive. The operator-supplied bundle is not committed by
-this documentation update; retain it separately with the acceptance records.
+inside the nested archive. A [curated evidence selection](acceptance/manage-removable-media/2026-10-27/README.md)
+is preserved with this documentation. Its manifest maps sanitized reports
+and derived summaries to original members and records both sets of hashes.
+The raw bundle remains outside version control; retain it separately if
+original, unredacted reports or omitted fields are needed.
 
 The OS/session/tool versions, mount-option observations and helper commands
 also rely on the operator's terminal transcript. The bundle does not contain

@@ -1,0 +1,102 @@
+{
+  "backup_coverage": {
+    "selected_media_confirmed": false,
+    "status": "historical_import_result",
+    "whole_card_covered": false
+  },
+  "groups": {
+    "confirmed": 0,
+    "total": 1
+  },
+  "issues": [
+    "b'TEST0001.JPG': final verification failed: source or destination changed before job completion"
+  ],
+  "job_id": "ee8b794e-8e20-45c8-874d-b67429b0aa37",
+  "last_verified_at": "2026-10-26T16:01:19.195038+00:00",
+  "progress_events": [
+    {
+      "files_completed": 0,
+      "files_total": 1,
+      "issues": [],
+      "job_id": "ee8b794e-8e20-45c8-874d-b67429b0aa37",
+      "outcome": null,
+      "phase": "reconciling",
+      "schema": "mdma.progress-event",
+      "sequence": 0,
+      "total_bytes": 6881280,
+      "transferred_bytes": 0,
+      "verified_bytes": 0,
+      "version": 1
+    },
+    {
+      "files_completed": 0,
+      "files_total": 1,
+      "issues": [],
+      "job_id": "ee8b794e-8e20-45c8-874d-b67429b0aa37",
+      "outcome": null,
+      "phase": "file-started",
+      "schema": "mdma.progress-event",
+      "sequence": 1,
+      "total_bytes": 6881280,
+      "transferred_bytes": 0,
+      "verified_bytes": 0,
+      "version": 1
+    },
+    {
+      "files_completed": 1,
+      "files_total": 1,
+      "issues": [],
+      "job_id": "ee8b794e-8e20-45c8-874d-b67429b0aa37",
+      "outcome": null,
+      "phase": "file-verified",
+      "schema": "mdma.progress-event",
+      "sequence": 2,
+      "total_bytes": 6881280,
+      "transferred_bytes": 6881280,
+      "verified_bytes": 6881280,
+      "version": 1
+    },
+    {
+      "files_completed": 1,
+      "files_total": 1,
+      "issues": [],
+      "job_id": "ee8b794e-8e20-45c8-874d-b67429b0aa37",
+      "outcome": null,
+      "phase": "group-confirmed",
+      "schema": "mdma.progress-event",
+      "sequence": 3,
+      "total_bytes": 6881280,
+      "transferred_bytes": 6881280,
+      "verified_bytes": 6881280,
+      "version": 1
+    },
+    {
+      "files_completed": 1,
+      "files_total": 1,
+      "issues": [
+        "b'TEST0001.JPG': final verification failed: source or destination changed before job completion"
+      ],
+      "job_id": "ee8b794e-8e20-45c8-874d-b67429b0aa37",
+      "outcome": "incomplete",
+      "phase": "incomplete",
+      "schema": "mdma.progress-event",
+      "sequence": 4,
+      "total_bytes": 6881280,
+      "transferred_bytes": 6881280,
+      "verified_bytes": 6881280,
+      "version": 1
+    }
+  ],
+  "removal": {
+    "ready": null,
+    "status": "not_requested"
+  },
+  "schema": "mdma.import-result",
+  "selected_media": {
+    "confirmed": 0,
+    "total": 1
+  },
+  "status": "incomplete",
+  "version": 1,
+  "whole_card_covered": false
+}

@@ -1,0 +1,29 @@
+{
+  "backup_coverage": {
+    "selected_media_confirmed": false,
+    "status": "historical_import_result",
+    "whole_card_covered": false
+  },
+  "groups": {
+    "confirmed": 0,
+    "total": 3
+  },
+  "issues": [
+    "source medium or mount generation changed; create a new plan"
+  ],
+  "job_id": "6c9f480a-60a4-493b-a52e-0dc89748a4b6",
+  "last_verified_at": null,
+  "progress_events": [],
+  "removal": {
+    "ready": null,
+    "status": "not_requested"
+  },
+  "schema": "mdma.import-result",
+  "selected_media": {
+    "confirmed": 0,
+    "total": 6
+  },
+  "status": "interrupted",
+  "version": 1,
+  "whole_card_covered": false
+}

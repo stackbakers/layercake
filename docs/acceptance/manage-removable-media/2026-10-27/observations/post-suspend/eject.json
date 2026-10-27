@@ -1,0 +1,22 @@
+{
+  "backup_coverage": {
+    "selected_media_confirmed": null,
+    "status": "not_checked",
+    "unknown_files": "not_checked",
+    "whole_card_covered": null
+  },
+  "filesystems": [
+    {
+      "object_path": "/org/freedesktop/UDisks2/block_devices/sdc1",
+      "status": "unmounted"
+    }
+  ],
+  "reader": "/org/freedesktop/UDisks2/drives/Generic_MassStorageClass_READER_A_1",
+  "removal": {
+    "error": "selected medium is unavailable; use an object path from devices",
+    "ready": false,
+    "status": "failed"
+  },
+  "schema": "mdma.eject",
+  "version": 1
+}
