@@ -194,7 +194,9 @@ def up(recreate=False):
                  and matches_policy(current) and current['Image'] == image)
         if not ready or recreate:
             if not recreate and previous is None:
-                raise ValueError('Container configuration/image changed. On the host: make stop; make recreate')
+                command = ('make DOCKER_ACCESS=1 recreate'
+                           if os.environ.get('DOCKER_ACCESS') == '1' else 'make recreate')
+                raise ValueError('Container configuration/image changed. On the host: make stop; ' + command)
             if current['State']['Running']:
                 raise ValueError('Stop the development container from a host terminal with make stop first')
             if previous is None:
