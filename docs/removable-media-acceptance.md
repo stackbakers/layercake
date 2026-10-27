@@ -7,8 +7,9 @@ below on a physical Ubuntu desktop during 2026-10-25 through 2026-10-27 and
 provided the reports and terminal output. The single-partition import,
 removal, observed card replacement, mutation and Polkit cases behaved as
 described below. Task [3.3](../openspec/changes/manage-removable-media/tasks.md)
-remains open: multi-partition/multi-slot fixtures and other outstanding
-scenarios are not covered by these results.
+remains open: the multi-slot case is deferred and other outstanding scenarios
+are not covered by these results. Multi-partition acceptance was completed
+in the continuation below.
 
 The earlier 2026-10-24 readiness result came from the Debian development
 container, where real desktop acceptance was unavailable. It does not
@@ -95,7 +96,7 @@ not be converted to passes just to complete the section.
 | Scenario | Coverage from this run |
 | --- | --- |
 | `udisks.insert.single-partition` | Passed: discovered, scanned and imported; an mdma-created mount was observed read-only. |
-| `udisks.insert.multi-partition` | Unavailable: no prepared multi-partition card; ambiguous-drive selection remains untested on hardware. |
+| `udisks.insert.multi-partition` | Passed in the continuation: a two-partition card rejected ambiguous reader selection; explicit partition selection scanned and mounted only the selected filesystem. |
 | `udisks.insert.multi-slot` | Deferred by the operator on 2026-10-27: no reader with a second simultaneously active slot. Excluded from the current continuation, not passed. |
 | `udisks.card.swap` | Passed for physical replacement between imports and during an import with a witnessed empty slot. Copied-UUID media remain untested. |
 | `udisks.readonly.enforced` | Passed in the continuation below: mdma-created `ro` mount, complete scan, stable medium and no increase in device or partition write/discard counters during the measured interval. |
@@ -103,7 +104,7 @@ not be converted to passes just to complete the section.
 | `udisks.mount.existing` | Passed: existing writable mount preserved and source mutation detected. Mutation used the explicit-directory import path on that mount. |
 | `udisks.claim.worker` | Partial: symlink alias, bind-mount alias and surviving forked test helper passed; a real transfer-worker/NFS case remains untested. |
 | `udisks.eject.busy` | Passed: busy regular unmount refused; after releasing the handle, regular eject succeeded. |
-| `udisks.eject.denied` | Partial: real Polkit denial passed; partially unmounted multi-partition case unavailable. |
+| `udisks.eject.denied` | Passed across the initial and continuation runs: real Polkit denial, eject with an already-unmounted partition, and a multi-partition busy failure all reported the appropriate removal state. |
 | `udisks.coverage.independent` | Passed: confirmed selected media with unresolved unknown/unsupported entries did not claim whole-card coverage; eject reported backup coverage as `not_checked` independently of removal success. |
 
 Also outstanding is the procedure's USB device reporting nonremovable.
@@ -175,6 +176,34 @@ the refused scan), `scan.stderr`, `scan.exitcode`, `claim-after-release.txt`,
 `original-mount-after-cleanup.txt`. These files have not yet been supplied
 for inclusion in the preserved evidence manifest.
 
+#### Multi-partition selection and regular eject
+
+With explicit operator approval, the inserted disposable card was
+repartitioned into two 512-MiB FAT32 filesystems, labeled `MDMA_P1` and
+`MDMA_P2`, with UUIDs `A11C-E001` and `A11C-E002`. Its previous filesystems
+and files were not preserved on the card. The preparation script temporarily
+disabled GNOME automount and restored its previous settings on exit.
+
+| Step | Operator-observed result |
+| --- | --- |
+| Scan by reader selector, both filesystems unmounted | Exit 3, explicit multiple-filesystems error, both filesystems still unmounted. |
+| Scan by partition 1 selector | Exit 0, complete empty inventory, no planned files or issues; mdma created an `ro` mount for partition 1 only. Partition 2 remained unmounted. |
+| Eject by the already-unmounted partition 2 selector | Exit 0, both filesystems included as `unmounted`, `ready=true`; both mount queries returned exit 1. |
+| Both filesystems mounted `ro`, a second shell's working directory on partition 2 | Eject by partition 1 returned exit 3. Partition 1 was unmounted, partition 2 failed with `DeviceBusy` and remained mounted; `ready=false`. |
+| Release the busy shell's working directory, retry by the now-unmounted partition 1 selector | Exit 0, both filesystems `unmounted`, `ready=true`; neither partition remained mounted. |
+
+These results complete the multi-partition selector and partially-unmounted
+eject cases. They do not exercise a second reader slot or a surviving
+transfer worker. The host evidence directory is `multipartition.3gRX6N`,
+identified by `multipartition-test-current`. It contains preparation logs
+and `revision.txt`, the `scan-ambiguous.*` and `scan-partition-1.*` reports,
+the `eject-partially-unmounted.*`, `eject-busy-partition-2.*` and
+`eject-after-busy-release.*` reports, plus accompanying device snapshots and
+per-partition mount-query results. The current report relies on the
+operator's printed outputs; these follow-up files have not yet been supplied
+for inclusion in the preserved evidence manifest. The historical checklist
+snapshot remains unchanged.
+
 ### Failures, retests and unresolved observations
 
 - The original card-removal run failed with a missing-source error, exit 2,
@@ -199,8 +228,11 @@ for inclusion in the preserved evidence manifest.
   the transient lookup failure and any causal role of suspend remain unknown.
 
 The temporary Polkit rule was removed and its root-owned mount was regularly
-unmounted. Acceptance archives, journals and the dedicated on-card mutation
-copy were retained; this report does not claim those fixtures were deleted.
+unmounted. Acceptance archives and journals were retained. The dedicated
+on-card mutation copy was retained at the initial evidence capture, then
+became unavailable on the card following its approved repartitioning in the
+continuation. At the end of the multi-partition test neither new filesystem
+remained mounted.
 
 ## Required real fixtures
 
