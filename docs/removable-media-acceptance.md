@@ -98,7 +98,7 @@ not be converted to passes just to complete the section.
 | `udisks.insert.multi-partition` | Unavailable: no prepared multi-partition card; ambiguous-drive selection remains untested on hardware. |
 | `udisks.insert.multi-slot` | Deferred by the operator on 2026-10-27: no reader with a second simultaneously active slot. Excluded from the current continuation, not passed. |
 | `udisks.card.swap` | Passed for physical replacement between imports and during an import with a witnessed empty slot. Copied-UUID media remain untested. |
-| `udisks.readonly.enforced` | Partial evidence: requested read-only mount and `ro` kernel mount options observed; no independent device-write trace was captured. |
+| `udisks.readonly.enforced` | Passed in the continuation below: mdma-created `ro` mount, complete scan, stable medium and no increase in device or partition write/discard counters during the measured interval. |
 | `udisks.mount.denied` | Passed: real Polkit denial, failed scan and no resulting mount. |
 | `udisks.mount.existing` | Passed: existing writable mount preserved and source mutation detected. Mutation used the explicit-directory import path on that mount. |
 | `udisks.claim.worker` | Partial: symlink alias and surviving forked test helper passed; bind-mount alias and a real transfer-worker/NFS case remain untested. |
@@ -135,6 +135,25 @@ that distinction for any later VM results. Any repartitioning, bind-mount
 setup, NFS provisioning or VM device access requires its concrete authorized
 setup; the previous temporary Polkit-rule approval does not authorize those
 operations.
+
+#### Read-only scan with block-I/O counters
+
+At operator-reported host revision `f4cfb2e`, an initially unmounted card was
+scanned through its explicit UDisks filesystem selector. The scan returned
+exit 4 with a complete inventory; `mount_created_by_mdma` was true and
+`findmnt` reported `ro`. Reader, device number and media generation were
+unchanged before and after the scan. Both the whole-device and partition
+`/sys/class/block/*/stat` counters showed zero increases in completed writes,
+sectors written, completed discards and sectors discarded. No block writes
+or discards were observed during that interval.
+
+The operator supplied the printed results in the continuation transcript.
+The host records are in acceptance subdirectory `readonly-counters.5OwPCV`
+(`revision.txt`, `devices-before.json`, `devices-after.json`, the four
+`*.stat` snapshots, `counter-deltas.json`, `scan.json`, `scan.exitcode`,
+`scan.stderr` and `mount.txt`). They postdate the curated bundle above and
+have not yet been supplied as files for inclusion in the evidence manifest.
+The preserved historical checklist snapshot remains unchanged.
 
 ### Failures, retests and unresolved observations
 
