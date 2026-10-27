@@ -76,8 +76,6 @@ Die folgenden Profile definieren die gewünschte lokale Aufgabenverteilung. Sie 
 | Modell | Vorgesehenes Einsatzprofil und Auswahlkriterium |
 | --- | --- |
 | `DeepSeek-V4.1-Flash` | Klar spezifizierte Routineänderungen, einfache Transformationen und kurze Entwürfe mit unmittelbar prüfbarem Ergebnis. |
-| `GLM-5.3-Flash` | Kleine Code- oder Textanpassungen und schnelle Iterationen mit eindeutigem Ziel und geringer Unsicherheit. |
-| `GLM-5.3` | Zusammenhängende Implementierungs- oder Analyseaufgaben mittlerer Komplexität mit mehreren Anforderungen. |
 | `GPT-6 Astra Low` | Eng begrenzte Analyse- und Reviewaufgaben mit klarem Kontext. |
 | `GPT-6 Astra Medium` | Planung und Analyse mehrstufiger Aufgaben mit überschaubaren Abhängigkeiten. |
 | `GPT-6 Astra High` | Architekturentscheidungen, anspruchsvolle Fehlersuche und Abwägungen unter erheblicher Unsicherheit. |
@@ -86,6 +84,10 @@ Die folgenden Profile definieren die gewünschte lokale Aufgabenverteilung. Sie 
 | `GPT-6.1 Sol Medium` | Umsetzung über mehrere Dateien, Integration und zugehörige Tests bei etabliertem Lösungsweg. |
 | `GPT-6.1 Sol High` | Komplexe Implementierungen, Migrationen und Fehlerbehebung über Komponentengrenzen hinweg. |
 | `GPT-6.1 Sol Extra High` | Tiefgreifende technische Änderungen mit schwierigen Kompatibilitäts- und Korrektheitsfragen. |
+| `GPT-6.1 Terra Low` | Klar begrenzte Codeänderungen und lokale Prüfungen mit eindeutigem Ziel. |
+| `GPT-6.1 Terra Medium` | Zusammenhängende Implementierungen über mehrere Dateien mit Integration und gezielter Verifikation. |
+| `GPT-6.1 Terra High` | Anspruchsvolle Änderungen und Fehlersuche mit komplexen Abhängigkeiten zwischen Komponenten. |
+| `GPT-6.1 Terra Extra High` | Umfassende technische Änderungen mit hoher Unsicherheit und anspruchsvollen Korrektheits- oder Kompatibilitätsfragen. |
 | `GPT-6 Luna Low` | Kurze Dokumentation, Formatierung und einfache sprachliche oder strukturelle Prüfungen. |
 | `GPT-6 Luna Medium` | Begrenzte Routineaufgaben mit mehreren Schritten und gut prüfbaren Ergebnissen. |
 | `GPT-6 Luna High` | Klar eingegrenzte Aufgaben mit höherem Analysebedarf, etwa ein Review mehrerer zusammenhängender Änderungen. |
