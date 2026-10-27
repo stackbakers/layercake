@@ -88,7 +88,7 @@ def argv(resource, role, home, session=None, schema=None):
         command = [binary, 'exec', '--json', '--ignore-user-config', '--skip-git-repo-check',
                    '-c', 'approval_policy="never"', '-c', 'features.multi_agent=false',
                    '--model', model, '--sandbox', 'workspace-write' if write else 'read-only',
-                   '--output-schema', '/delivery-home/report.schema.json']
+                   '--output-schema', '/tmp/delivery-home/report.schema.json']
         if resource['reasoning']:
             command += ['-c', 'model_reasoning_effort=' + json.dumps(resource['reasoning'])]
         if session:
@@ -114,7 +114,7 @@ def argv(resource, role, home, session=None, schema=None):
                    'session-title-llm', 'plugin-manager', 'config-editor', 'settings'):
         patches.append({'id': plugin, 'disabled': True})
     atomic_json(home / 'delivery.patch.json', patches)  # JSON is valid YAML; no executable tags.
-    command = [binary, '--profile', 'headless', '--patch', '/delivery-home/delivery.patch.json', '--json']
+    command = [binary, '--profile', 'headless', '--patch', '/tmp/delivery-home/delivery.patch.json', '--json']
     if session:
         command += ['--session-id', session]
     return command + ['-']

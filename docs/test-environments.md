@@ -31,14 +31,17 @@ readiness never marks another change's features accepted.
    (Gio), GJS, zip/unzip, ExifTool and build tools, plus the
    `/run/sshd` privilege-separation directory for the non-root SSH
    fixture.
-4. `make up` - starts the unprivileged container. No added privileges,
-   no Docker socket, no `/dev/kvm`, no host bus passthrough.
+4. Complete the [host sandbox setup](../infra/security/README.md), then
+   `make up` starts the non-root container with the reviewed AppArmor/Seccomp
+   policy and procfs exception. No Docker socket, `/dev/kvm` or host bus
+   passthrough is selected by default.
 
 The VS Code development configuration explicitly adds
 `docker-compose.dev.yml`, which mounts the supplied Docker socket and
 selects the socket-proxy entrypoint. For that configuration from the host,
-use `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d mdma`
-after `make build`. The proxy supervisor runs as root and the development
+use `make DOCKER_ACCESS=1 up`; VS Code selects the same opt-in in its
+initialization command. Use `make DOCKER_ACCESS=1 recreate` when recreating
+that container. The proxy supervisor runs as root and the development
 command runs as the configured non-root user. The base container starts
 directly as that user and does not require the proxy or a Docker socket.
 The controller override below is an alternative to the dev override: it

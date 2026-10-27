@@ -70,7 +70,7 @@ def read_devcontainer(root):
     return loads_jsonc((root / '.devcontainer/devcontainer.json').read_text())
 
 
-def compose_files(root):
+def compose_files(root, docker_access=False):
     document = read_devcontainer(root)
     paths = document.get('dockerComposeFile', '../docker-compose.yml')
     if isinstance(paths, str):
@@ -82,9 +82,15 @@ def compose_files(root):
         if '${' in value:
             raise ValueError('Variables in dockerComposeFile are not supported; use local relative paths')
         path = (root / '.devcontainer' / value).resolve()
+        # This override grants access to the host daemon. Ordinary Make targets
+        # use the base container even though VS Code explicitly selects it.
+        if path == (root / 'docker-compose.dev.yml').resolve() and not docker_access:
+            continue
         if not path.is_file():
             raise ValueError('Compose file not found: ' + str(path))
         result.append(str(path))
+    if not result:
+        raise ValueError('No Compose files selected; Docker access requires DOCKER_ACCESS=1')
     return result
 
 

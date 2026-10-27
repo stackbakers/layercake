@@ -17,6 +17,7 @@ dev = [
   "pytest>=7",
   "ruff>=0.4",
   "build>=1",
+  "jsonschema>=4.18",
 ]
 
 [tool.setuptools]

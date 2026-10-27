@@ -26,7 +26,7 @@ make build-package
 make check        # lint + tests + compileall
 ```
 
-Development dependencies (`pytest`, `ruff`, `build`) are declared in
+Development dependencies (`pytest`, `ruff`, `build`, `jsonschema`) are declared in
 `pyproject.toml`; ExifTool is required for metadata-backed runs and is part
 of the development container image.
 
@@ -36,9 +36,12 @@ for Docker access through the socket proxy. To select the same setup from
 the host, run:
 
 ```sh
-make build
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d mdma
+make DOCKER_ACCESS=1 up
 ```
+
+Ordinary `make up` omits the Docker socket override. Use `DOCKER_ACCESS=1`
+also when recreating the VS Code container (`make DOCKER_ACCESS=1 recreate`).
+Both variants require the [host sandbox setup](infra/security/README.md).
 
 The optional VM controller uses `docker-compose.controller.yml` instead of
 the dev override; see `docs/test-environments.md` for its device, group and

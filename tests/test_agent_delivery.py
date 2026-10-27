@@ -51,6 +51,27 @@ class FakeAdapters:
     parse = staticmethod(adapters.parse)
 
 
+class AdapterPathTests(unittest.TestCase):
+    def test_adapter_input_files_are_visible_at_the_sandbox_mount(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            for harness, flag in (('codex', '--output-schema'), ('deepseek-harness', '--patch')):
+                with self.subTest(harness=harness), \
+                        patch('delivery.adapters.shutil.which', return_value='/usr/bin/harness'):
+                    resource = {'harness': harness, 'model_id': 'fixture',
+                                'availability': 'ready', 'reasoning': None}
+                    command = adapters.argv(resource, 'reviewer', home)
+                    sandbox = Sandbox()
+                    sandbox.binary = '/usr/bin/bwrap'
+                    wrapped = sandbox.command(command, ROOT, home / 'source', home)
+                    mount = wrapped.index('--bind')
+                    source, target = map(Path, wrapped[mount + 1:mount + 3])
+                    input_path = Path(command[command.index(flag) + 1])
+                    self.assertTrue(input_path.is_relative_to(target))
+                    document = json.loads((source / input_path.relative_to(target)).read_text())
+                    self.assertIsInstance(document, dict if harness == 'codex' else list)
+
+
 class DeliveryTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

@@ -39,7 +39,11 @@ def docker_json(*args):
 
 
 def compose(*args, capture=False):
-    files = [argument for path in project.compose_files(ROOT) for argument in ('-f', path)]
+    access = os.environ.get('DOCKER_ACCESS', '0')
+    if access not in ('0', '1'):
+        raise ValueError('DOCKER_ACCESS must be 0 or 1')
+    files = [argument for path in project.compose_files(ROOT, docker_access=access == '1')
+             for argument in ('-f', path)]
     return run(*DOCKER, 'compose', *files, *args, capture=capture)
 
 

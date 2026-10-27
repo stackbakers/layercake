@@ -14,6 +14,24 @@ spec.loader.exec_module(dev)
 
 
 class ProjectConfigTests(unittest.TestCase):
+    def test_host_docker_access_requires_explicit_opt_in(self):
+        for access in ('0', '1'):
+            with self.subTest(access=access), \
+                    patch.dict(os.environ, {'DOCKER_ACCESS': access}), \
+                    patch.object(dev, 'run') as run:
+                dev.compose('config', '--quiet')
+                expected = [*dev.DOCKER, 'compose', '-f', str(ROOT / 'docker-compose.yml')]
+                if access == '1':
+                    expected += ['-f', str(ROOT / 'docker-compose.dev.yml')]
+                self.assertEqual(run.call_args.args, (*expected, 'config', '--quiet'))
+
+    def test_invalid_docker_access_never_runs_docker(self):
+        with patch.dict(os.environ, {'DOCKER_ACCESS': 'yes'}), \
+                patch.object(dev, 'run') as run:
+            with self.assertRaisesRegex(ValueError, 'DOCKER_ACCESS'):
+                dev.compose('config', '--quiet')
+            run.assert_not_called()
+
     def test_jsonc_preserves_strings_and_accepts_comments_and_trailing_commas(self):
         source = r'''{
             // String content must remain literal, even with escaped quotes.
