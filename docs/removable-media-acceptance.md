@@ -1,18 +1,141 @@
 # Removable-media acceptance
 
-## Recorded result (2026-10-24)
+## Recorded result (2026-10-27)
 
-`manage-removable-media` has deterministic snapshot/process regression tests
-and a real private D-Bus wire-contract fixture. `make test-dbus` completed with
-11 scenarios passed, no failures/skips. Its service is synthetic: no real
-mount, Polkit authorization or hardware removal is exercised.
+Real UDisks acceptance is **partially completed**. An operator ran the tests
+below on a physical Ubuntu desktop during 2026-10-25 through 2026-10-27 and
+provided the reports and terminal output. The single-partition import,
+removal, observed card replacement, mutation and Polkit cases behaved as
+described below. Task [3.3](../openspec/changes/manage-removable-media/tasks.md)
+remains open: multi-partition/multi-slot fixtures and other outstanding
+scenarios are not covered by these results.
 
-Real UDisks acceptance is **unavailable, not passed**. `make test-env
-SUITE=desktop` observed Debian 13, no Wayland desktop session, no `gdbus`
-executable, and no operator-confirmed reader/disposable media. There is no
-configured Ubuntu desktop test environment in this workspace. Readiness's
-successful report-generation exit code does not establish acceptance. Task
-3.3 remains open until the actual Ubuntu/media scenarios below are executed.
+The earlier 2026-10-24 readiness result came from the Debian development
+container, where real desktop acceptance was unavailable. It does not
+describe the subsequently tested Ubuntu host. Readiness report generation
+never establishes feature acceptance.
+
+### Environment and evidence provenance
+
+The operator reported Ubuntu 26.04.1 LTS, GNOME Shell 50.1, Wayland and
+Python 3.14. `gdbus`, `udisksctl` and Gio were available. Tests ran directly
+on the physical host using `.venv-desktop`, two Sony-formatted disposable
+exFAT SD cards and a USB reader with one usable SD slot. The local archive
+was on ZFS; target initialization reported hardlink, file-fsync and
+directory-fsync support. State was isolated with `XDG_STATE_HOME` beneath
+the acceptance directory. No container bus/device passthrough was used.
+
+Initial tests used `0dedc748c4b8468178495b91c85f65fddf4c5a40`.
+The removal fix and subsequent tests used
+`b9dc8b311f2899c301f8112bea01148b2d39c004`. The submitted repository snapshot
+records the latter revision and a clean working tree; this is a final
+snapshot, not a per-run revision record for the earlier reports.
+
+The operator supplied `mdma-acceptance-evidence.tar.gz` with SHA-256
+`0ce9ee041581153c02f0500486bc5631c700a2013b4ba70f262039dfb6f2029f`.
+It contains `revision.txt`, `git-status.txt`, `checklist-state.json` and a
+nested `acceptance-reports.tar.gz` with 64 evidence files. All 35 nonempty
+JSON reports parsed successfully; four JSON files are empty for failed or
+denied operations. References below are relative to the acceptance directory
+inside the nested archive. The operator-supplied bundle is not committed by
+this documentation update; retain it separately with the acceptance records.
+
+The OS/session/tool versions, mount-option observations and helper commands
+also rely on the operator's terminal transcript. The bundle does not contain
+the full environment capture, `config.toml`, or the original private-D-Bus
+suite report. Thus it supports this report together with the transcript,
+but is not a fully self-contained reproduction package. Do not include
+camera media or the complete state database merely to fill those gaps.
+
+`make test-dbus` reported 11 scenarios passed, no failures/skips, at the
+initial revision. Its reported result path was
+`test-results/20261025T225744Z-1cdb84dd-dbus/report.json` (not in the bundle).
+That service is synthetic: it does not exercise real mounts, Polkit or
+physical removal. Desktop readiness found the UDisks prerequisites available;
+missing user-service and GNOME-extension implementations belong to separate
+changes and were not accepted by this run.
+
+### Hardware observations and report index
+
+| Case | Observed result | Evidence relative to acceptance directory |
+| --- | --- | --- |
+| Existing mount and import | Scan completed with six media files, eight unknown entries and one unsupported entry. Import completed with 6/6 files and 3/3 groups confirmed; exit 4 reflected incomplete whole-card coverage. The existing `rw` mount was preserved. | `scan-existing-mount.json`, `import-existing-mount.json`; mount options and exit codes in transcript |
+| Initially unmounted source | mdma created the mount (`mount_created_by_mdma=true`); the operator observed `ro` options. | `scan-mdma-mount.json`; mount options in transcript |
+| Busy and regular eject | Busy unmount returned exit 3 and `ready=false`. Releasing the busy handle allowed regular unmount and `ready=true`; `findmnt` then found no mount. | `eject-busy.json`, `eject-success.json` |
+| Saved job against replacement | Resuming card A's job against B returned `interrupted`, zero confirmed media and a generation-change issue. Both cards reported empty UUIDs; this was not a copied-UUID fixture. | `devices-card-a.json`, `devices-card-b.json`, `resume-card-a-on-b.json` |
+| Alternate path and surviving helper | A held claim blocked scan through a symlink and blocked eject. After the supervisor exited, a forked helper retaining the claim and an open source-directory handle still blocked eject; after helper exit, the claim and normal eject became available. | `scan-claimed.stderr`, `eject-claimed.json`, `worker-survival.8QV84X/eject.json`, `worker-survival.8QV84X/eject-after-worker.json`; helper code and claim reacquisition in transcript |
+| Removal after publication | With the import paused after its first file publication, removing the card and releasing the barrier produced exit 3, structured `interrupted` JSON and a persistent interrupted journal: 18 selected files failed, nine groups incomplete. | `removal-retest.mzvU1j/import.json`, `import.exitcode`, `status-after-removal.json`, `devices-after-removal.json` in that directory |
+| Replacement during import | A witnessed empty slot separated A and B. Media generation and mount ID changed despite reuse of the device node and mount path. Releasing the barrier produced exit 3 and `interrupted`; all six selected files failed and three groups remained incomplete in the journal. | `swap-retest.9A6G2c/`: `devices-before-swap.json`, `devices-slot-empty.json`, `devices-after-swap.json`, `import.json`, `import.exitcode`, `status-after-swap.json` |
+| Mutation on existing writable mount | A dedicated JPG copy on the card was imported through an explicit directory path. Bytes were appended after publication, before continuation. Final verification detected the change: exit 3, `incomplete`, 0/1 confirmed files/groups; journal entry failed, group incomplete. The mount remained `rw`. | `mutation.NnKlpY/`: `source-before.sha256`, `source-after.sha256`, `import.json`, `import.exitcode`, `status-after-mutation.json`; mount options in transcript |
+| Mount denied by Polkit | A temporary rule denied this user's requests for the selected partition/reader. Scan returned exit 3 with `NotAuthorized`; no mount remained. | `scan-mount-denied.stderr`, `scan-mount-denied.exitcode`; empty mount query in transcript |
+| Unmount denied by Polkit | After a root-owned `ro` mount, unprivileged eject returned exit 3 with `NotAuthorized`, filesystem failure and `ready=false`. The mount remained. | `eject-polkit-denied.json`, `eject-polkit-denied.exitcode`; mount ownership/options in transcript |
+| Polkit cleanup and normal operation | The operator regularly unmounted the root-owned mount and removed the temporary rule. A subsequent unprivileged `ro` mount and mdma eject succeeded: exit 0, `ready=true`, no remaining mount. | `mount-after-polkit.txt`, `eject-after-polkit.json`, `eject-after-polkit.exitcode`; cleanup and final mount query in transcript |
+
+The removal retest job was `1859f907-9bc2-4b9d-bd22-5e7c2a71b2ea`;
+the successful replacement test job was
+`6c9f480a-60a4-493b-a52e-0dc89748a4b6`;
+the mutation job was `ee8b794e-8e20-45c8-874d-b67429b0aa37`.
+The mutation event history includes an earlier `group-confirmed` event,
+followed by final verification invalidating the group. Its final result and
+journal are incomplete, not successful. A historical `last_verified_at`
+timestamp in any of these journals does not restore a current confirmation.
+
+### Checklist coverage and outstanding work
+
+This table maps the observations to `infra/desktop/checklist.json`; it does
+not replace or silently update the operator's stored checklist. The submitted
+`checklist-state.json` contains only `udisks.mount.existing` and
+`udisks.mount.denied`, both marked passed. The other entries still need their
+appropriate operator records. Missing prerequisites and partial results must
+not be converted to passes just to complete the section.
+
+| Scenario | Coverage from this run |
+| --- | --- |
+| `udisks.insert.single-partition` | Passed: discovered, scanned and imported; an mdma-created mount was observed read-only. |
+| `udisks.insert.multi-partition` | Unavailable: no prepared multi-partition card; ambiguous-drive selection remains untested on hardware. |
+| `udisks.insert.multi-slot` | Unavailable: no reader with a second simultaneously active slot. |
+| `udisks.card.swap` | Passed for physical replacement between imports and during an import with a witnessed empty slot. Copied-UUID media remain untested. |
+| `udisks.readonly.enforced` | Partial evidence: requested read-only mount and `ro` kernel mount options observed; no independent device-write trace was captured. |
+| `udisks.mount.denied` | Passed: real Polkit denial, failed scan and no resulting mount. |
+| `udisks.mount.existing` | Passed: existing writable mount preserved and source mutation detected. Mutation used the explicit-directory import path on that mount. |
+| `udisks.claim.worker` | Partial: symlink alias and surviving forked test helper passed; bind-mount alias and a real transfer-worker/NFS case remain untested. |
+| `udisks.eject.busy` | Passed: busy regular unmount refused; after releasing the handle, regular eject succeeded. |
+| `udisks.eject.denied` | Partial: real Polkit denial passed; partially unmounted multi-partition case unavailable. |
+| `udisks.coverage.independent` | Passed: confirmed selected media with unresolved unknown/unsupported entries did not claim whole-card coverage; eject reported backup coverage as `not_checked` independently of removal success. |
+
+Also outstanding is the procedure's USB device reporting nonremovable.
+Before closing task 3.3, provide the missing fixtures, complete the partial
+scenarios, record all required checklist outcomes and reconcile the open
+observations below. Preserve the distinction between the synthetic D-Bus
+contract and real hardware results. User-service/extension acceptance remains
+outside this change.
+
+### Failures, retests and unresolved observations
+
+- The original card-removal run failed with a missing-source error, exit 2,
+  empty JSON and a journal job left `running`. The operator's read-only
+  database inspection recorded job `d80c93ac-71bb-4c1f-973b-57c150717466` in
+  that state. Revision `b9dc8b3` fixes this path; the removal retest above
+  confirms the structured interrupted result and journal update on hardware.
+  `removal.LQxIh9/import.json` is empty; the original error and database
+  inspection are in the transcript, not a full database snapshot in the bundle.
+- A rapid physical card replacement initially left UDisks media generation
+  and mount ID unchanged. A later empty slot was recognized. That first import
+  exceeded the test barrier's 1,800-second timeout (exit 1), so it is not a
+  passed replacement test. See `swap-during-import.lfvCei/`. The separate
+  `swap-retest.9A6G2c/` run used a 7,200-second barrier and a witnessed empty
+  slot. It does not establish safe detection of the earlier rapid replacement.
+- After an overnight laptop suspend, one eject unmounted the filesystem but
+  its final UDisks lookup failed with “selected medium is unavailable”. It
+  returned exit 3 and `ready=false`; subsequent discovery showed the same
+  medium available and unmounted. See `eject-before-polkit.json` and
+  `devices-after-eject-before-polkit.json`. Later regular eject succeeded.
+  The operator reported mountpoint-cleanup journal messages, but the cause of
+  the transient lookup failure and any causal role of suspend remain unknown.
+
+The temporary Polkit rule was removed and its root-owned mount was regularly
+unmounted. Acceptance archives, journals and the dedicated on-card mutation
+copy were retained; this report does not claim those fixtures were deleted.
 
 ## Required real fixtures
 
