@@ -101,7 +101,7 @@ not be converted to passes just to complete the section.
 | `udisks.readonly.enforced` | Passed in the continuation below: mdma-created `ro` mount, complete scan, stable medium and no increase in device or partition write/discard counters during the measured interval. |
 | `udisks.mount.denied` | Passed: real Polkit denial, failed scan and no resulting mount. |
 | `udisks.mount.existing` | Passed: existing writable mount preserved and source mutation detected. Mutation used the explicit-directory import path on that mount. |
-| `udisks.claim.worker` | Partial: symlink alias and surviving forked test helper passed; bind-mount alias and a real transfer-worker/NFS case remain untested. |
+| `udisks.claim.worker` | Partial: symlink alias, bind-mount alias and surviving forked test helper passed; a real transfer-worker/NFS case remains untested. |
 | `udisks.eject.busy` | Passed: busy regular unmount refused; after releasing the handle, regular eject succeeded. |
 | `udisks.eject.denied` | Partial: real Polkit denial passed; partially unmounted multi-partition case unavailable. |
 | `udisks.coverage.independent` | Passed: confirmed selected media with unresolved unknown/unsupported entries did not claim whole-card coverage; eject reported backup coverage as `not_checked` independently of removal success. |
@@ -154,6 +154,26 @@ The host records are in acceptance subdirectory `readonly-counters.5OwPCV`
 `scan.stderr` and `mount.txt`). They postdate the curated bundle above and
 have not yet been supplied as files for inclusion in the evidence manifest.
 The preserved historical checklist snapshot remains unchanged.
+
+#### Bind-mount alias and source ownership
+
+The operator created a bind mount of the read-only source. Both paths
+reported the same device number (2081) and root inode (1), with `ro` mount
+options. While a separate process held `claim_source()` on the original
+path, an independent CLI scan through the bind alias returned exit 3 and
+`source busy`. After the holder released its claim, a new claim through the
+bind alias succeeded. Regular unmount of the alias left no alias mount
+(`findmnt` exit 1), while the original source mount remained present and
+read-only. The bind-alias case is passed; this does not replace the remaining
+real transfer-worker/NFS case.
+
+These results are operator-supplied continuation transcript evidence. The
+host's `bind-test-current` pointer identifies the run directory containing
+`revision.txt`, `bind-mount.txt`, `source-identity.txt`, `scan.json` (empty on
+the refused scan), `scan.stderr`, `scan.exitcode`, `claim-after-release.txt`,
+`bind-after-unmount.txt`, `bind-after-unmount.exitcode` and
+`original-mount-after-cleanup.txt`. These files have not yet been supplied
+for inclusion in the preserved evidence manifest.
 
 ### Failures, retests and unresolved observations
 
