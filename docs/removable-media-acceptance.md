@@ -96,7 +96,7 @@ not be converted to passes just to complete the section.
 | --- | --- |
 | `udisks.insert.single-partition` | Passed: discovered, scanned and imported; an mdma-created mount was observed read-only. |
 | `udisks.insert.multi-partition` | Unavailable: no prepared multi-partition card; ambiguous-drive selection remains untested on hardware. |
-| `udisks.insert.multi-slot` | Unavailable: no reader with a second simultaneously active slot. |
+| `udisks.insert.multi-slot` | Deferred by the operator on 2026-10-27: no reader with a second simultaneously active slot. Excluded from the current continuation, not passed. |
 | `udisks.card.swap` | Passed for physical replacement between imports and during an import with a witnessed empty slot. Copied-UUID media remain untested. |
 | `udisks.readonly.enforced` | Partial evidence: requested read-only mount and `ro` kernel mount options observed; no independent device-write trace was captured. |
 | `udisks.mount.denied` | Passed: real Polkit denial, failed scan and no resulting mount. |
@@ -112,6 +112,29 @@ scenarios, record all required checklist outcomes and reconcile the open
 observations below. Preserve the distinction between the synthetic D-Bus
 contract and real hardware results. User-service/extension acceptance remains
 outside this change.
+
+### Continuation scope (2026-10-27)
+
+The operator explicitly deferred only the multi-slot-reader case. Continue
+the other outstanding scenarios. This deferral does not change the required
+scenario in the shared checklist, retrospectively change the preserved
+checklist snapshot, or establish full acceptance of the original task 3.3.
+
+The `provision-vm` skill's current Ubuntu dry-run provides an installation VM
+with a system disk and a browser console. It does not install the guest OS,
+pin the requested Ubuntu desktop release, provision an automated guest login,
+or attach additional virtual USB test media or a physical reader. That stock
+configuration alone is insufficient for unattended completion of the
+remaining UDisks scenarios. No VM was started for this continuation.
+
+Continue on the existing Ubuntu host unless a separately configured VM test
+environment is prepared. Real UDisks tests with disposable virtual media can
+cover device-selection and filesystem cases, but do not establish physical
+reader-event behavior or explain the rapid-swap/suspend observations. Record
+that distinction for any later VM results. Any repartitioning, bind-mount
+setup, NFS provisioning or VM device access requires its concrete authorized
+setup; the previous temporary Polkit-rule approval does not authorize those
+operations.
 
 ### Failures, retests and unresolved observations
 
