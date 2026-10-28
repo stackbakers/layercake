@@ -19,6 +19,7 @@ services:
     environment:
       TZ: ${TZ:-Europe/Berlin}
       COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:?Run make init to set a project name}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
     working_dir: /workspace
     init: true
     command: ["sleep", "infinity"]
