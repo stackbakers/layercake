@@ -1,11 +1,24 @@
-# Optionale Profile für agent-delivery
+# Sicherheitsprofile für agent-delivery
 
-**Regulärer Make-/VS-Code-Start mit gezielter procfs-Ausnahme; Hosteinrichtung erforderlich.** Ziel ist ein
-Linux-x86_64-Docker-Host mit AppArmor ABI 4 und Kernel-Usernamespace-Unterstützung.
-`make up` und der VS-Code-Initialisierungsschritt verwenden den Engine-Start.
-Ein direkter Compose-Start verwendet weiterhin die bisherigen Docker-Profile.
-Die Profile gelten für den ganzen Entwicklungscontainer, nicht nur für Bubblewrap.
-Sie erweitern dessen erlaubte Kernel-Angriffsfläche; das ist eine bewusste Ausnahme.
+Der reguläre Make-/VS-Code-Start verwendet einen Engine-Container mit gezielter
+procfs-Ausnahme. Die Profile gelten für den ganzen Entwicklungscontainer und
+erweitern bewusst seine erlaubte Kernel-Angriffsfläche. Ein direkter Compose-Start
+verwendet die bisherigen Docker-Profile. Für den allgemeinen Projektstart siehe
+[Projekt-Quickstart](../../README.md#quickstart).
+
+## Quickstart
+
+1. [Hostvoraussetzungen prüfen](#regulärer-template-start) und das Basis-Image
+   bereitstellen.
+2. Nach administrativer Freigabe auf dem Host `sudo sh infra/security/install-host.sh`
+   ausführen. [Wirkung und Grenzen](#regulärer-template-start).
+3. Auf dem Host `make init`, `make host-check` und `make up` ausführen; optional
+   [VS Code verbinden](#vs-code). Details: [Projekt-Quickstart](../../README.md#quickstart).
+4. Nach Änderungen `make stop` und `make recreate` ausführen; siehe
+   [Neuerstellung](#regulärer-template-start) und [Projektverwendung](../../README.md#verwendung).
+
+[Profilumfang](#quellen-und-umfang), [Prüfung ohne Aktivierung](#prüfung-ohne-aktivierung),
+[Integrationstests](#verifikation-der-integration) und [historische Prüfungen](#historische-prüfungen-und-manuelle-wege).
 
 ## Regulärer Template-Start
 
@@ -20,20 +33,13 @@ Nach Prüfung und ausdrücklicher administrativer Freigabe auf dem Docker-Host:
 sudo sh infra/security/install-host.sh
 ```
 
-Das Skript prüft die Profilsyntax, installiert ausschließlich
-`/etc/apparmor.d/devenv-agent-delivery-v1` und lädt dieses Profil. Ein vorhandenes
-abweichendes Profil wird nicht überschrieben. Ein identisches Profil kann nach
-Hostneustart erneut geladen werden. Keine Änderung an globalen Sysctls oder
-`docker-default`; keine automatischen Installationen im Make-/VS-Code-Start.
-Ein nicht unterstützter Parser/ABI-Stand führt zum Fehler.
+Das Skript prüft die Syntax und installiert und lädt ausschließlich
+`/etc/apparmor.d/devenv-agent-delivery-v1`. Es überschreibt kein abweichendes
+Profil; ein identisches lässt sich nach Hostneustart erneut laden. Globale Sysctls
+und `docker-default` bleiben unverändert. Make und VS Code installieren nichts
+automatisch; ein nicht unterstützter Parser/ABI-Stand führt zum Fehler.
 
-Ein frisches Template-Projekt anschließend auf dem Host starten:
-
-```sh
-make init
-make host-check
-make up
-```
+Ein frisches Template-Projekt anschließend wie im [Quickstart](#quickstart) starten.
 
 `host-check` prüft Plattform und Docker-AppArmor-Unterstützung ohne Containerstart.
 Ob das benannte Profil tatsächlich geladen ist, prüft Docker erst beim Start;
@@ -50,12 +56,10 @@ mit `--no-recreate`. So bleiben Abhängigkeitsreihenfolge und Healthchecks erhal
 ohne den vorbereiteten Entwicklungscontainer durch einen Standardcontainer zu ersetzen.
 Die Vorlage wird niemals mit Standardprofilen gestartet.
 
-Die Compose-Projekt-/Service-Labels bleiben hierbei ausdrücklich erhalten.
-VS Code findet dadurch den bereits gestarteten Service. `make shell`, `make tmux`
-und `make down` arbeiten mit demselben Container; Home-Volumes bleiben bei `down`
-erhalten. Für diesen Ablauf gibt es keinen separaten `-sandbox`-Container.
-Andere Compose-Dienste und Abhängigkeiten werden mitgestartet; deren Image-Builds
-oder Pulls müssen bei Bedarf vorher erfolgen (`--no-build` beim Start).
+Compose-Projekt-/Service-Labels bleiben erhalten; VS Code und die Make-Ziele
+verwenden denselben Container. `down` erhält Home-Volumes; ein separater
+`-sandbox`-Container entfällt. Andere Dienste und Abhängigkeiten werden mit
+`--no-build` mitgestartet; ihre Images bei Bedarf vorher bauen oder ziehen.
 
 Der Start prüft das aktive AppArmor-Profil und beide Bubblewrap-Policies. Bei
 fehlgeschlagener Prüfung wird der Entwicklungscontainer gestoppt; kein ungeschützter
@@ -89,12 +93,9 @@ aus früheren Projekten oder Testläufen übernehmen.
 
 ### VS Code
 
-Das Projekt lokal öffnen und **Dev Containers: Reopen in Container** ausführen.
-`initializeCommand` ruft auf dem Host `make up` auf; VS Code verbindet sich mit
-dem laufenden Compose-Service. Erweiterungen und Einstellungen bleiben in
-`.devcontainer/devcontainer.json`. `postStartCommand` prüft die Sandbox erneut.
-Die Wiederverwendung eines bereits laufenden Services entspricht dem
-[Devcontainer-CLI-Ablauf](https://github.com/devcontainers/cli/blob/main/src/spec-node/dockerCompose.ts).
+Der [VS-Code-Start](../../README.md#verwendung) verbindet sich nach `make up`
+mit dem laufenden Compose-Service; `postStartCommand` prüft die Sandbox erneut.
+Dies entspricht dem [Devcontainer-CLI-Ablauf](https://github.com/devcontainers/cli/blob/main/src/spec-node/dockerCompose.ts).
 
 Kommentare und abschließende Kommas in `devcontainer.json` werden unterstützt.
 Die vorgeschaltete Make-Initialisierung verwendet denselben Parser. Bei bestehender
@@ -120,12 +121,10 @@ erforderliche Dienste, Mounts und Laufzeitoptionen in Compose beschreiben.
 
 ### Migration vom separaten Testcontainer
 
-Auf dem Host zuerst `docker stop <projekt>-sandbox` ausführen, falls der alte
-Testcontainer noch läuft. Danach `make stop; make recreate` verwenden und das
-Projekt lokal über **Reopen in Container** öffnen. Paralleler Betrieb des alten
-`-sandbox`-Containers wird wegen des gemeinsam verwendeten Home-Volumes abgelehnt.
-Der Testcontainer wird nicht automatisch gelöscht. Bestehende Nutzeranmeldungen
-und Dotfiles im regulären Home-Volume bleiben erhalten.
+Falls der alte Testcontainer läuft, auf dem Host `docker stop <projekt>-sandbox`
+ausführen. Danach `make stop; make recreate` und **Reopen in Container** verwenden.
+Parallelbetrieb wird wegen des gemeinsamen Home-Volumes abgelehnt. Der Testcontainer
+wird nicht automatisch gelöscht; Anmeldungen und Dotfiles im regulären Home bleiben.
 
 ### Verifikation der Integration
 
@@ -170,8 +169,12 @@ Sandbox-Smoke-Prüfungen bestanden. Regressionstests rufen außerdem die Make-Zi
 einschließlich `ensure-env` mit JSONC, alternativen Compose-Dateien und eigenen
 Service-Namen auf.
 
-Die folgenden Abschnitte dokumentieren Entwurf, frühere Einzelprüfungen und den
-manuellen Engine-Weg. Für neue Projekte gilt der oben beschriebene Make-Start.
+## Historische Prüfungen und manuelle Wege
+
+Die folgenden Entwürfe, Prüfungen und manuellen Befehle beschreiben den jeweiligen
+damaligen Stand. Für neue Projekte gilt der [reguläre Make-Start](#regulärer-template-start);
+allgemeine Bedienung und Datenpersistenz stehen unter [Verwendung](../../README.md#verwendung)
+und [Persistentes Home](../../README.md#persistentes-home-und-aktualisierungen).
 
 ## Quellen und Umfang
 
@@ -218,8 +221,8 @@ apparmor_parser --skip-kernel-load --skip-cache infra/security/apparmor.profile
 
 ## Nach ausdrücklicher Freigabe: Hostinstallation und einzelner Smoke
 
-Die folgenden Befehle sind **nur Vorschläge zur Prüfung und Freigabe**. Sie wurden
-nicht ausgeführt. Die ersten beiden installieren/laden ein neues Hostprofil;
+Die folgenden historischen Befehle sind **nur Vorschläge zur Prüfung und Freigabe**.
+Sie wurden in dieser Form nicht ausgeführt. Die ersten beiden installieren/laden ein neues Hostprofil;
 bestehende Profile unter demselben Namen vorher prüfen, nicht blind ersetzen.
 Keine Änderung an docker-default, globalen Sysctls oder Daemonkonfiguration.
 
@@ -429,7 +432,7 @@ Docker-Kontextwahl. `create` verlangt ein lokal vorhandenes, per ID fixiertes
 Image und scheitert bei belegten Namen. Alle weiteren Aktionen verlangen das
 Verwaltungslabel; `remove` verwendet kein Force und löscht keine Volumes.
 
-Die folgenden Aktivierungsschritte sind vorbereitet und **nicht ausgeführt**:
+Die folgenden historischen Aktivierungsschritte waren vorbereitet und wurden **nicht ausgeführt**:
 
 ```sh
 python3 infra/security/engine-container.py create devenv-template-sandbox \
@@ -476,7 +479,7 @@ die Umgebung einschließlich der Mounts erhalten und das neue Image wird verwend
 Die Datei enthält möglicherweise Geheimnisse und bleibt lokal.
 Build-, Test- und Smoke-Protokolle liegen ebenfalls unter `.local/agent-delivery/`.
 
-Der dauerhafte Wechsel benötigt weiterhin eine eigene Freigabe. Vom Host-Terminal
+Der damals geplante dauerhafte Wechsel benötigte eine eigene Freigabe. Vom Host-Terminal
 im Projektverzeichnis aus sind danach diese Befehle vorgesehen; der erste beendet
 die bisherige IDE-Sitzung:
 
