@@ -8,8 +8,8 @@ Basis-Image `devenv/core:latest`.
 
 1. [Voraussetzungen erfüllen](#voraussetzungen): Docker-Host und Sandboxprofil
    einrichten und das Basis-Image bereitstellen.
-2. [Neues Projekt anlegen](#neues-projekt-anlegen): Repository aus dem Template
-   erstellen und klonen oder Dateien ohne `.git` kopieren und `git init` ausführen.
+2. [Neues Projekt anlegen](#neues-projekt-anlegen): Template mit Git-Historie klonen
+   und das eigene Repository als `origin` eintragen.
 3. Im neuen Projekt initialisieren und starten:
 
    ```sh
@@ -24,6 +24,7 @@ Basis-Image `devenv/core:latest`.
 4. Optional in VS Code **Dev Containers: Reopen in Container** ausführen. Für
    Neustarts und Image-Änderungen siehe [Verwendung](#verwendung); Home-Daten und
    Updates beschreibt [Persistentes Home und Aktualisierungen](#persistentes-home-und-aktualisierungen).
+5. Spätere [Template-Updates](#template-updates) per Fetch und Merge übernehmen.
 
 Weitere Themen: [Projekt erweitern](#projekt-erweitern), [Docker im Container](#docker-im-entwicklungscontainer),
 [VMs](#virtuelle-maschinen), [Agentenfreigabe](#sudo-und-agentenfreigabe),
@@ -50,10 +51,19 @@ Basis-Images konfiguriert.
 
 ## Neues Projekt anlegen
 
-Das Repository kann auf dem Git-Host als Template eingerichtet werden. Ein daraus
-erstelltes Repository klonen oder die Dateien ohne `.git` kopieren und `git init`
-ausführen; so erhält das Projekt eine eigene Historie. Die Startbefehle stehen im
-[Quickstart](#quickstart).
+Auf dem Git-Host ein leeres Projekt-Repository anlegen. Das Template mit seiner
+Historie klonen, damit spätere Updates eine gemeinsame Git-Basis haben;
+`<Projekt-URL>` durch die URL des neuen Repositorys ersetzen:
+
+```sh
+git clone --origin template git@gitlab.com:jochen.keil/devenv-template.git mein-projekt
+cd mein-projekt
+git remote add origin "<Projekt-URL>"
+```
+
+`origin` verweist auf das eigene Projekt, `template` auf die gemeinsame Vorlage.
+Dateikopien mit `git init` oder Template-Funktionen ohne übernommene Historie
+eignen sich nicht für diesen Update-Pfad. Startbefehle: [Quickstart](#quickstart).
 
 `make init` fragt einen Projekt- und Containernamen ab und speichert ihn als
 `COMPOSE_PROJECT_NAME` in `.env`. Der Name des Git-Stammverzeichnisses dient nur
@@ -156,9 +166,35 @@ löscht auch das Home-Volume samt Daten.
 Nach einem Basis-Image-Update das Image im selben Docker-Daemon lokal neu bauen oder
 aus der Registry ziehen, gegebenenfalls `CORE_IMAGE` anpassen und auf dem Host
 `make stop; make recreate` ausführen. In VS Code anschließend **Dev Containers:
-Reopen in Container** verwenden. Template-Änderungen werden nicht automatisch in
-bestehende Projekte übertragen: Die gemeinsame Umgebung wird im Basis-Repository
-gepflegt, dieses Template liefert die Ausgangskonfiguration für neue Projekte.
+Reopen in Container** verwenden.
+
+## Template-Updates
+
+Bei sauberem Arbeitsverzeichnis vom aktuellen Projekt-Hauptbranch (hier `main`)
+einen Update-Branch erstellen:
+
+```sh
+git fetch template
+git switch main
+git switch -c chore/template-update
+git merge template/main
+```
+
+Konflikte lösen, betroffene Dateien mit `git add` markieren und den Merge mit
+`git merge --continue` abschließen. Änderungen prüfen, dann übernehmen:
+
+```sh
+git switch main
+git merge --no-ff chore/template-update
+git branch -d chore/template-update
+```
+
+Auch bei einem Merge Request einen normalen Merge verwenden, keinen Squash oder
+Rebase: Die Template-Abstammung bleibt erhalten, sodass spätere Updates seit dem
+zuletzt integrierten Stand zusammengeführt werden. Neue Konflikte sind weiterhin
+möglich. Bei Projekten ohne gemeinsame Historie ist eine separate Migration nötig.
+Nach Infrastrukturänderungen die relevanten [Prüfungen](#prüfungen) durchführen
+und den Container gemäß [Verwendung](#verwendung) neu erstellen.
 
 ## Docker im Entwicklungscontainer
 
