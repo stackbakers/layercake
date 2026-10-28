@@ -1,5 +1,6 @@
 """Behavioral CLI, runner, subprocess and sandbox tests; no paid model calls."""
 import contextlib
+import hashlib
 import copy
 import io
 import json
@@ -321,6 +322,150 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(runner.s['checks'][0]['exit_code'],0)
         events=[json.loads(line) for line in (runner.journal.path/'events.jsonl').read_text().splitlines()]
         self.assertEqual(len([e for e in events if e['type']=='check']),3)
+
+    def broker_fixture(self, response='valid'):
+        installation = tempfile.TemporaryDirectory()
+        self.addCleanup(installation.cleanup)
+        program = Path(installation.name) / 'broker'
+        program.write_text('#!' + sys.executable + '\n' + """
+import hashlib,json,os,sys,time
+from pathlib import Path
+request=json.load(sys.stdin)
+assert 'DEEPSEEK_API_KEY' not in os.environ
+assert 'DOCKER_HOST' not in os.environ
+source=Path(request['source'])
+assert (source/'value.txt').read_text() == '0\\n'
+assert request['manifest']['value.txt']['hash'] == hashlib.sha256(b'0\\n').hexdigest()
+r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot'],
+   'check_id':request['check']['id'],'status':'passed','evidence_sha256':'a'*64}
+""" + {
+            'valid': 'print(json.dumps(r))',
+            'stale': "r['snapshot']='b'*64; print(json.dumps(r))",
+            'replayed': "r['request_id']='old'; print(json.dumps(r))",
+            'wrong-check': "r['check_id']='other'; print(json.dumps(r))",
+            'failed': "r['status']='failed'; print(json.dumps(r))",
+            'nonzero': 'print(json.dumps(r)); sys.exit(1)',
+            'malformed': 'print("not a receipt")',
+            'empty': 'pass',
+            'timeout': 'time.sleep(2)',
+        }[response] + '\n')
+        return {'program': str(program), 'sha256': hashlib.sha256(program.read_bytes()).hexdigest()}
+
+    def broker_runner(self, response='valid'):
+        runner = self.runner()
+        runner.c['verification']['broker'] = self.broker_fixture(response)
+        runner.c['verification']['checks'] = [{'id':'external-test','executor':'broker',
+            # This deliberately untrusted command must never run on the host.
+            'program':'untrusted-project-command','args':[],'cwd':'.',
+            'required':True,'timeout_minutes':1}]
+        runner.c['verification']['no_checks_reason'] = None
+        return runner
+
+    def test_broker_receipt_is_bound_to_check_snapshot_and_invocation(self):
+        runner = self.broker_runner()
+        with patch.dict(os.environ, {'DEEPSEEK_API_KEY':'not-forwarded', 'DOCKER_HOST':'not-forwarded'}):
+            self.assertTrue(runner.checks())
+        self.assertEqual(runner.s['checks'][0]['status'], 'passed')
+        evidence = list((runner.journal.path/'check-evidence').glob('*.json'))
+        self.assertEqual(len(evidence), 1)
+        receipt = read_json(evidence[0])
+        self.assertTrue(receipt['receipt_valid'])
+        self.assertEqual(receipt['snapshot'], snapshot(self.root))
+        self.assertEqual(receipt['broker_sha256'], runner.c['verification']['broker']['sha256'])
+        self.assertEqual((self.root/'value.txt').read_text(), '0\n')
+
+    def test_broker_rejects_missing_stale_replayed_failed_or_invalid_receipts(self):
+        for response in ('stale','replayed','wrong-check','failed','nonzero','malformed','empty'):
+            with self.subTest(response=response):
+                runner = self.broker_runner(response)
+                self.assertFalse(runner.checks())
+                self.assertEqual(runner.s['checks'][0]['status'], 'failed')
+
+    def test_broker_cannot_validate_an_externally_changed_original(self):
+        runner = self.broker_runner()
+        original = runner.broker_check
+        def changed_original(*args):
+            result = original(*args)
+            (self.root/'value.txt').write_text('external edit')
+            return result
+        with patch.object(runner, 'broker_check', changed_original):
+            with self.assertRaisesRegex(DeliveryError, 'externer Edit'):
+                runner.checks()
+
+    def test_broker_timeout_fails_even_without_receipt(self):
+        runner = self.broker_runner('timeout')
+        runner.c['verification']['checks'][0]['timeout_minutes'] = .001
+        self.assertFalse(runner.checks())
+        self.assertNotEqual(runner.s['checks'][0]['exit_code'], 0)
+
+    def test_broker_requires_pinned_external_installation_and_local_consent(self):
+        runner = self.broker_runner()
+        config = runner.c
+        validate(config, self.root)
+        program = Path(config['verification']['broker']['program'])
+        program.write_text('changed')
+        with self.assertRaises(DeliveryError):
+            runner.checks()
+        config['verification']['broker'] = self.broker_fixture()
+        atomic_json(self.root/'.agent-delivery/config.json', config)
+        atomic_json(self.repo.config_path, {'configured':True})
+        with self.assertRaisesRegex(DeliveryError, 'lokale Zustimmung'):
+            self.repo.config()
+        atomic_json(self.repo.config_path, config)
+        self.assertTrue(self.repo.config()[0]['configured'])
+        config['verification']['broker']['program'] = str(self.root/'value.txt')
+        with self.assertRaises(DeliveryError):
+            validate(config, self.root)
+        config['verification']['broker'] = None
+        with self.assertRaises(DeliveryError):
+            validate(config, self.root)
+
+    def test_cli_can_inspect_and_explicitly_approve_inherited_broker(self):
+        config = self.broker_runner().c
+        atomic_json(self.root/'.agent-delivery/config.json', config)
+        atomic_json(self.repo.config_path, {'configured':True})
+        code, output, err = self.cli('config', 'show', '--json')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(output)['effective']['verification'], config['verification'])
+        # Inspection and unrelated configuration edits cannot authorize execution.
+        with self.assertRaisesRegex(DeliveryError, 'lokale Zustimmung'):
+            self.repo.config()
+        before = self.repo.config_path.read_bytes()
+        self.assertEqual(self.cli('config','set','language','"en"')[0], 2)
+        self.assertEqual(self.repo.config_path.read_bytes(), before)
+        atomic_json(self.root/'approved.json', config)
+        code, _, err = self.cli('config','--file',str(self.root/'approved.json'),'--accept-defaults')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.repo.config()[0]['verification'], config['verification'])
+
+    def test_run_config_file_can_approve_inherited_broker(self):
+        config = self.broker_runner().c
+        atomic_json(self.root/'.agent-delivery/config.json', config)
+        atomic_json(self.root/'approved.json', config)
+        atomic_json(self.root/'task.json', self.task)
+        def factory(repo, journal, state):
+            return Runner(repo, journal, state, FakeSandbox(), FakeAdapters())
+        with patch('delivery.cli.Runner', factory):
+            code, output, err = self.cli('run','--task-file','task.json',
+                '--config-file','approved.json','--accept-defaults')
+        self.assertEqual(code, 5, err)
+        # Import acknowledgement precedes the run's JSON status.
+        self.assertEqual(json.loads(output[output.index('{'):])['status'], 'NEEDS_SUPERVISOR')
+        self.assertEqual(self.repo.config()[0]['verification'], config['verification'])
+
+    def test_cli_can_correct_unavailable_broker_without_running_it(self):
+        config = self.broker_runner().c
+        Path(config['verification']['broker']['program']).unlink()
+        atomic_json(self.root/'.agent-delivery/config.json', config)
+        self.assertEqual(self.cli('config','show','--json')[0], 0)
+        with self.assertRaises(DeliveryError):
+            self.repo.config()
+        replacement = {'verification': {'broker': None, 'checks': [],
+                       'no_checks_reason': 'Explicit fixture replacement'}}
+        atomic_json(self.root/'replacement.json', replacement)
+        code, _, err = self.cli('config','--file',str(self.root/'replacement.json'),'--accept-defaults')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.repo.config()[0]['verification']['checks'], [])
 
     def test_final_repair_has_independent_recheck(self):
         runner=self.runner('final-repair')

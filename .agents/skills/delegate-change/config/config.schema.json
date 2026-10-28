@@ -510,6 +510,12 @@
               "timeout_minutes": {
                 "type": "integer",
                 "minimum": 1
+              },
+              "executor": {
+                "enum": [
+                  "sandbox",
+                  "broker"
+                ]
               }
             },
             "required": [
@@ -529,6 +535,27 @@
             "null"
           ],
           "minLength": 1
+        },
+        "broker": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "program": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "program",
+            "sha256"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [

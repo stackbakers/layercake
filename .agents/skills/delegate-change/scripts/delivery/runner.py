@@ -14,7 +14,7 @@ import time
 import uuid
 
 from . import adapters
-from .config import DeliveryError, SKILL, atomic_json, read_json, schema_check, validate, within
+from .config import DeliveryError, SKILL, atomic_json, read_json, schema_check, validate, validate_broker, within
 from .process import Sandbox, execute
 from .storage import EXCLUDED, Journal, RepoLock, alive, digest, files, snapshot
 
@@ -310,10 +310,12 @@ class Runner:
                 source, home = base / 'source', base / 'home'
                 source.mkdir(); home.mkdir()
                 copy_source(self.repo.root, source, before)
-                command = self.sandbox.command([check['program'], *check['args']], self.repo.root, source, home, checks=True)
-                # Respect a configured subdirectory inside the bound workspace.
-                index = command.index('--chdir')
-                command[index + 1] = str(within(self.repo.root, check['cwd']))
+                broker = check.get('executor', 'sandbox') == 'broker'
+                if not broker:
+                    command = self.sandbox.command([check['program'], *check['args']], self.repo.root, source, home, checks=True)
+                    # Respect a configured subdirectory inside the bound workspace.
+                    index = command.index('--chdir')
+                    command[index + 1] = str(within(self.repo.root, check['cwd']))
                 remaining = self.c['budget']['max_wall_minutes'] * 60 - self.s['seconds']
                 if remaining <= 0:
                     raise DeliveryError('BUDGET_EXHAUSTED: Testlaufzeit', 6)
@@ -322,7 +324,11 @@ class Runner:
                     if 'KEY' in key or 'TOKEN' in key:
                         del env[key]
                 try:
-                    result = execute(command, self.repo.root, timeout=min(check['timeout_minutes'] * 60, remaining), env=env, on_start=self.start_process)
+                    timeout = min(check['timeout_minutes'] * 60, remaining)
+                    if broker:
+                        result = self.broker_check(check, source, base, before, timeout)
+                    else:
+                        result = execute(command, self.repo.root, timeout=timeout, env=env, on_start=self.start_process)
                 finally:
                     self.s['active_process'] = None
                     self.save()
@@ -337,6 +343,45 @@ class Runner:
         if snapshot(self.repo.root) != digest(before):
             raise DeliveryError('NEEDS_SUPERVISOR: externer Edit während Prüfungen', 5)
         return all(c['status'] == 'passed' for c in self.s['checks'] if c['required'])
+
+    def broker_check(self, check, source, base, manifest, timeout):
+        # No repository command is run unsandboxed. Only the operator's installed
+        # broker may dispatch untrusted source into its own isolated executor.
+        data = validate_broker(self.c['verification'].get('broker'), self.repo.root)
+        entrypoint = base / 'broker'
+        entrypoint.write_bytes(data)
+        entrypoint.chmod(0o500)
+        request = {'version': 1, 'request_id': str(uuid.uuid4()),
+                   'run_id': self.s['run_id'], 'snapshot': digest(manifest),
+                   'source': str(source), 'manifest': manifest, 'check': check,
+                   'timeout_seconds': timeout}
+        request_text = json.dumps(request, sort_keys=True)
+        # Do not inherit provider keys, Docker endpoints or shell startup hooks.
+        env = {'PATH': os.defpath, 'HOME': str(base / 'home'), 'LANG': 'C.UTF-8'}
+        result = execute([str(entrypoint)], base, prompt=request_text,
+                         timeout=timeout, env=env, on_start=self.start_process)
+        valid = False
+        try:
+            receipt = json.loads(result['stdout'])
+            schema_check(receipt, 'contracts/check-receipt.schema.json')
+            valid = (receipt['request_id'] == request['request_id'] and
+                     receipt['snapshot'] == request['snapshot'] and
+                     receipt['check_id'] == check['id'] and receipt['status'] == 'passed')
+        except (ValueError, TypeError, DeliveryError):
+            pass
+        # A bare zero exit, malformed/replayed receipt or timeout cannot pass.
+        if result['exit_code'] != 0 or result['status'] != 'completed' or not valid:
+            result['exit_code'] = result['exit_code'] or 1
+        evidence = {'executor': 'broker', 'broker_sha256': hashlib.sha256(data).hexdigest(),
+                    'request_id': request['request_id'], 'snapshot': request['snapshot'],
+                    'check_id': check['id'], 'receipt_valid': valid,
+                    'request_sha256': hashlib.sha256(request_text.encode()).hexdigest(),
+                    'response_sha256': hashlib.sha256(result['stdout'].encode()).hexdigest()}
+        # Persist validated receipts only; arbitrary broker output may contain secrets.
+        if valid:
+            evidence['receipt'] = receipt
+        atomic_json(self.journal.path / 'check-evidence' / (request['request_id'] + '.json'), evidence)
+        return result
 
     def approved(self, report, task):
         acceptance = {a['criterion']: a for a in report['acceptance']}

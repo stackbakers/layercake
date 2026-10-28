@@ -55,7 +55,7 @@ def parser():
 
 
 def configure(repo, args):
-    config, sources = repo.config()
+    config, sources = repo.config(require_consent=False)
     if args.operation == 'show':
         # All schema fields are nonsecret; unknown fields are rejected before printing.
         provenance = {}
@@ -80,8 +80,11 @@ def configure(repo, args):
                         provenance[key] = source
         emit({'effective': config, 'sources': sources, 'provenance': provenance})
     elif args.operation == 'validate':
+        repo.config()
         emit({'valid': True, 'configured': config['configured']})
     elif args.operation == 'set':
+        # An unrelated edit must not approve inherited broker settings.
+        repo.config()
         updated = set_value(config, args.key, json.loads(args.value))
         validate(updated, repo.root)
         atomic_json(repo.config_path, updated)
@@ -131,7 +134,7 @@ def load_task(repo, args, config):
 def start(repo, args):
     if os.environ.get('AGENT_DELIVERY_WORKER'):
         raise DeliveryError('Rekursive Worker-Delegation ist deaktiviert', 4)
-    config, _ = repo.config()
+    config, _ = repo.config(require_consent=False)
     if args.config_file:
         configure(repo, argparse.Namespace(operation=None, file=args.config_file, accept_defaults=args.accept_defaults))
         config, _ = repo.config()
@@ -139,6 +142,8 @@ def start(repo, args):
         if not sys.stdin.isatty():
             raise DeliveryError('CONFIG_REQUIRED: agent-delivery config oder explizite --config-file/--accept-defaults', 3)
         config = setup(repo, config)
+    # Execute only after full validation and local broker consent.
+    config, _ = repo.config()
     task = load_task(repo, args, config)
     run_id = uuid.uuid4().hex
     with RepoLock(repo, run_id):

@@ -89,6 +89,52 @@ Toolschleifen; die unterstützten Headless-CLIs bieten keinen einheitlichen Turn
 
 ## Prüfungen, Isolation und Resume
 
+### Infrastrukturprüfungen über einen Broker
+
+Standard bleibt `executor: "sandbox"` (auch bei fehlendem Feld). Für einen Check,
+der einen separat isolierten Docker-/CI-Executor benötigt, kann der Betreiber
+`executor: "broker"` wählen. Dazu ist `verification.broker` mit absolutem
+`program` außerhalb des Repositorys und dessen `sha256` erforderlich. Broker und
+betroffene Checkdefinitionen müssen in der lokalen Zustimmungskonfiguration stehen;
+eine Teamdatei allein kann sie nicht aktivieren. `config show` zeigt auch noch
+nicht freigegebene oder derzeit nicht verfügbare Broker. `config --file DATEI
+--accept-defaults` beziehungsweise der Setup-Dialog können die lokale Freigabe
+erteilen; normale `config set`-Änderungen erteilen sie nicht nebenbei.
+`config validate` und Ausführung prüfen weiterhin die vollständige Freigabe.
+Bestehende Runs übernehmen diese
+Änderung erst bewusst mit `resume --use-current-config` und Neuplanung.
+
+Der Broker ist ein **vertrauenswürdiges, separat installiertes Programm**, kein
+Repository-Skript. Er läuft außerhalb der Worker-Sandbox mit den Rechten des
+Runner-Benutzers. Der Runner kopiert die exakt freigegebenen Einstiegspunktbytes
+in sein privates Check-Verzeichnis und startet sie ohne Provider-Credentials,
+Docker-Umgebungsvariablen oder Shellinterpolation. Abhängigkeiten/Interpreter des
+Brokers gehören zur vom Betreiber verwalteten Vertrauensbasis. Diese Option ist
+keine Freigabe für beliebigen Hostcode, privilegierte Docker-Aktionen oder Live-
+Wartung. Es wird niemals automatisch ein Broker aus einem Projekt generiert.
+
+Der Einstiegspunkt erhält ein JSON-Objekt über stdin: `version: 1`, `request_id`,
+`run_id`, `snapshot`, `source` (private Quellkopie), `manifest`, die vollständige
+`check`-Definition und `timeout_seconds`. Er muss den Eingabesnapshot prüfen,
+das konfigurierte Programm samt Argumenten ausschließlich im eigenen isolierten
+Test-Executor ausführen und dessen Ergebnisse prüfen. **Kein `make` oder anderes
+Projektprogramm auf dem Host ausführen und keinen Host-Docker-Socket in Worker
+oder unkontrollierte Tests durchreichen.** Er darf nur eigene Testressourcen
+anlegen/bereinigen. Die konkrete Anbindung und nachprüfbare Testberichte gehören
+zum abgeleiteten Projekt; das Template bringt keinen PatentFlow-Adapter mit.
+
+stdout enthält genau einen Beleg gemäß `contracts/check-receipt.schema.json`:
+`version`, identische `request_id`, `snapshot`, `check_id`, `status` und
+`evidence_sha256` (Digest der vom Broker geprüften, dauerhaft aufbewahrten
+Testnachweise). Nur Exit 0, vollständiger gültiger Beleg, passende Bindung und
+`status: "passed"` können bestehen. Der Hash allein beweist keinen Testlauf;
+die Ausführung und Prüfung der Nachweise ist Teil des vertrauenswürdigen Brokers.
+Zeit-/Ausgabelimits und die Snapshot-Prüfung des Originals gelten weiterhin.
+Der Runner bewahrt Beleg und Broker-/Request-/Response-Digests privat unter
+`check-evidence/` auf; er übernimmt keine beliebigen Modellberichte als Nachweis.
+Ein Brokerfehler führt zu einem fehlgeschlagenen Check, niemals zum lokalen Fallback.
+
+
 Checks: id, program, args, cwd (relativ), required, timeout_minutes. Programme plus
 Argumentarrays; keine Shellinterpolation. Explizite Shellskripte müssen im Setup
 bestätigt sein. Leere Checks brauchen einen bestätigten no_checks_reason und belegte
@@ -100,7 +146,8 @@ nur mit expliziter Supervisorentscheidung und Erklärung.
 Agenten arbeiten in Kopien des Snapshots, reguläre Rollen lesen nur. Bubblewrap setzt
 Schreibbereiche als Mountgrenzen durch, versteckt Host-Sockets/Home, verwendet eigene
 PID-/User-Namespaces und entzieht Capabilities. Es gibt keinen ungeschützten Fallback.
-Tests laufen ohne Provider-Credentials und Netzwerk in eigenen beschreibbaren Kopien.
+Lokale Sandbox-Tests laufen ohne Provider-Credentials und Netzwerk in eigenen
+beschreibbaren Kopien; ein expliziter Broker verwendet seinen separat isolierten Executor.
 Nur validierte Implementiereränderungen innerhalb des Bereichs werden übernommen;
 externe Edits am Original verhindern die Übernahme. Neue Symlinks und Submodule werden
 abgelehnt. Abhängigkeiten in node_modules sind lesbar. Andere ignorierte Build-Artefakte

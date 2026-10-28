@@ -52,6 +52,9 @@ Prüf-IDs und Minutenlimit. Die Vereinigung muss die ursprünglichen Kriterien e
    Alternativen, begrenztes Ziel, enger Schreibbereich, Minutenlimit und Rückkehr
    zum günstigen Implementierer. Keine großen Refactorings als finale Notfallreparatur.
 6. Tests und normale erfolgreiche Übergänge erledigt das CLI ohne weiteren Supervisor.
+   Infrastrukturprüfungen benötigen bei Bedarf einen explizit lokal konfigurierten
+   Prüf-Broker gemäß references/help.md; niemals Host-Sockets in die Worker- oder
+   lokale Check-Sandbox durchreichen.
    Finale Reparatur bleibt ein separater schreibender Aufruf, danach unabhängiges
    Review mit frischem Kontext und erneute Verifikation.
 

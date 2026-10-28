@@ -505,3 +505,17 @@ Volumes für diesen Rückweg erhalten. In VS Code anschließend an den laufenden
 neuen Container anhängen; die bestehende Compose-Devcontainer-Konfiguration startet
 weiterhin den bisherigen Service. Ein echter delegierter Modellauftrag mit der
 gewählten Providerkonfiguration steht nach dem Wechsel noch aus.
+
+
+### Prüf-Executor für Infrastrukturtests
+
+Die lokale `agent-delivery`-Check-Sandbox hat absichtlich weder Host-Sockets noch
+Netzwerk. Für Prüfungen, die einen separaten Docker-/CI-Teststack steuern müssen,
+unterstützt der Runner einen optionalen, lokal bestätigten Prüf-Broker mit
+hashgebundenem externem Einstiegspunkt und aufruf-/snapshotgebundenem Ergebnisbeleg.
+Die Worker-Sandbox bleibt unverändert. Ein Broker ist vertrauenswürdiger Hostcode;
+seine Installation, Abhängigkeiten, isolierte Ausführungsumgebung und konkrete
+Projektintegration werden separat verwaltet und geprüft. Sie sind weder durch eine
+Teamkonfiguration noch durch die bloße Broker-Unterstützung im Template freigegeben.
+Der Standard ist weiterhin ausschließlich die lokale Sandbox. Protokoll und
+Sicherheitsgrenzen: [Runner-Hilfe](../../.agents/skills/delegate-change/references/help.md#infrastrukturprüfungen-über-einen-broker).

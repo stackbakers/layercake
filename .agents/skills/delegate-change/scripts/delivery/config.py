@@ -1,5 +1,6 @@
 """Configuration merging, validation and explicit repository-local consent."""
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -85,7 +86,7 @@ class Repository:
         self.data = self.common / 'agent-delivery'
         self.config_path = self.data / 'config.json'
 
-    def config(self):
+    def config(self, require_consent=True):
         config = read_json(SKILL / 'config/defaults.json')
         sources = {'defaults': str(SKILL / 'config/defaults.json')}
         team = self.root / '.agent-delivery/config.json'
@@ -103,11 +104,21 @@ class Repository:
                 raise DeliveryError('Lokale Konfiguration muss ein Objekt sein')
             config = merge(config, overlay)
             sources['local'] = str(self.config_path)
-        validate(config, self.root)
+        validate(config, self.root, check_brokers=require_consent)
+        # A tracked team file must never silently opt an already configured clone
+        # into a host-side broker. Both broker identity and selected checks need
+        # explicit repository-local consent.
+        broker_checks = [c for c in config['verification']['checks'] if c.get('executor') == 'broker']
+        if require_consent and broker_checks:
+            local = read_json(self.config_path) if self.config_path.exists() else {}
+            verification = local.get('verification', {})
+            if (verification.get('broker') != config['verification'].get('broker') or
+                    any(c not in verification.get('checks', []) for c in broker_checks)):
+                raise DeliveryError('Prüf-Broker benötigt explizite lokale Zustimmung')
         return config, sources
 
 
-def validate(c, root):
+def validate(c, root, check_brokers=True):
     schema_check(c, 'config/config.schema.json')
     resources = {r['id']: r for r in c['resources']}
     if len(resources) != len(c['resources']):
@@ -139,8 +150,26 @@ def validate(c, root):
             raise DeliveryError('Doppelte Prüf-ID')
         ids.add(check['id'])
         within(root, check['cwd'])
+        if check_brokers and check.get('executor', 'sandbox') == 'broker':
+            validate_broker(c['verification'].get('broker'), root)
     if c['execution']['allow_parallel_writers_in_worktrees']:
         raise DeliveryError('Parallele Schreiber werden in Version 1 nicht unterstützt')
+
+
+def validate_broker(broker, root):
+    """Only an explicitly configured, pinned entrypoint outside the source tree."""
+    if not broker:
+        raise DeliveryError('Prüf-Broker muss ausdrücklich lokal konfiguriert sein')
+    path = Path(broker['program'])
+    if not path.is_absolute() or path.resolve().is_relative_to(root.resolve()):
+        raise DeliveryError('Prüf-Broker muss außerhalb des Repositorys installiert sein')
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise DeliveryError('Prüf-Broker fehlt oder ist nicht lesbar', 4) from exc
+    if hashlib.sha256(data).hexdigest() != broker['sha256']:
+        raise DeliveryError('Prüf-Broker stimmt nicht mit freigegebenem Hash überein', 4)
+    return data
 
 
 def set_value(config, key, value):
