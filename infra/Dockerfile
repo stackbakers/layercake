@@ -33,22 +33,17 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 # Coding tools are installed only during the image build.
 RUN npm install -g \
     opencode-ai \
-    @fission-ai/openspec
+    @fission-ai/openspec \
+    @openai/codex@latest \
+    @anthropic-ai/claude-code@latest \
+    @deepseek-ai/dsh@latest
 
-# Codex CLI, Claude Code and DeepSeek Harness: exact versions in the adjacent
-# tool manifest/lockfile. Keep this with the OpenCode/OpenSpec installation.
-# Project dependencies and persistent HOME are not overwritten.
-COPY infra/agent-tools/package.json infra/agent-tools/package-lock.json /opt/agent-tools/
-RUN chown -R ${USER_NAME}:${USER_NAME} /opt/agent-tools
-USER ${USER_NAME}
-RUN cd /opt/agent-tools && npm ci --cache /tmp/agent-tools-npm-cache
-USER root
+# The skill supplies only its helper; harness installation belongs to this image.
 COPY infra/agent-tools/smoke.py infra/agent-tools/sandbox-smoke.py /opt/agent-tools/
 COPY infra/security/runtime-check.py /opt/agent-tools/runtime-check.py
 COPY .agents/skills/delegate-change /opt/agent-delivery/skill
 RUN ln -s /opt/agent-delivery/skill/scripts/agent-delivery /usr/local/bin/agent-delivery
-ENV PATH="/opt/agent-tools/node_modules/.bin:${PATH}" \
-    DISABLE_AUTOUPDATER=1 \
+ENV DISABLE_AUTOUPDATER=1 \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 USER ${USER_NAME}
 RUN python3 /opt/agent-tools/smoke.py

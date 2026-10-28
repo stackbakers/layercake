@@ -243,9 +243,17 @@ die VM mit Compose neu erstellen, um die Persistenz zu bestätigen.
 
 Der Skill `delegate-change` ersetzt den bisherigen festen Modellablauf. Das
 Dockerfile installiert neben OpenCode und OpenSpec die drei Harnesses Codex CLI,
-Claude Code und DeepSeek Harness aus `infra/agent-tools/package-lock.json`.
-Eine separate manuelle oder globale Installation ist nicht erforderlich.
-Versionsänderungen erfolgen im Toolmanifest samt Lockfile und anschließendem Image-Build.
+Claude Code und DeepSeek Harness direkt als globale npm-Pakete mit `@latest`.
+Paketwahl und Installationsoptionen werden ausschließlich in `infra/Dockerfile`
+angepasst; der Skill liefert nur `agent-delivery` und verwendet die CLIs aus `PATH`.
+Er erzwingt keine feste Harness-Version, prüft aber die benötigten Headless-Flags.
+Projekte können ihre eigenen Harnesses über `PATH` bereitstellen.
+
+`latest` wird beim Ausführen des Installationsschritts aufgelöst. Für ein Update
+muss das Image ohne Build-Cache neu gebaut werden, beispielsweise mit
+`docker compose build --no-cache`; anschließend den Entwicklungscontainer neu
+erstellen. Ein normaler Build kann den bisherigen Installationslayer wiederverwenden.
+Laufende Container aktualisieren die Harnesses nicht automatisch.
 
 ```sh
 agent-delivery help

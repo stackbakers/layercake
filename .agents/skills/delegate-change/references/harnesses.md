@@ -18,16 +18,26 @@ Details und Grenzen: [regulärer Template-Start](../../../../infra/security/READ
 Die späteren datierten Befunde dokumentieren den vorherigen Stand.
 
 Die Installation gehört ausschließlich zum Image-Build in `infra/Dockerfile`,
-unmittelbar neben OpenCode/OpenSpec. Der separate npm-Baum unter `/opt/agent-tools`
-vermeidet Änderungen an Anwendungsabhängigkeiten und überlebt Home-Volume-Updates.
-`npm ci` verwendet das eingecheckte Lockfile, inklusive optionaler nativer Pakete.
-Keine Zugangsdaten, Build-Logins oder `sudo npm install`.
+unmittelbar neben OpenCode/OpenSpec: globale npm-Pakete `@openai/codex@latest`,
+`@anthropic-ai/claude-code@latest` und `@deepseek-ai/dsh@latest`. Der Skill bringt
+nur seinen Helper mit und findet extern bereitgestellte Harnesses über `PATH`.
+Projektabhängigkeiten und das persistente Home werden dabei nicht verändert.
+Es gibt weder ein Tool-Lockfile noch eine feste Versionssperre im Adapter.
+`doctor` meldet die vorgefundene Version und prüft die benötigten Headless-Flags.
+Fehlende CLIs oder inkompatible Hilfe führen weiterhin zur Ablehnung.
+Keine Zugangsdaten oder Build-Logins.
 
-| Paket | Geprüfter Pin | Adapter |
-| --- | --- | --- |
-| @openai/codex | 0.164.0 | exec, JSONL, output-schema, sandbox |
-| @anthropic-ai/claude-code | 2.1.309 | print, JSON, json-schema, explizite Tools |
-| @deepseek-ai/dsh | 0.2.1-rc.2 | headless, JSONL, Modell über Profil-Patch |
+`latest` wird nur bei Ausführung des npm-Buildschritts neu aufgelöst. Für Updates
+den Image-Build ohne Cache ausführen (`docker compose build --no-cache`) und
+den Entwicklungscontainer neu erstellen; laufende Container aktualisieren sich
+nicht automatisch. Paketwahl und Installationsoptionen bleiben im Dockerfile
+anpassbar. Projekte können eigene CLIs über `PATH` bereitstellen.
+
+| Paket | Adapter |
+| --- | --- |
+| @openai/codex | exec, JSONL, output-schema, sandbox |
+| @anthropic-ai/claude-code | print, JSON, json-schema, explizite Tools |
+| @deepseek-ai/dsh | headless, JSONL, Modell über Profil-Patch |
 
 Node 24 erfüllt die Paket-Engines; getestet wurde Linux x86_64. ARM64 ist nicht
 praktisch geprüft. npm-Lifecycle-Skripte bleiben aktiviert. Claude-Autoupdates sind
@@ -45,7 +55,9 @@ Offizielle Ausgangsquellen:
 [Claude Headless](https://code.claude.com/docs/en/headless),
 [Claude Skills](https://code.claude.com/docs/en/skills),
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
-Maßgeblich für Adapterdetails sind die oben gepinnten Pakete.
+Maßgeblich für die lokale Kompatibilitätsprüfung sind die tatsächlich installierten
+CLIs und deren Hilfe. Die folgenden Prüfberichte sind historische Befunde und
+belegen keine Abnahme zukünftiger `latest`-Versionen.
 
 ## Tatsächliche Prüfungen
 

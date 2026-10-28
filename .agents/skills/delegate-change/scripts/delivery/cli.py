@@ -235,7 +235,7 @@ def main(argv=None):
             print((SKILL / 'references/help.md').read_text())
             return 0
         if args.command == 'doctor':
-            probes = {h: adapters.probe(h) for h in adapters.PINS}
+            probes = {h: adapters.probe(h) for h in adapters.HARNESS_BINARIES}
             sandbox = Sandbox().diagnose()
             emit({'harnesses': probes, 'filesystem_sandbox': sandbox['available'], 'sandbox_diagnostics': sandbox,
                   'auth_note': 'present = lokale Anmeldung, keine bestätigte Provider-Nutzbarkeit'})

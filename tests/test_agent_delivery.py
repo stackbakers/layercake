@@ -97,6 +97,43 @@ class DeliveryTests(unittest.TestCase):
         finally:
             os.chdir(old)
 
+    def test_external_harness_versions_are_accepted_when_capabilities_match(self):
+        for harness, binary in adapters.HARNESS_BINARIES.items():
+            with self.subTest(harness=harness), patch('delivery.adapters.shutil.which', return_value='/project/bin/' + binary), \
+                    patch('delivery.adapters.execute', side_effect=[
+                        {'exit_code': 0, 'stdout': '999.0.0 (project harness)\n'},
+                        {'exit_code': 0, 'stdout': '--json --output-schema --sandbox --json-schema --permission-mode --tools --session-id'},
+                        {'exit_code': 0, 'stdout': '{}'},
+                    ]) as execute_mock:
+                result = adapters.probe(harness)
+                self.assertEqual(result['version'], '999.0.0 (project harness)')
+                self.assertIn('headless', result['capabilities'])
+                self.assertEqual(result['diagnostics'], [])
+                self.assertEqual(execute_mock.call_args_list[0].args[0][0], '/project/bin/' + binary)
+
+    def test_external_harness_without_required_flags_is_rejected(self):
+        for harness in adapters.HARNESS_BINARIES:
+            with self.subTest(harness=harness), patch('delivery.adapters.shutil.which', return_value='/project/bin/harness'), \
+                    patch('delivery.adapters.execute', side_effect=[
+                        {'exit_code': 0, 'stdout': '999.0.0'},
+                        {'exit_code': 0, 'stdout': '--help'},
+                    ]):
+                result = adapters.probe(harness)
+                self.assertEqual(result['capabilities'], [])
+                self.assertIn('missing-headless-flags', result['diagnostics'])
+
+    def test_missing_or_broken_external_harness_is_rejected(self):
+        with patch('delivery.adapters.shutil.which', return_value=None):
+            result = adapters.probe('codex')
+        self.assertFalse(result['installed'])
+        self.assertEqual(result['capabilities'], [])
+        for version in ({'exit_code': 1, 'stdout': ''}, {'exit_code': 0, 'stdout': ''}):
+            with self.subTest(version=version), patch('delivery.adapters.shutil.which', return_value='/project/bin/codex'), \
+                    patch('delivery.adapters.execute', return_value=version):
+                result = adapters.probe('codex')
+                self.assertEqual(result['capabilities'], [])
+                self.assertIn('version-probe-failed', result['diagnostics'])
+
     def test_help_outside_git_has_no_side_effects(self):
         with tempfile.TemporaryDirectory() as temporary:
             p = subprocess.run([sys.executable,str(SKILL/'scripts/agent-delivery'),'help','config'],cwd=temporary,capture_output=True)

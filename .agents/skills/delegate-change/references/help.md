@@ -85,7 +85,7 @@ weitere Aufrufe werden bei unbekanntem Verbrauch im Geldmodus blockiert. Schätz
 können überschritten werden. strict_cost wird bei diesen Adaptern abgelehnt: keine
 nachweislich vollständige harte Providerobergrenze; attached Nutzung ist zusätzlich
 außerhalb der Messung. Kein stilles Downgrade. Zeitlimits begrenzen auch interne
-Toolschleifen; die gepinnten Headless-CLIs bieten keinen einheitlichen Turn-Zähler.
+Toolschleifen; die unterstützten Headless-CLIs bieten keinen einheitlichen Turn-Zähler.
 
 ## Prüfungen, Isolation und Resume
 

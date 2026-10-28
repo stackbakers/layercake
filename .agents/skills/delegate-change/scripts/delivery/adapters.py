@@ -1,4 +1,4 @@
-"""Pinned harness argv, capability probes and conservative event normalization."""
+"""External harness argv, capability probes and conservative event normalization."""
 import json
 import os
 from pathlib import Path
@@ -7,8 +7,7 @@ import tempfile
 from .config import DeliveryError, SKILL, atomic_json, read_json
 from .process import execute
 
-PINS = {'codex': ('codex', '0.164.0'), 'claude-code': ('claude', '2.1.309'),
-        'deepseek-harness': ('dsh', '0.2.1-rc.2')}
+HARNESS_BINARIES = {'codex': 'codex', 'claude-code': 'claude', 'deepseek-harness': 'dsh'}
 
 
 def environment():
@@ -23,21 +22,18 @@ def environment():
 
 
 def probe(harness):
-    name, pin = PINS[harness]
+    name = HARNESS_BINARIES[harness]
     binary = shutil.which(name)
-    result = {'installed': bool(binary), 'version': None, 'expected_version': pin,
+    result = {'installed': bool(binary), 'version': None,
               'auth': 'unknown', 'capabilities': [], 'diagnostics': []}
     if not binary:
         return result
     out = execute([binary, '--version'], '/', timeout=15, env=environment())
-    if out['exit_code']:
+    if out['exit_code'] or not out['stdout'].strip():
         result['diagnostics'].append('version-probe-failed')
         return result
     version = out['stdout'].strip()
     result['version'] = version
-    if pin not in version.split():
-        result['diagnostics'].append('version-mismatch')
-        return result
     args = ['exec', '--help'] if harness == 'codex' else ['--profile', 'headless', '--help'] if harness == 'deepseek-harness' else ['--help']
     with tempfile.TemporaryDirectory(prefix='delivery-probe-') as tmp:
         env = environment()
@@ -75,7 +71,7 @@ def prepare_home(home):
 
 def argv(resource, role, home, session=None, schema=None):
     harness = resource['harness']
-    binary = shutil.which(PINS[harness][0])
+    binary = shutil.which(HARNESS_BINARIES[harness])
     if not binary:
         raise DeliveryError('RESOURCE_UNAVAILABLE: Harness fehlt', 4)
     model = resource['model_id']
