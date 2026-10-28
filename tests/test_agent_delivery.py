@@ -417,6 +417,53 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(runner.adapters.calls[1][0],'cheap')
         with self.assertRaises(DeliveryError):runner.reserve('implementer',premium=True)
 
+    def test_dependency_mountpoint_rejects_symlinks_and_files(self):
+        sandbox = Sandbox(); sandbox.binary = '/usr/bin/bwrap'
+        source = self.root / 'source'; source.mkdir()
+        (self.root / 'node_modules').mkdir()
+        target = source / 'node_modules'
+        target.symlink_to(self.root / 'node_modules', target_is_directory=True)
+        with self.assertRaises(DeliveryError):
+            sandbox.command(['/usr/bin/true'], self.root, source, self.root)
+        target.unlink(); target.write_text('not a directory')
+        with self.assertRaises(DeliveryError):
+            sandbox.command(['/usr/bin/true'], self.root, source, self.root)
+
+    def test_real_sandbox_dependencies_and_adapter_files(self):
+        sandbox = Sandbox()
+        if not sandbox.probe():
+            self.skipTest('Bubblewrap production policies unavailable')
+        source = self.root / 'source'; source.mkdir()
+        home = self.root / 'home'; home.mkdir()
+        dependencies = self.root / 'node_modules'; dependencies.mkdir()
+        (dependencies / 'fixture.txt').write_text('dependency')
+        (source / 'allowed').mkdir()
+        # Real mounts must work for readers, scoped/full writers and checks.
+        code = ('from pathlib import Path; '
+                'assert Path("node_modules/fixture.txt").read_text() == "dependency"; '
+                '\ntry: Path("node_modules/injected").write_text("bad")'
+                '\nexcept OSError: pass'
+                '\nelse: raise AssertionError("dependencies writable")')
+        for writable, checks in [((), False), (('allowed',), False), (('.',), False), ((), True)]:
+            with self.subTest(writable=writable, checks=checks):
+                result = execute(sandbox.command([sys.executable, '-c', code], self.root,
+                                 source, home, writable, checks), '/', timeout=15)
+                self.assertEqual(result['exit_code'], 0, result['stderr'])
+        self.assertFalse((dependencies / 'injected').exists())
+        # Consume the actual adapter-generated paths without contacting providers.
+        for harness, flag, filename in [('codex', '--output-schema', 'report.schema.json'),
+                                        ('deepseek-harness', '--patch', 'delivery.patch.json')]:
+            with self.subTest(harness=harness), patch('delivery.adapters.shutil.which', return_value=sys.executable):
+                resource = {'harness': harness, 'model_id': 'fixture', 'availability': 'ready', 'reasoning': None}
+                args = adapters.argv(resource, 'implementer', home, schema={'type': 'object'})
+                expected = json.loads((home / filename).read_text())
+                check = ('import json,sys; from pathlib import Path; '
+                         'p=Path(sys.argv[sys.argv.index(' + repr(flag) + ')+1]); '
+                         'assert json.loads(p.read_text()) == ' + repr(expected))
+                result = execute(sandbox.command([sys.executable, '-c', check, *args[1:]],
+                                 self.root, source, home), '/', timeout=15)
+                self.assertEqual(result['exit_code'], 0, result['stderr'])
+
     def test_sandbox_diagnostics_missing_binary(self):
         sandbox=Sandbox();sandbox.binary=None
         info=sandbox.diagnose()

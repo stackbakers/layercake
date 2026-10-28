@@ -312,6 +312,14 @@ Dadurch wurde ein weiterer Runnerfehler sichtbar: `/delivery-home` konnte auf
 dem bereits schreibgeschützten Root-Dateisystem nicht angelegt werden.
 Das private Home wird jetzt unter dem privaten tmpfs `/tmp/delivery-home` eingebunden.
 Der Smoke prüft dessen Schreibbarkeit und den Erhalt der Datei im vorgesehenen Home.
+Die Codex-Schema- und DSH-Patchargumente verwenden denselben privaten Home-Pfad.
+Für ausgeschlossene `node_modules` legt der Runner vor dem schreibgeschützten
+Source-Mount einen leeren Mountpunkt in der Arbeitskopie an. Die eingebundenen
+Abhängigkeiten bleiben auch für Implementierer und Checks schreibgeschützt;
+Symlinks oder Dateien als Mountpunkt werden abgelehnt. Der Smoke prüft diese
+Abhängigkeiten und liest die tatsächlich vom Adapter erzeugten Schema-/Patchpfade,
+ohne Modellaufrufe auszuführen.
+
 
 Ergebnis mit dem aktualisierten Runner: **PASSED, Exitcode 0, alle 13 Smoke-Prüfungen
 bestanden**, einschließlich Schreibgrenzen, Netzwerksperre, Originalerhalt und echter
