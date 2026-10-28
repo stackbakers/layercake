@@ -1,9 +1,9 @@
 # Removable-media acceptance
 
-## Recorded result (2026-10-27)
+## Recorded result (2026-10-28)
 
 Real UDisks acceptance is **partially completed**. An operator ran the tests
-below on a physical Ubuntu desktop during 2026-10-25 through 2026-10-27 and
+below on a physical Ubuntu desktop during 2026-10-25 through 2026-10-28 and
 provided the reports and terminal output. The single-partition import,
 removal, observed card replacement, mutation and Polkit cases behaved as
 described below. Task [3.3](../openspec/changes/manage-removable-media/tasks.md)
@@ -27,7 +27,7 @@ directory-fsync support. State was isolated with `XDG_STATE_HOME` beneath
 the acceptance directory. No container bus/device passthrough was used.
 
 Initial tests used `0dedc748c4b8468178495b91c85f65fddf4c5a40`.
-The removal fix and subsequent tests used
+The removal fix and subsequent tests preserved in the original bundle used
 `b9dc8b311f2899c301f8112bea01148b2d39c004`. The submitted repository snapshot
 records the latter revision and a clean working tree; this is a final
 snapshot, not a per-run revision record for the earlier reports.
@@ -98,7 +98,7 @@ not be converted to passes just to complete the section.
 | `udisks.insert.single-partition` | Passed: discovered, scanned and imported; an mdma-created mount was observed read-only. |
 | `udisks.insert.multi-partition` | Passed in the continuation: a two-partition card rejected ambiguous reader selection; explicit partition selection scanned and mounted only the selected filesystem. |
 | `udisks.insert.multi-slot` | Deferred by the operator on 2026-10-27: no reader with a second simultaneously active slot. Excluded from the current continuation, not passed. |
-| `udisks.card.swap` | Passed for physical replacement between imports and during an import with a witnessed empty slot. Copied-UUID media remain untested. |
+| `udisks.card.swap` | Passed for physical replacement between imports and during an import with a witnessed empty slot. The same-UUID replacement run was also rejected, but its old source path was absent; a same-UUID/same-path case remains to be isolated. |
 | `udisks.readonly.enforced` | Passed in the continuation below: mdma-created `ro` mount, complete scan, stable medium and no increase in device or partition write/discard counters during the measured interval. |
 | `udisks.mount.denied` | Passed: real Polkit denial, failed scan and no resulting mount. |
 | `udisks.mount.existing` | Passed: existing writable mount preserved and source mutation detected. Mutation used the explicit-directory import path on that mount. |
@@ -114,7 +114,7 @@ observations below. Preserve the distinction between the synthetic D-Bus
 contract and real hardware results. User-service/extension acceptance remains
 outside this change.
 
-### Continuation scope (2026-10-27)
+### Continuation scope (2026-10-27 through 2026-10-28)
 
 The operator explicitly deferred only the multi-slot-reader case. Continue
 the other outstanding scenarios. This deferral does not change the required
@@ -203,6 +203,55 @@ per-partition mount-query results. The current report relies on the
 operator's printed outputs; these follow-up files have not yet been supplied
 for inclusion in the preserved evidence manifest. The historical checklist
 snapshot remains unchanged.
+
+#### Same-UUID replacement and serial restoration (2026-10-28)
+
+The operator authorized changing card A's exFAT volume serial and restoring
+its original value. The original `0x00000000` was saved before the write;
+the temporary serial `0xA11CE001` made UDisks report UUID `A11C-E001`, matching
+partition 1 of the prepared card B. A new card-A import job,
+`0116ac5b-8bd6-48c3-a3e0-cef84dfc5845`, completed with 6/6 selected files
+and 3/3 groups confirmed (exit 4, whole-card coverage false).
+
+After regular eject and physical replacement by B, UDisks again reported
+`A11C-E001` on the same reader and device node, with changed media generation.
+Resume returned exit 3, structured `interrupted` JSON, zero confirmed files
+and groups and no progress events. The journal recorded all six selected
+files failed and all three groups incomplete. Its verification timestamp
+remained historical.
+
+The concrete issue was that the old source root was unavailable: A had
+mounted at the UUID-derived path, while B's partition mounted at a
+label-derived path. The filesystems also differed in type and size. This run
+shows safe refusal of this physical same-UUID replacement, but does not
+isolate rejection when UUID and source path are both reused. That controlled
+variant remains pending; do not describe the observed error as an explicit
+generation-mismatch result.
+
+Card A's serial was then restored to `0x00000000` and directly read back.
+Post-restoration discovery reported an empty UUID and no mounts on A.
+No differences in the saved/restored GNOME automount settings were reported
+by the operator. The original serial backup remains in the evidence directory.
+
+The preparation helper initially stopped before writing when unprivileged
+`lsblk` did not report the filesystem type after unmount. It was changed to
+use the exFAT tool's signature check. A subsequent serial read with
+exfatprogs 1.3.2 printed a valid value but returned exit 1. The helper handled
+only that exact version/status/output combination with empty stderr; other
+read failures and all write failures remained fatal. Both initial failures
+preceded the serial change. The serial-setting and restoration outputs were
+subsequently confirmed by the operator.
+
+The host evidence directory is `uuid-replacement.yUwwx4`, identified by
+`uuid-test-current`. It contains `original-serial.txt`, preparation attempts
+including `serial-attempt.Zsh0PO`, restoration attempt
+`restore-attempt.1ABzaT`, the `devices-card-a-same-uuid.json`,
+`devices-card-b-same-uuid.json`, `import-card-a.*`,
+`resume-card-a-on-b-same-uuid.*`, `status-card-a-before-swap.json`,
+`status-after-same-uuid-resume.json`, `devices-card-a-restored.json` and
+`automount-after-restore.txt` records, plus eject reports. These are
+operator-supplied transcript results; the follow-up files have not yet been
+supplied for inclusion in the preserved evidence manifest.
 
 ### Failures, retests and unresolved observations
 
