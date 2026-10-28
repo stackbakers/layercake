@@ -32,7 +32,7 @@ Weitere Themen: [Projekt erweitern](#projekt-erweitern), [Docker im Container](#
 
 ## Voraussetzungen
 
-Auf dem Host: Python 3, Docker mit Compose v2 oder neuer und Make; für VS Code
+Auf dem Host: Python 3, Docker mit Compose v2.24.0 oder neuer und Make; für VS Code
 zusätzlich **Dev Containers**. Docker-Builds und Container-Verwaltung erfolgen
 auf dem Host. Der Sandbox-Start benötigt einen lokalen Linux-x86_64-Docker-Daemon
 mit AppArmor ABI 4; Rootless Docker ist für diesen Startweg nicht freigegeben.
@@ -316,8 +316,42 @@ agent-delivery run --change mein-change
 Die [vollständige Hilfe](.agents/skills/delegate-change/references/help.md) beschreibt
 Task-Dateien, Erstkonfiguration, Supervisorentscheidungen, Budgets und Wiederaufnahme.
 Die lokale Zustimmung liegt im gemeinsamen Git-Verzeichnis; neue Klone starten
-unkonfiguriert. Credentials werden erst zur Laufzeit eingerichtet und bleiben im
-bestehenden Home-Volume; der Build authentifiziert keine Modelle.
+unkonfiguriert. Credentials werden erst zur Laufzeit eingerichtet; gespeicherte
+CLI-Anmeldungen im Home-Volume bleiben erhalten. Der Build authentifiziert keine Modelle.
+
+Für DSH lädt Compose die optionale Datei `~/.config/dsh/key.env` vom
+**Host**, auf dem `make` ausgeführt wird. Sie liegt außerhalb des Repositorys
+und kann von mehreren Projekten verwendet werden. Auf dem Host einmal anlegen:
+
+```sh
+mkdir -p ~/.config/dsh
+touch ~/.config/dsh/key.env
+chmod 600 ~/.config/dsh/key.env
+```
+
+Die Datei lokal in einem Editor öffnen und den Schlüssel eintragen:
+
+```dotenv
+DEEPSEEK_API_KEY=dein-api-key
+```
+
+Den Schlüssel aus einer bisher verwendeten Projekt-`.env` entfernen. Unter
+`environment` in Compose keinen zusätzlichen `DEEPSEEK_API_KEY`-Eintrag setzen:
+Dieser würde den Wert aus `key.env` überschreiben, auch bei leerem Wert.
+Fehlt die Datei oder der Eintrag, bleibt `DEEPSEEK_API_KEY` ungesetzt; der
+Container funktioniert weiterhin, und `agent-delivery doctor` meldet für DSH
+`auth: missing`. Ein Hinweistext als Variablenwert wäre ein ungültiger API-Key.
+Die optionale Einbindung mit `required: false` benötigt Compose ab Version 2.24.0.
+
+Nach dem Anlegen oder Ändern des Schlüssels auf dem Host `make stop` und
+`make recreate` ausführen und VS Code erneut mit dem Container verbinden.
+`agent-delivery doctor` sollte dann für `deepseek-harness` `auth: present` melden;
+das bestätigt die vorhandene Variable, noch keine erfolgreiche API-Anfrage.
+Ein Image-Rebuild ist dafür nicht erforderlich.
+
+Der Schlüssel bleibt als Umgebungsvariable in der Containerkonfiguration und
+der lokalen Startkonfiguration unter `.local/dev-container/` sichtbar. Ausgaben
+von `docker inspect` oder `docker compose config` können ihn enthalten.
 
 Die Sandbox benötigt Hosteinrichtung und Engine-Start durch `make up`. Der separat
 geprüfte Lauf mit diesen Sicherheitsoptionen bestand alle 13 Smoke-Prüfungen. Ein
