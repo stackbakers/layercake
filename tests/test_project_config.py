@@ -60,6 +60,7 @@ class ProjectConfigTests(unittest.TestCase):
               "dockerComposeFile": ["../base.yml", "../override.yml",],
             }''')
             commands = {'build': ['build', 'actual-dev'], 'stop': ['stop', 'actual-dev'],
+                'rebuild': ['build', '--no-cache', 'actual-dev'],
                 'down': ['down'], 'config': ['config', '--quiet'],
                 'shell': ['exec', '-e', 'TERM=test', 'actual-dev', 'bash', '-l'],
                 'tmux': ['exec', '-e', 'TERM=test', 'actual-dev', 'tmux', '-u', 'new-session', '-A', '-s', 'docker']}

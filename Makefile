@@ -17,6 +17,9 @@ ensure-env:
 build: ensure-env
 	python3 infra/dev-container.py build
 
+rebuild: ensure-env
+	python3 infra/dev-container.py rebuild
+
 up: build
 	python3 infra/dev-container.py up
 
@@ -41,4 +44,4 @@ shell: ensure-env
 tmux: ensure-env
 	python3 infra/dev-container.py tmux
 
-.PHONY: all init ensure-env build up recreate stop host-check down config shell tmux
+.PHONY: all init ensure-env build rebuild up recreate stop host-check down config shell tmux

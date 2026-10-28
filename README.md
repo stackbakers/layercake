@@ -59,7 +59,8 @@ ausführen; so erhält das Projekt eine eigene Historie. Die Startbefehle stehen
 `COMPOSE_PROJECT_NAME` in `.env`. Der Name des Git-Stammverzeichnisses dient nur
 als Vorschlag; eine leere Eingabe wird abgelehnt. Erlaubt sind Kleinbuchstaben,
 Ziffern, Bindestriche und Unterstriche; das erste Zeichen muss ein Buchstabe oder
-eine Ziffer sein. Auch `make build` und `make up` fragen bei fehlendem Namen nach.
+eine Ziffer sein. Auch `make build`, `make rebuild` und `make up` fragen bei
+fehlendem Namen nach.
 Für dieses Repository lautet er `devenv-template`. Jedes Projekt benötigt einen
 eigenen Namen für getrennte Container und Home-Volumes.
 
@@ -81,15 +82,30 @@ prüfen die Konfiguration, ohne Services umzubenennen.
 ## Verwendung
 
 ```sh
-make build    # Projekt-Image auf dem vorhandenen Basis-Image bauen
-make up       # Projekt-Image bauen und benannten Container starten
-make stop     # Container samt IDE-/tmux-Sitzungen stoppen
-make recreate # nach make stop neu bauen und erstellen; Volumes bleiben
-make shell    # zsh im laufenden Container öffnen
-make tmux     # tmux-Sitzung docker öffnen oder erstellen
-make config   # Compose-Konfiguration prüfen
-make down     # Container und Netzwerk entfernen; Home-Volume bleibt
+make init       # Projektnamen und Projektkonfiguration initialisieren
+make ensure-env # fehlende .env-Einstellungen ergänzen
+make host-check # Docker-Plattform auf Eignung für den Startweg prüfen
+make build      # Projekt-Image bauen; vorhandenen Build-Cache nutzen
+make rebuild    # Projekt-Image ohne Build-Cache neu bauen
+make up         # Projekt-Image bauen und benannten Container starten
+make stop       # Container samt IDE-/tmux-Sitzungen stoppen
+make recreate   # nach make stop neu bauen und erstellen; Volumes bleiben
+make shell      # zsh im laufenden Container öffnen
+make tmux       # tmux-Sitzung docker öffnen oder erstellen
+make config     # Compose-Konfiguration prüfen
+make down       # Container und Netzwerk entfernen; Home-Volume bleibt
 ```
+
+`make` ohne Target und `make all` entsprechen `make build`. Alle Targets außer
+`init` und `host-check` führen zunächst `ensure-env` aus. Build und Rebuild verwenden
+den in `.devcontainer/devcontainer.json` konfigurierten Service und dessen
+Compose-Dateien.
+
+`make rebuild` führt für diesen Service `docker compose build --no-cache` aus.
+Es erstellt oder startet keinen Container und lädt das Basis-Image nicht automatisch
+neu. Um aktuelle `@latest`-Toolpakete zu installieren und zu verwenden, auf dem Host
+nacheinander `make stop`, `make rebuild` und `make recreate` ausführen. Der Build
+in `recreate` kann dabei das gerade gebaute Image aus dem Cache wiederverwenden.
 
 `make up` verwendet Compose als Projektbeschreibung. Ein gestoppter
 Compose-Container liefert die vom Daemon aufgelösten Mounts, Netzwerke und
@@ -248,9 +264,9 @@ in `infra/Dockerfile` angepasst; der Skill liefert `agent-delivery` und verwende
 CLIs aus `PATH`. Er erzwingt keine feste Harness-Version, prüft aber benötigte
 Headless-Flags. Projekte können eigene Harnesses über `PATH` bereitstellen.
 
-`latest` wird beim Installationsschritt aufgelöst. Für Updates das Image ohne
-Build-Cache neu bauen, etwa mit `docker compose build --no-cache`, und den
-Entwicklungscontainer neu erstellen. Ein normaler Build kann den bisherigen
+`latest` wird beim Installationsschritt aufgelöst. Für Updates auf dem Host
+`make stop`, `make rebuild` und `make recreate` ausführen (siehe [Verwendung](#verwendung)).
+Ein normaler Build kann den bisherigen
 Installationslayer wiederverwenden; laufende Container aktualisieren Harnesses nicht
 automatisch.
 
