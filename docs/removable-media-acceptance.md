@@ -98,7 +98,7 @@ not be converted to passes just to complete the section.
 | `udisks.insert.single-partition` | Passed: discovered, scanned and imported; an mdma-created mount was observed read-only. |
 | `udisks.insert.multi-partition` | Passed in the continuation: a two-partition card rejected ambiguous reader selection; explicit partition selection scanned and mounted only the selected filesystem. |
 | `udisks.insert.multi-slot` | Deferred by the operator on 2026-10-27: no reader with a second simultaneously active slot. Excluded from the current continuation, not passed. |
-| `udisks.card.swap` | Passed for physical replacement between imports and during an import with a witnessed empty slot. The same-UUID replacement run was also rejected, but its old source path was absent; a same-UUID/same-path case remains to be isolated. |
+| `udisks.card.swap` | Passed for physical replacement between imports, during an import with a witnessed empty slot, and for same-UUID replacement with the original source path present. The controlled follow-up explicitly rejected the changed media/mount generation. |
 | `udisks.readonly.enforced` | Passed in the continuation below: mdma-created `ro` mount, complete scan, stable medium and no increase in device or partition write/discard counters during the measured interval. |
 | `udisks.mount.denied` | Passed: real Polkit denial, failed scan and no resulting mount. |
 | `udisks.mount.existing` | Passed: existing writable mount preserved and source mutation detected. Mutation used the explicit-directory import path on that mount. |
@@ -224,14 +224,35 @@ The concrete issue was that the old source root was unavailable: A had
 mounted at the UUID-derived path, while B's partition mounted at a
 label-derived path. The filesystems also differed in type and size. This run
 shows safe refusal of this physical same-UUID replacement, but does not
-isolate rejection when UUID and source path are both reused. That controlled
-variant remains pending; do not describe the observed error as an explicit
-generation-mismatch result.
+isolate rejection when UUID and source path are both reused. Do not describe
+this first result as an explicit generation-mismatch error.
 
 Card A's serial was then restored to `0x00000000` and directly read back.
 Post-restoration discovery reported an empty UUID and no mounts on A.
 No differences in the saved/restored GNOME automount settings were reported
 by the operator. The original serial backup remains in the evidence directory.
+
+For the controlled follow-up, the operator separately authorized removing
+card B partition 1's label and later restoring it. After label removal and
+physical reinsertion, B reported the same reader, device node, device number,
+UUID, empty label and UUID-derived mount path as the saved card-A source.
+The source root was present and `stat` reported device 2081/inode 1. B's
+media-detection time was `1793199202869009` and its mount ID was 9494; the
+corresponding card-A observation had `1793187539297463` and mount ID 9719.
+Filesystem type and partition capacity still differed between the cards.
+
+Resuming the same job in this controlled state returned exit 3 with the
+explicit issue `source medium or mount generation changed; create a new
+plan`. The result was `interrupted`, with zero confirmed files/groups and
+no progress events. The journal retained six failed selected files and three
+incomplete groups. This completes the same-UUID/same-source-path replacement
+case: no missing-root error was needed to reject B.
+
+Afterwards both B filesystems were regularly unmounted (`ready=true`).
+The original label `MDMA_P1` was restored and directly read back; the volume
+ID remained `a11ce001`. Thus card A's original serial and card B's original
+test label were restored. No fresh UDisks label snapshot after this final
+restoration has yet been supplied.
 
 The preparation helper initially stopped before writing when unprivileged
 `lsblk` did not report the filesystem type after unmount. It was changed to
@@ -249,7 +270,11 @@ including `serial-attempt.Zsh0PO`, restoration attempt
 `devices-card-b-same-uuid.json`, `import-card-a.*`,
 `resume-card-a-on-b-same-uuid.*`, `status-card-a-before-swap.json`,
 `status-after-same-uuid-resume.json`, `devices-card-a-restored.json` and
-`automount-after-restore.txt` records, plus eject reports. These are
+`automount-after-restore.txt` records, plus eject reports. The controlled
+follow-up added `label-reset-attempt.VoHe0k`,
+`devices-card-b-same-path.json`, `resume-same-uuid-same-path.*`,
+`status-after-same-path-resume.json` and
+`label-restore-attempt.7jGJ6N`. These are
 operator-supplied transcript results; the follow-up files have not yet been
 supplied for inclusion in the preserved evidence manifest.
 
