@@ -170,6 +170,9 @@ Reopen in Container** verwenden.
 
 ## Template-Updates
 
+Agentengestützt mit `$template-update` ([Skill](.agents/skills/template-update/SKILL.md))
+oder manuell wie folgt:
+
 Bei sauberem Arbeitsverzeichnis vom aktuellen Projekt-Hauptbranch (hier `main`)
 einen Update-Branch erstellen:
 
