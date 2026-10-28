@@ -14,8 +14,11 @@ Push, Deployment und Container-Neustart sind separate Aufträge.
 
 - Lies die geltenden `AGENTS.md`-Dateien. Prüfe Arbeitsverzeichnis und Index mit
   `git status --porcelain=v1 --untracked-files=all` sowie laufende Merge-, Rebase-
-  oder Cherry-pick-Vorgänge. Bei lokalen Änderungen, laufenden Vorgängen oder
-  detached HEAD anhalten; weder automatisch stashen noch Änderungen verwerfen.
+  oder Cherry-pick-Vorgänge. Einen zuvor begonnenen Template-Merge zuerst gemäß
+  „Unterbrochenen Merge fortsetzen“ zuordnen. Nur für diesen Fall sind dessen
+  Merge-Zustand und lokale Konfliktlösungen zulässig. Bei anderen lokalen Änderungen,
+  laufenden Vorgängen oder detached HEAD anhalten; weder automatisch stashen noch
+  Änderungen verwerfen.
 - Nutze den Remote `template`, sofern der Nutzer keinen anderen angibt. Fehlt er,
   melde die erforderliche Einrichtung gemäß README; lege keinen Remote auf Verdacht
   an. Prüfe dessen URL und verhindere Updates des Template-Repositorys aus sich selbst.
@@ -23,6 +26,23 @@ Push, Deployment und Container-Neustart sind separate Aufträge.
   vorhandenen `main` oder `master`. Nutze als Template-Branch standardmäßig `main`.
   Bei mehrdeutiger Branch-Auswahl nachfragen. Merke den ursprünglichen Branch und
   den Commit des Projekt-Hauptbranches; übernimm keine anderen Feature-Branches.
+
+## Unterbrochenen Merge fortsetzen
+
+Bei einem laufenden Merge prüfe anhand des bisherigen Auftrags beziehungsweise
+des letzten Zwischenstands den Update-Branch, Zielbranch, ursprünglichen Branch,
+Projekt-Ausgangscommit und Template-Commit. Fehlen diese Angaben, frage gezielt
+danach; ein Branchname allein belegt keinen eigenen Template-Merge.
+
+- Der aktuelle Branch muss der zuvor angelegte Update-Branch sein. `MERGE_HEAD`
+  muss genau den gemerkten Template-Commit enthalten; `HEAD` und der Zielbranch
+  müssen noch auf dem Projekt-Ausgangscommit stehen. Bei Abweichungen anhalten.
+- Prüfe Index, Arbeitsverzeichnis und ungetrackte Dateien. Erhalte vorhandene
+  Konfliktlösungen; übernimm keine unabhängigen Änderungen. Bei unklarer Zuordnung
+  nachfragen. Laufende Rebase- oder Cherry-pick-Vorgänge bleiben ein Abbruchgrund.
+- Setze mit Schritt 4 fort, wenn `git ls-files -u` noch Konflikte zeigt, sonst mit
+  Schritt 5. Verwende die ursprünglichen Commits; weder erneut fetchen noch einen
+  weiteren Branch oder Merge anlegen.
 
 ## Update integrieren
 
@@ -40,7 +60,9 @@ Push, Deployment und Container-Neustart sind separate Aufträge.
 4. Löse eindeutige Konflikte anhand beider Änderungen und erhalte projektspezifische
    Konfiguration. Keine pauschalen `ours`-/`theirs`-Strategien. Bei fachlich unklaren
    Konflikten gezielt nachfragen und den Update-Branch samt Merge-Zustand erhalten;
-   nicht automatisch abbrechen oder eine zweite Integration starten.
+   nicht automatisch abbrechen oder eine zweite Integration starten. Bei jeder
+   Unterbrechung Update-Branch, Zielbranch, ursprünglichen Branch sowie Projekt-
+   und Template-Commit für die Wiederaufnahme nennen.
 5. Prüfe den gesamten Merge-Diff gegen den gemerkten Projektstand. Markiere nur
    betroffene, geprüfte Dateien mit `git add`. Führe `git diff --check` und
    `git diff --cached --check` sowie die für die Änderungen relevanten vorhandenen
