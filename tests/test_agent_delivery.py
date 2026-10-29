@@ -21,7 +21,7 @@ from delivery import adapters
 from delivery.cli import main, resume
 from delivery.config import DeliveryError, Repository, atomic_json, merge, read_json, set_value, setup, validate
 from delivery.process import Sandbox, execute
-from delivery.runner import Runner, new_state, run_guarded
+from delivery.runner import Runner, new_state, run_guarded, copy_source, copy_manifest
 from delivery.storage import Journal, RepoLock, files, snapshot, identity
 
 
@@ -304,6 +304,47 @@ class DeliveryTests(unittest.TestCase):
         with patch.dict(os.environ, {'DIRECT_TEST_SOCKET': 'unix:///example.sock'}), patch.object(runner.sandbox, 'command', side_effect=AssertionError('sandbox used')):
             self.assertTrue(runner.checks())
         self.assertFalse((self.root / 'sub/temporary').exists())
+
+    def test_direct_dependencies_resolve_copied_workspace_and_stay_independent(self):
+        import shutil
+        if not shutil.which('node'):
+            self.skipTest('Node is required for workspace module resolution')
+        package = self.root / 'packages/lib'
+        package.mkdir(parents=True)
+        (package / 'package.json').write_text('{"name":"local-lib","main":"index.js"}')
+        (package / 'index.js').write_text('module.exports="original"')
+        modules = self.root / 'node_modules'; modules.mkdir()
+        (modules / 'local-lib').symlink_to('../packages/lib')
+        external = modules / 'external'; external.mkdir()
+        (external / 'index.js').write_text('module.exports="dependency"')
+        nested = self.root / 'apps/client/node_modules'; nested.mkdir(parents=True)
+        (self.root / 'apps/client/main.js').write_text('')
+        (nested / 'local-lib').symlink_to(package)  # absolute workspace link
+        runner = self.runner()
+        with tempfile.TemporaryDirectory(dir=self.repo.common) as tmp:
+            source = Path(tmp) / 'source'; source.mkdir()
+            copy_source(self.root, source, files(self.root))
+            runner.prepare_direct(source)
+            (source / 'packages/lib/index.js').write_text('module.exports="changed"')
+            for cwd in (source, source / 'apps/client'):
+                result = subprocess.check_output(['node', '-e', "console.log(require('local-lib'))"], cwd=cwd, text=True)
+                self.assertEqual(result.strip(), 'changed')
+            (source / 'node_modules/external/index.js').write_text('module.exports="new dependency"')
+            self.assertEqual((external / 'index.js').read_text(), 'module.exports="dependency"')
+        self.assertEqual((package / 'index.js').read_text(), 'module.exports="original"')
+
+    def test_direct_mode_broker_receives_only_manifested_source(self):
+        runner = self.broker_runner()
+        runner.direct = True
+        def strict_broker(check, source, base, manifest, timeout):
+            self.assertEqual(copy_manifest(source), manifest)
+            self.assertFalse((source / '.git').exists())
+            self.assertFalse((source / 'node_modules').exists())
+            return {'exit_code': 0, 'status': 'completed', 'seconds': 0,
+                    'stdout': '', 'stderr': ''}
+        with patch.object(runner, 'broker_check', side_effect=strict_broker) as broker:
+            self.assertTrue(runner.checks())
+            broker.assert_called_once()
 
     def test_direct_mode_requires_local_consent(self):
         (self.root / '.agent-delivery').mkdir()

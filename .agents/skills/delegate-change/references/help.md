@@ -197,8 +197,10 @@ gewählt werden. Bestehende gespeicherte Läufe übernehmen Änderungen mit
 Standardexecutor) umgestellt werden; im Direktmodus wird dieser direkt ausgeführt.
 
 Worker bearbeiten weiterhin eigene Quellkopien mit eigenem Git-Snapshot und erhalten einen eigenen
-Harness-Home mit Anmeldedaten. Vorhandene `node_modules` werden über einen Link
-bereitgestellt und sind im Direktmodus ebenfalls beschreibbar. Änderungen werden
+Harness-Home mit Anmeldedaten. Vorhandene `node_modules` werden einschließlich paketlokaler Abhängigkeiten in
+die Quellkopie kopiert; Workspace-Links verweisen auf deren Paketquellen. Das
+benötigt zusätzlichen Speicher und Kopierzeit. Explizite Broker-Prüfungen erhalten
+weiterhin ausschließlich die manifestierten Quelldateien. Änderungen werden
 vor dem Import gegen Schreibbereiche und Berichte geprüft. Diese Prüfungen sind
 keine Dateisystem-Isolation: Direktprozesse können auf andere für den Supervisor
 erreichbare Dateien und Dienste zugreifen. Lesende Rollen werden nachträglich auf

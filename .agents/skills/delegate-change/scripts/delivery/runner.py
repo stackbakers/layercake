@@ -87,8 +87,28 @@ class Runner:
             result = execute(['git', *args], source, timeout=30, env=env)
             if result['exit_code'] or result['status'] != 'completed':
                 raise DeliveryError('EXECUTION_FAILED: Arbeitskopie konnte nicht initialisiert werden', 7)
-        if (self.repo.root / 'node_modules').is_dir():
-            (source / 'node_modules').symlink_to(self.repo.root / 'node_modules', target_is_directory=True)
+        # Preserve the installed dependency layout inside this copy, including
+        # workspace links. Linking the entire tree would resolve workspace code
+        # back into the supervisor checkout through Node's realpath resolution.
+        for directory, dirs, _ in os.walk(self.repo.root, followlinks=False):
+            if 'node_modules' in dirs:
+                original = Path(directory) / 'node_modules'
+                target = source / original.relative_to(self.repo.root)
+                shutil.copytree(original, target, symlinks=True)
+                for dependency_dir, dependency_dirs, dependency_files in os.walk(target):
+                    for name in dependency_dirs + dependency_files:
+                        link = Path(dependency_dir) / name
+                        if not link.is_symlink():
+                            continue
+                        resolved = link.resolve()
+                        # Relative workspace links already resolve inside source.
+                        # Rebase absolute links into the checkout as well.
+                        if resolved.is_relative_to(self.repo.root) and not resolved.is_relative_to(source):
+                            destination = source / resolved.relative_to(self.repo.root)
+                            link.unlink()
+                            link.symlink_to(os.path.relpath(destination, link.parent))
+            dirs[:] = [d for d in dirs if d not in EXCLUDED and not (Path(directory) / d).is_symlink()]
+
 
     def save(self):
         now = time.monotonic()
@@ -334,9 +354,9 @@ class Runner:
                 source, home = base / 'source', base / 'home'
                 source.mkdir(); home.mkdir()
                 copy_source(self.repo.root, source, before)
-                if self.direct:
-                    self.prepare_direct(source)
                 broker = check.get('executor', 'sandbox') == 'broker'
+                if self.direct and not broker:
+                    self.prepare_direct(source)
                 cwd = self.repo.root
                 if self.direct and not broker:
                     command = [check['program'], *check['args']]
