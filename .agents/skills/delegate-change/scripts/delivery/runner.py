@@ -100,13 +100,13 @@ class Runner:
                         link = Path(dependency_dir) / name
                         if not link.is_symlink():
                             continue
-                        resolved = link.resolve()
-                        # Relative workspace links already resolve inside source.
-                        # Rebase absolute links into the checkout as well.
-                        if resolved.is_relative_to(self.repo.root) and not resolved.is_relative_to(source):
-                            destination = source / resolved.relative_to(self.repo.root)
-                            link.unlink()
-                            link.symlink_to(os.path.relpath(destination, link.parent))
+                        # Resolve before relocation: relative external links have
+                        # a different meaning from inside the copied tree.
+                        resolved = (original / link.relative_to(target)).resolve()
+                        destination = (source / resolved.relative_to(self.repo.root)
+                                       if resolved.is_relative_to(self.repo.root) else resolved)
+                        link.unlink()
+                        link.symlink_to(os.path.relpath(destination, link.parent))
             dirs[:] = [d for d in dirs if d not in EXCLUDED and not (Path(directory) / d).is_symlink()]
 
 

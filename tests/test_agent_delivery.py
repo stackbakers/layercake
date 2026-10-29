@@ -333,6 +333,24 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual((external / 'index.js').read_text(), 'module.exports="dependency"')
         self.assertEqual((package / 'index.js').read_text(), 'module.exports="original"')
 
+    def test_direct_dependencies_preserve_relative_external_links(self):
+        runner = self.runner()
+        with tempfile.TemporaryDirectory() as tmp:
+            external = Path(tmp) / 'external'; external.mkdir()
+            tool = external / 'tool'
+            tool.write_text('#!/bin/sh\necho external-tool\n'); tool.chmod(0o755)
+            (external / 'index.js').write_text('module.exports="external"')
+            modules = self.root / 'node_modules'; (modules / '.bin').mkdir(parents=True)
+            (modules / 'linked-package').symlink_to(os.path.relpath(external, modules))
+            (modules / '.bin/linked-tool').symlink_to(os.path.relpath(tool, modules / '.bin'))
+            with tempfile.TemporaryDirectory(dir=self.repo.common) as work:
+                source = Path(work) / 'source'; source.mkdir()
+                copy_source(self.root, source, files(self.root))
+                runner.prepare_direct(source)
+                self.assertEqual((source / 'node_modules/linked-package').resolve(), external)
+                output = subprocess.check_output([str(source / 'node_modules/.bin/linked-tool')], text=True)
+                self.assertEqual(output.strip(), 'external-tool')
+
     def test_direct_mode_broker_receives_only_manifested_source(self):
         runner = self.broker_runner()
         runner.direct = True
