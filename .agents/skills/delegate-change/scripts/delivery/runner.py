@@ -70,9 +70,25 @@ class Runner:
     def __init__(self, repo, journal, state, sandbox=None, adapter_module=None):
         self.repo, self.journal, self.s = repo, journal, state
         self.c = state['config']
+        self.direct = self.c['execution'].get('mode', 'sandbox') == 'direct'
         self.sandbox = sandbox or Sandbox()
         self.adapters = adapter_module or adapters
         self.tick = time.monotonic()
+
+    def prepare_direct(self, source):
+        # Give tools that inspect tracked files a self-contained snapshot repository.
+        # No commit is created in the supervisor repository.
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null')
+        for args in (['init', '-q'], ['add', '--all', '--force', '.'],
+                     ['-c', 'user.name=Delivery', '-c', 'user.email=delivery@localhost',
+                      '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false',
+                      'commit', '--allow-empty', '-qm', 'Delivery snapshot']):
+            result = execute(['git', *args], source, timeout=30, env=env)
+            if result['exit_code'] or result['status'] != 'completed':
+                raise DeliveryError('EXECUTION_FAILED: Arbeitskopie konnte nicht initialisiert werden', 7)
+        if (self.repo.root / 'node_modules').is_dir():
+            (source / 'node_modules').symlink_to(self.repo.root / 'node_modules', target_is_directory=True)
 
     def save(self):
         now = time.monotonic()
@@ -122,7 +138,7 @@ class Runner:
             raise DeliveryError('RESOURCE_UNAVAILABLE: keine garantierte Gesamtkostengrenze der drei Adapter; attached Supervisor zusätzlich ungemessen', 4)
         if not self.c['verification']['checks'] and not self.c['verification']['no_checks_reason']:
             raise DeliveryError('BLOCKED: Prüfungen oder ausdrücklich bestätigte alternative Verifikation erforderlich', 5)
-        if not self.sandbox.probe():
+        if not self.direct and not self.sandbox.probe():
             raise DeliveryError('RESOURCE_UNAVAILABLE: Bubblewrap/Namespace-Isolation nicht nutzbar; kein unsicherer Fallback', 4)
         for role in ('implementer', 'reviewer', 'final_reviewer'):
             self.choose(role)
@@ -186,10 +202,12 @@ class Runner:
         source = work / 'source'
         source.mkdir(parents=True, mode=0o700)
         copy_source(self.repo.root, source, before)
+        if self.direct:
+            self.prepare_direct(source)
         # The actual cwd stays stable inside the namespace. Session reuse is scoped
         # to task, resource (including model/reasoning), cwd and role.
         key = hashlib.sha256(json.dumps([task['task_id'], resource, str(self.repo.root), role], sort_keys=True).encode()).hexdigest()
-        reusable = not self.c['roles'][role]['fresh_context'] and role not in ('reviewer', 'final_reviewer')
+        reusable = not self.direct and not self.c['roles'][role]['fresh_context'] and role not in ('reviewer', 'final_reviewer')
         previous = self.s['sessions'].get(key) if reusable else None
         home = self.journal.path / 'homes' / (key if reusable else invocation)
         self.adapters.prepare_home(home)
@@ -202,7 +220,7 @@ class Runner:
         prompt += 'snapshot ist der base_snapshot des untersuchten Auftrags; changed_files muss tatsächliche Änderungen nennen. '
         prompt += 'Keine Delegation, Commits, Pushes, Deployments oder Änderungen an Steuerungsdateien.\n'
         prompt += json.dumps({'task': task, 'schema': schema, 'evidence': context or {}, 'brief': self.s['brief']}, ensure_ascii=False)
-        command = self.adapters.argv(resource, role, home, previous, schema)
+        command = self.adapters.argv(resource, role, home, previous, schema, **({'direct': True} if self.direct else {}))
         scopes = task['write_scope'] if role == 'implementer' else []
         for scope in scopes:
             dest = within(source, scope)
@@ -210,13 +228,19 @@ class Runner:
                 raise DeliveryError('Schreibbereich muss existieren; für neue Dateien das Elternverzeichnis angeben')
             if dest.is_symlink():
                 raise DeliveryError('Symlink als Schreibbereich nicht erlaubt')
-        command = self.sandbox.command(command, self.repo.root, source, home, scopes)
+        if not self.direct:
+            command = self.sandbox.command(command, self.repo.root, source, home, scopes)
         timeout = self.reserve(role, repair, final, premium, minutes)
         self.s['unknown_cost_calls'] += 1
         self.s['reserved_seconds'] = timeout
         self.save()
         try:
-            native = execute(command, self.repo.root, prompt, timeout, self.adapters.environment(), self.start_process)
+            env = dict(os.environ) if self.direct else self.adapters.environment()
+            if self.direct:
+                env.update(HOME=str(home), CODEX_HOME=str(home / '.codex'),
+                           CLAUDE_CONFIG_DIR=str(home / '.claude'), DSH_HOME=str(home / '.dsh'),
+                           AGENT_DELIVERY_WORKER='1')
+            native = execute(command, source if self.direct else self.repo.root, prompt, timeout, env, self.start_process)
         finally:
             self.s['active_process'] = None
             self.s['reserved_seconds'] = 0
@@ -310,8 +334,14 @@ class Runner:
                 source, home = base / 'source', base / 'home'
                 source.mkdir(); home.mkdir()
                 copy_source(self.repo.root, source, before)
+                if self.direct:
+                    self.prepare_direct(source)
                 broker = check.get('executor', 'sandbox') == 'broker'
-                if not broker:
+                cwd = self.repo.root
+                if self.direct and not broker:
+                    command = [check['program'], *check['args']]
+                    cwd = within(source, check['cwd'])
+                elif not broker:
                     command = self.sandbox.command([check['program'], *check['args']], self.repo.root, source, home, checks=True)
                     # Respect a configured subdirectory inside the bound workspace.
                     index = command.index('--chdir')
@@ -319,16 +349,16 @@ class Runner:
                 remaining = self.c['budget']['max_wall_minutes'] * 60 - self.s['seconds']
                 if remaining <= 0:
                     raise DeliveryError('BUDGET_EXHAUSTED: Testlaufzeit', 6)
-                env = self.adapters.environment()
+                env = dict(os.environ) if self.direct else self.adapters.environment()
                 for key in list(env):
-                    if 'KEY' in key or 'TOKEN' in key:
+                    if not self.direct and ('KEY' in key or 'TOKEN' in key):
                         del env[key]
                 try:
                     timeout = min(check['timeout_minutes'] * 60, remaining)
                     if broker:
                         result = self.broker_check(check, source, base, before, timeout)
                     else:
-                        result = execute(command, self.repo.root, timeout=timeout, env=env, on_start=self.start_process)
+                        result = execute(command, cwd, timeout=timeout, env=env, on_start=self.start_process)
                 finally:
                     self.s['active_process'] = None
                     self.save()

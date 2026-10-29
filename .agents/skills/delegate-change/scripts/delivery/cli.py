@@ -241,7 +241,13 @@ def main(argv=None):
             return 0
         if args.command == 'doctor':
             probes = {h: adapters.probe(h) for h in adapters.HARNESS_BINARIES}
-            sandbox = Sandbox().diagnose()
+            try:
+                direct = Repository().config()[0]['execution'].get('mode', 'sandbox') == 'direct'
+            except DeliveryError as exc:
+                if 'Nicht in einem' not in str(exc):
+                    raise
+                direct = False
+            sandbox = {'available': True, 'mode': 'direct', 'reason': None} if direct else Sandbox().diagnose()
             emit({'harnesses': probes, 'filesystem_sandbox': sandbox['available'], 'sandbox_diagnostics': sandbox,
                   'auth_note': 'present = lokale Anmeldung, keine bestätigte Provider-Nutzbarkeit'})
             if args.live:
@@ -299,7 +305,7 @@ def live_probe(repo, args):
         journal = Journal(repo, run_id)
         state = new_state(repo, config, task, run_id)
         runner = Runner(repo, journal, state)
-        if not runner.sandbox.probe():
+        if not runner.direct and not runner.sandbox.probe():
             raise DeliveryError('RESOURCE_UNAVAILABLE: Sandbox fehlt', 4)
         journal.save(state)
         report = runner.invoke('reviewer', task)

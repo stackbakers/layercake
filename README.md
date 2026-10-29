@@ -372,3 +372,12 @@ Die [Sandboxdokumentation](infra/security/README.md#quickstart) beschreibt die
 [Hostinstallation](infra/security/README.md#regulärer-template-start), [Migration](infra/security/README.md#migration-vom-separaten-testcontainer),
 [VS-Code-Grenzen](infra/security/README.md#vs-code) und [Integrationstests](infra/security/README.md#verifikation-der-integration).
 Hostprofile werden niemals automatisch geladen.
+
+### Delegation direkt im vorhandenen Container
+
+Mit lokal gesetztem `execution.mode: "direct"` laufen Worker und Prüfungen in der
+Supervisorumgebung und verwenden deren Docker-Zugang. Ein Prüf-Broker oder
+verschachtelter Daemon ist nicht erforderlich. Separate Quellkopien, Reviews und
+Budgets bleiben bestehen. Sandboxmodus bleibt optional verfügbar und ist für
+bestehende Konfigurationen der Standard. Einrichtung und Grenzen stehen in der
+[Delegationshilfe](.agents/skills/delegate-change/references/help.md#direkte-ausführung-im-entwicklungscontainer).

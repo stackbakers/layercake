@@ -69,8 +69,9 @@ def prepare_home(home):
                 (target / name).chmod(0o600)
 
 
-def argv(resource, role, home, session=None, schema=None):
+def argv(resource, role, home, session=None, schema=None, direct=False):
     harness = resource['harness']
+    effective_home = str(home) if direct else SANDBOX_HOME
     binary = shutil.which(HARNESS_BINARIES[harness])
     if not binary:
         raise DeliveryError('RESOURCE_UNAVAILABLE: Harness fehlt', 4)
@@ -83,8 +84,9 @@ def argv(resource, role, home, session=None, schema=None):
         atomic_json(home / 'report.schema.json', schema)
         command = [binary, 'exec', '--json', '--ignore-user-config', '--skip-git-repo-check',
                    '-c', 'approval_policy="never"', '-c', 'features.multi_agent=false',
-                   '--model', model, '--sandbox', 'workspace-write' if write else 'read-only',
-                   '--output-schema', SANDBOX_HOME + '/report.schema.json']
+                   '--model', model,
+                   '--output-schema', effective_home + '/report.schema.json']
+        command += ['--dangerously-bypass-approvals-and-sandbox'] if direct else ['--sandbox', 'workspace-write' if write else 'read-only']
         if resource['reasoning']:
             command += ['-c', 'model_reasoning_effort=' + json.dumps(resource['reasoning'])]
         if session:
@@ -92,7 +94,7 @@ def argv(resource, role, home, session=None, schema=None):
         return command + ['-']
     if harness == 'claude-code':
         command = [binary, '-p', '--output-format', 'json', '--model', model,
-                   '--json-schema', json.dumps(schema), '--permission-mode', 'dontAsk',
+                   '--json-schema', json.dumps(schema), '--permission-mode', 'bypassPermissions' if direct else 'dontAsk',
                    '--permission-prompts', 'none', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
                    '--setting-sources', '', '--tools', 'Read,Glob,Grep,Bash,Edit,Write' if write else 'Read,Glob,Grep,Bash',
                    '--allowedTools', 'Read,Glob,Grep,Bash,Edit,Write' if write else 'Read,Glob,Grep,Bash',
@@ -110,7 +112,7 @@ def argv(resource, role, home, session=None, schema=None):
                    'session-title-llm', 'plugin-manager', 'config-editor', 'settings'):
         patches.append({'id': plugin, 'disabled': True})
     atomic_json(home / 'delivery.patch.json', patches)  # JSON is valid YAML; no executable tags.
-    command = [binary, '--profile', 'headless', '--patch', SANDBOX_HOME + '/delivery.patch.json', '--json']
+    command = [binary, '--profile', 'headless', '--patch', effective_home + '/delivery.patch.json', '--json']
     if session:
         command += ['--session-id', session]
     return command + ['-']

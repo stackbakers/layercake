@@ -46,7 +46,7 @@ class FakeAdapters:
         home.mkdir(parents=True, exist_ok=True)
     def environment(self):
         return os.environ.copy()
-    def argv(self, resource, role, home, session=None, schema=None):
+    def argv(self, resource, role, home, session=None, schema=None, direct=False):
         self.calls.append((resource['id'], role, session))
         return [sys.executable, str(ROOT / 'tests/fixtures/delivery/worker.py'), self.scenario]
     parse = staticmethod(adapters.parse)
@@ -284,6 +284,46 @@ class DeliveryTests(unittest.TestCase):
         self.assertIsNone(adapters.parse('codex',lines)['report'])
         self.assertIsNone(adapters.parse('deepseek-harness','{"type":"session","sessionId":"x"}\n')['report'])
         self.assertIsNone(adapters.parse('claude-code','{"type":"result","subtype":"error","is_error":true,"result":"{}"}')['report'])
+
+    def test_direct_worker_uses_copy_without_sandbox(self):
+        self.config['execution']['mode'] = 'direct'
+        runner = self.runner()
+        with patch.object(runner.sandbox, 'command', side_effect=AssertionError('sandbox used')):
+            runner.invoke('implementer', runner.s['task'])
+        self.assertEqual((self.root / 'value.txt').read_text(), '2\n')
+
+    def test_direct_check_inherits_environment_and_respects_cwd(self):
+        self.config['execution']['mode'] = 'direct'
+        (self.root / 'sub').mkdir()
+        (self.root / 'sub/input').write_text('copy input')
+        self.config['verification']['checks'] = [{
+            'id': 'direct-check', 'program': sys.executable,
+            'args': ['-c', "import os;from pathlib import Path;assert Path('input').read_text()=='copy input';import subprocess;assert 'sub/input' in subprocess.check_output(['git','ls-files','--full-name'],text=True);assert os.environ['DIRECT_TEST_SOCKET']=='unix:///example.sock';Path('temporary').touch()"],
+            'cwd': 'sub', 'required': True, 'timeout_minutes': 1}]
+        runner = self.runner()
+        with patch.dict(os.environ, {'DIRECT_TEST_SOCKET': 'unix:///example.sock'}), patch.object(runner.sandbox, 'command', side_effect=AssertionError('sandbox used')):
+            self.assertTrue(runner.checks())
+        self.assertFalse((self.root / 'sub/temporary').exists())
+
+    def test_direct_mode_requires_local_consent(self):
+        (self.root / '.agent-delivery').mkdir()
+        atomic_json(self.root / '.agent-delivery/config.json', {'execution': {'mode': 'direct'}})
+        self.config['execution'].pop('mode', None)
+        atomic_json(self.repo.config_path, self.config)
+        with self.assertRaisesRegex(DeliveryError, 'lokale Zustimmung'):
+            self.repo.config()
+        self.config['execution']['mode'] = 'direct'
+        atomic_json(self.repo.config_path, self.config)
+        self.assertEqual(self.repo.config()[0]['execution']['mode'], 'direct')
+
+    def test_direct_codex_has_real_home_and_bypass_flag(self):
+        home = self.root / 'home'; home.mkdir()
+        resource = {**self.config['resources'][0], 'availability': 'ready'}
+        with patch('delivery.adapters.shutil.which', return_value='/bin/codex'):
+            command = adapters.argv(resource, 'implementer', home, direct=True)
+        self.assertIn('--dangerously-bypass-approvals-and-sandbox', command)
+        self.assertNotIn('--sandbox', command)
+        self.assertIn(str(home / 'report.schema.json'), command)
 
     def test_timeout_kills_owned_child_group(self):
         script='import os,time; p=os.fork(); print(os.getpid(),flush=True); time.sleep(60)'

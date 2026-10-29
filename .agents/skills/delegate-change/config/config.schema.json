@@ -311,6 +311,12 @@
         },
         "allow_parallel_writers_in_worktrees": {
           "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "sandbox",
+            "direct"
+          ]
         }
       },
       "required": [

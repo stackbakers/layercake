@@ -174,3 +174,34 @@ Commits, Pushes, Merges oder Deployments, unabhängig von importierten Permissio
 Exitcodes: 0 Verwaltung/PASSED, 2 Eingabe/Konfiguration, 3 CONFIG_REQUIRED,
 4 RESOURCE_UNAVAILABLE, 5 BLOCKED/NEEDS_SUPERVISOR, 6 BUDGET_EXHAUSTED,
 7 EXECUTION_FAILED, 130 CANCELLED/INTERRUPTED.
+
+## Direkte Ausführung im Entwicklungscontainer
+
+Für einen vertrauenswürdigen Entwicklungscontainer kann `execution.mode` lokal
+auf `direct` gesetzt werden. Worker und Prüfungen laufen dann als normale Prozesse
+mit den Umgebungsvariablen des Supervisors, einschließlich Docker-Zugang und
+Netzwerk. Codex nutzt den YOLO-Schalter, Claude `bypassPermissions`; DeepSeek läuft
+ohne zusätzliche äußere Sandbox mit dem vorhandenen Headless-Profil. Ein separater
+Docker-Daemon oder Prüf-Broker ist dafür nicht erforderlich. Vorhandene Regeln zum
+Schutz laufender Dienste gelten weiterhin.
+
+```sh
+.agents/skills/delegate-change/scripts/agent-delivery config set execution.mode '"direct"'
+```
+
+Die Einstellung benötigt lokale Zustimmung; eine Teamdatei allein aktiviert sie
+nicht. `execution.mode: "sandbox"` bleibt der kompatible Standard und kann weiterhin
+gewählt werden. Bestehende gespeicherte Läufe übernehmen Änderungen mit
+`resume --use-current-config` und erneuter Planung. Prüfungen mit bisherigem
+`executor: "broker"` müssen bei der Umstellung auf `"sandbox"` (den lokalen
+Standardexecutor) umgestellt werden; im Direktmodus wird dieser direkt ausgeführt.
+
+Worker bearbeiten weiterhin eigene Quellkopien mit eigenem Git-Snapshot und erhalten einen eigenen
+Harness-Home mit Anmeldedaten. Vorhandene `node_modules` werden über einen Link
+bereitgestellt und sind im Direktmodus ebenfalls beschreibbar. Änderungen werden
+vor dem Import gegen Schreibbereiche und Berichte geprüft. Diese Prüfungen sind
+keine Dateisystem-Isolation: Direktprozesse können auf andere für den Supervisor
+erreichbare Dateien und Dienste zugreifen. Lesende Rollen werden nachträglich auf
+Änderungen ihrer Quellkopie geprüft. Frische Arbeitskopien bedeuten frische
+Harness-Sitzungen im Direktmodus. Budgets, unabhängige Reviews und Snapshot-Gates
+bleiben aktiv. `doctor` benötigt bei lokal gewähltem Direktmodus kein Bubblewrap.

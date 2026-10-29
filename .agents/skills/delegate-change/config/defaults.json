@@ -36,7 +36,8 @@
     "max_parallel_agents": 2,
     "max_writers_per_workspace": 1,
     "allow_worker_delegation": false,
-    "allow_parallel_writers_in_worktrees": false
+    "allow_parallel_writers_in_worktrees": false,
+    "mode": "sandbox"
   },
   "repair": {
     "regular_soft": 3,

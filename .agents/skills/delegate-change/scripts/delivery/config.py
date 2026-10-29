@@ -115,6 +115,10 @@ class Repository:
             if (verification.get('broker') != config['verification'].get('broker') or
                     any(c not in verification.get('checks', []) for c in broker_checks)):
                 raise DeliveryError('Prüf-Broker benötigt explizite lokale Zustimmung')
+        if require_consent and config['execution'].get('mode', 'sandbox') == 'direct':
+            local = read_json(self.config_path) if self.config_path.exists() else {}
+            if local.get('execution', {}).get('mode') != 'direct':
+                raise DeliveryError('Direkte Ausführung benötigt explizite lokale Zustimmung')
         return config, sources
 
 

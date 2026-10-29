@@ -23,8 +23,9 @@ Die außerhalb des Runners entstandene Supervisornutzung ist nicht vollständig 
 - Bestehender Lauf: `status RUN`, dann `resume RUN --decision DATEI`.
 
 Bei `CONFIG_REQUIRED` die Einrichtung erledigen und den ursprünglichen Auftrag
-fortsetzen. Bei Ressourcen-/Sandboxfehlern die Ursache beheben, niemals einen
-ungeschützten Worker als Ersatz starten. `doctor` ist kostenlos;
+fortsetzen. Der lokal gewählte `execution.mode` bestimmt die Ausführung: `direct` startet
+Worker und Prüfungen als Prozesse in der Supervisorumgebung, `sandbox` verwendet
+Bubblewrap. Bei Ressourcenfehlern niemals automatisch den Modus wechseln. `doctor` ist kostenlos;
 `doctor --live --resource ID --accept-cost` benötigt ausdrücklich autorisierte
 Providerkosten und umfasst höchstens einen zeitbegrenzten Aufruf.
 
@@ -52,9 +53,9 @@ Prüf-IDs und Minutenlimit. Die Vereinigung muss die ursprünglichen Kriterien e
    Alternativen, begrenztes Ziel, enger Schreibbereich, Minutenlimit und Rückkehr
    zum günstigen Implementierer. Keine großen Refactorings als finale Notfallreparatur.
 6. Tests und normale erfolgreiche Übergänge erledigt das CLI ohne weiteren Supervisor.
-   Infrastrukturprüfungen benötigen bei Bedarf einen explizit lokal konfigurierten
-   Prüf-Broker gemäß references/help.md; niemals Host-Sockets in die Worker- oder
-   lokale Check-Sandbox durchreichen.
+   Im Direktmodus verwenden Prüfungen die vorhandene Umgebung einschließlich
+   Docker-Zugang; ein Broker ist nicht erforderlich. Im Sandboxmodus bleibt der
+   optionale Prüf-Broker verfügbar; keine Host-Sockets in Sandboxen durchreichen.
    Finale Reparatur bleibt ein separater schreibender Aufruf, danach unabhängiges
    Review mit frischem Kontext und erneute Verifikation.
 
