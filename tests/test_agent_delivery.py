@@ -21,7 +21,7 @@ from delivery import adapters
 from delivery.cli import main, resume
 from delivery.config import DeliveryError, Repository, atomic_json, merge, read_json, set_value, setup, validate
 from delivery.process import Sandbox, execute
-from delivery.runner import Runner, new_state, run_guarded, copy_source, copy_manifest
+from delivery.runner import Runner, new_state, run_guarded, copy_source, copy_manifest, worker_prompt, INLINE_CONTEXT_CHARS
 from delivery.storage import Journal, RepoLock, files, snapshot, identity
 
 
@@ -97,6 +97,43 @@ class DeliveryTests(unittest.TestCase):
             return code, out.getvalue(), err.getvalue()
         finally:
             os.chdir(old)
+
+    def test_large_context_is_complete_and_reachable_in_both_execution_modes(self):
+        payload = {'task': self.task, 'schema': {}, 'brief': {},
+                   'evidence': {'diff': 'ä' * 1_100_000, 'last_finding': 'retain me'}}
+        for direct in (True, False):
+            with self.subTest(direct=direct):
+                home = self.root / ('direct-home' if direct else 'sandbox-home')
+                prompt = worker_prompt('Reviewer instructions. ', payload, home, direct)
+                self.assertLess(len(prompt), INLINE_CONTEXT_CHARS)
+                expected = str(home / 'invocation-context.json') if direct else '/tmp/delivery-home/invocation-context.json'
+                self.assertIn(expected, prompt)
+                self.assertEqual(read_json(home / 'invocation-context.json'), payload)
+                self.assertEqual((home / 'invocation-context.json').stat().st_mode & 0o777, 0o600)
+                self.assertNotIn('retain me', prompt)
+
+    def test_small_context_stays_inline_and_oversized_role_is_rejected(self):
+        payload = {'task': self.task, 'evidence': {}}
+        home = self.root / 'home'
+        self.assertEqual(worker_prompt('role ', payload, home, True),
+                         'role ' + json.dumps(payload, ensure_ascii=False))
+        self.assertFalse(home.exists())
+        with self.assertRaisesRegex(DeliveryError, 'INPUT_TOO_LARGE'):
+            worker_prompt('x' * (INLINE_CONTEXT_CHARS + 1), payload, home, True)
+
+    def test_native_failure_is_private_and_public_error_identifies_artifact(self):
+        runner = self.runner()
+        native = {'status': 'completed', 'exit_code': 1, 'seconds': 0.1,
+                  'stdout': '', 'stderr': 'private-token: sample-secret; input_too_large'}
+        with patch('delivery.runner.execute', return_value=native), \
+                self.assertRaisesRegex(DeliveryError, 'private Diagnose: homes/') as error:
+            runner.invoke('reviewer', copy.deepcopy(self.task))
+        artifacts = list(runner.journal.path.glob('homes/*/native-failure.json'))
+        self.assertEqual(len(artifacts), 1)
+        self.assertEqual(read_json(artifacts[0])['stderr'], native['stderr'])
+        self.assertEqual(artifacts[0].stat().st_mode & 0o777, 0o600)
+        self.assertNotIn('sample-secret', str(error.exception))
+        self.assertNotIn('sample-secret', (runner.journal.path / 'events.jsonl').read_text())
 
     def test_external_harness_versions_are_accepted_when_capabilities_match(self):
         for harness, binary in adapters.HARNESS_BINARIES.items():

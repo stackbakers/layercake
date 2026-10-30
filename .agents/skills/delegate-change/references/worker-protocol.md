@@ -7,6 +7,20 @@ immer diesen untersuchten Ausgangsstand. Der Runner berechnet den Ergebnisstand 
 `changed_files` muss genau die tatsächlichen Änderungen in der Arbeitskopie aufzählen.
 Jedes Akzeptanzkriterium benötigt im Review einen `acceptance`-Eintrag mit Beleg.
 
+Große Aufrufkontexte werden vollständig in einer privaten `invocation-context.json`
+im Worker-Home bereitgestellt. Der Prompt nennt deren erreichbaren Pfad (im
+Sandboxmodus `/tmp/delivery-home/invocation-context.json`). Worker lesen daraus
+zuerst `task`, `schema` und `brief` und untersuchen `evidence` gezielt mit
+Dateitools. Diff und Manifeste werden dabei nicht abgeschnitten. Kleine Kontexte
+bleiben direkt im Prompt; übergroße Rollenprompts werden vor der Aufrufreservierung
+abgewiesen.
+
+Bei einem Harnessfehler enthält die Fehlermeldung den relativen Pfad einer privaten
+`homes/.../native-failure.json` im Run-Verzeichnis. Diese Datei bewahrt stdout und
+stderr mit Dateimodus `0600`; sie kann Zugangsdaten oder Repositoryinhalte enthalten.
+Öffentliche Ereignisse und Fehlermeldungen enthalten keine nativen Fehlertexte.
+Die Diagnose gezielt auswerten und keine Rohlogs veröffentlichen.
+
 Eingangsaufträge und Arbeitspakete haben `role: implementer`, mindestens ein Kriterium
 und einen vorhandenen Schreibbereich (für neue Dateien das Elternverzeichnis).
 Abhängigkeiten verweisen auf vorherige oder bereits abgeschlossene Pakete. Kriterien
