@@ -9,8 +9,12 @@ services:
         CORE_IMAGE: ${CORE_IMAGE:-devenv/core:latest}
         USER_NAME: ${USER_NAME:-vscode}
     volumes:
-      - .:/workspace
       - home:${USER_HOME:-/home/vscode}
+      - type: volume
+        source: source
+        target: /workspace
+        volume:
+          nocopy: true
       - type: bind
         source: ${DOCKER_SOCKET_PATH:-/var/run/docker.sock}
         target: /var/run/docker-host.sock
