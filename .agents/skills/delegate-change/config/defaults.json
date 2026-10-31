@@ -85,5 +85,10 @@
     "enabled": true,
     "max_observations": 100,
     "rewrite_skill": false
+  },
+  "recovery": {
+    "per_boundary": 2,
+    "max_total": 8,
+    "backoff_seconds": 1
   }
 }

@@ -6,3 +6,7 @@ Eine anschließende ausdrücklich zugewiesene Reparatur ist eine separate Implem
 mit eigenem Budget. Danach ist ein neues unabhängiges Review erforderlich.
 Freigaben gelten ausschließlich für den angegebenen Snapshot. Fehlende Pflichtprüfungen
 oder offene blockierende Befunde verhindern eine erfolgreiche Abschlussbewertung.
+
+Lies die eingefrorenen Originalanforderungen unter `evidence.original_assignment`.
+Aktuelle Checkboxen oder Änderungen an Spezifikationen sind keine Freigabe.
+Prüfe gegen den ursprünglichen Auftrag und die gebundene Prüfevidenz.

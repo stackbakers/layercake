@@ -1,0 +1,132 @@
+"""Private bounded attempt evidence surviving disposable source cleanup."""
+import hashlib
+import os
+from pathlib import Path
+from .config import atomic_json, DeliveryError
+
+STREAM_LIMIT = 64 * 1024 * 1024
+RUN_LIMIT = 1024 * 1024 * 1024
+
+
+def retained_bytes(evidence_root):
+    evidence_root=Path(evidence_root)
+    roots=[evidence_root]
+    if evidence_root.name=='evidence': roots.append(evidence_root.parent/'homes')
+    return sum(p.stat().st_size for root in roots if root.exists()
+               for p in root.rglob('*') if p.is_file() and not p.is_symlink())
+
+
+class Evidence:
+    def __init__(self, directory, metadata=None, limit=STREAM_LIMIT, run_limit=RUN_LIMIT):
+        self.path=Path(directory)
+        self.path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+        self.path.mkdir(mode=0o700)
+        os.chmod(self.path,0o700)
+        self.metadata=metadata or {}
+        used=retained_bytes(self.path.parent)
+        if used>=run_limit:
+            raise DeliveryError('EVIDENCE_LIMIT: retained run evidence capacity exhausted',5)
+        self.limit=max(0,min(limit,run_limit-used))
+        self.size=0
+        self.error=None
+        self.streams={}
+        self.hashes={name:hashlib.sha256() for name in ('stdout','stderr')}
+        try:
+            for name in self.hashes:
+                fd=os.open(self.path/(name+'.log'),os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+                self.streams[name]=os.fdopen(fd,'wb',buffering=0)
+        except BaseException:
+            for stream in self.streams.values(): stream.close()
+            raise
+
+    def append(self,name,chunk):
+        remaining=max(0,self.limit-self.size)
+        retained=chunk[:remaining]
+        try:
+            written=self.streams[name].write(retained)
+            self.hashes[name].update(retained[:written])
+            self.size+=written
+            if written!=len(retained):
+                self.error='evidence-storage-error'
+                return False
+        except OSError:
+            self.error='evidence-storage-error'
+            return False
+        if len(retained)!=len(chunk):
+            self.error='evidence-limit'
+            return False
+        return True
+
+    def finish(self,status,exit_code,seconds):
+        for stream in self.streams.values():
+            try:
+                stream.flush()
+                os.fsync(stream.fileno())
+            except OSError:
+                self.error='evidence-storage-error'
+            finally:
+                try: stream.close()
+                except OSError: self.error='evidence-storage-error'
+        manifest={'schema_version':1,**self.metadata,'status':status,'exit_code':exit_code,
+                  'seconds':seconds,'bytes':self.size,'incomplete':bool(self.error) or status!='completed',
+                  'error':self.error,'streams':{name:{'path':name+'.log','sha256':digest.hexdigest()} for name,digest in self.hashes.items()}}
+        try:
+            atomic_json(self.path/'manifest.json',manifest)
+        except OSError as exc:
+            raise DeliveryError('EVIDENCE_STORAGE_FAILED: private evidence manifest unavailable',7) from exc
+        return manifest
+
+
+def collect_reports(source, attempt, declared, limit=128*1024*1024):
+    """Copy only declared non-link regular reports before source cleanup."""
+    import stat
+    source=Path(source)
+    attempt=Path(attempt)
+    destination=attempt/'reports'
+    destination.mkdir(mode=0o700,exist_ok=True)
+    entries=[]
+    total=0
+    errors=[]
+    run_used=retained_bytes(attempt.parent)
+    allowance=min(limit,max(0,RUN_LIMIT-run_used))
+    for ordinal,relative in enumerate(declared):
+        try:
+            path=Path(relative)
+            if path.is_absolute() or '..' in path.parts or not path.parts:
+                raise ValueError('unsafe-report-path')
+            current=source
+            for part in path.parts:
+                current=current/part
+                if current.is_symlink(): raise ValueError('report-symlink')
+            if not current.exists(): raise ValueError('missing-report')
+            candidates=[current]
+            if current.is_dir(): candidates.extend(current.rglob('*'))
+            for item in candidates:
+                if item.is_symlink(): raise ValueError('report-symlink')
+                mode=item.stat().st_mode
+                if stat.S_ISDIR(mode): continue
+                if not stat.S_ISREG(mode): raise ValueError('special-report-file')
+                size=item.stat().st_size
+                if total+size>allowance: raise ValueError('report-capacity')
+                target=destination/str(ordinal)/item.relative_to(source)
+                target.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+                # Each path component beneath the private attempt must stay private.
+                for parent in target.parents:
+                    if parent==attempt: break
+                    os.chmod(parent,0o700)
+                digest=hashlib.sha256()
+                with item.open('rb') as incoming, os.fdopen(os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'wb') as outgoing:
+                    copied=0
+                    while chunk:=incoming.read(65536):
+                        copied+=len(chunk)
+                        if total+copied>allowance: raise ValueError('report-capacity')
+                        outgoing.write(chunk)
+                        digest.update(chunk)
+                total+=copied
+                entries.append({'path':target.relative_to(attempt).as_posix(),'sha256':digest.hexdigest(),'bytes':copied})
+        except (OSError,ValueError) as exc:
+            errors.append({'report_index':ordinal,'reason':str(exc) if isinstance(exc,ValueError) else 'report-storage-error'})
+            total=sum(p.stat().st_size for p in destination.rglob('*') if p.is_file() and not p.is_symlink())
+    record={'files':entries,'bytes':total,'incomplete':bool(errors),'errors':errors}
+    atomic_json(attempt/'reports.json',record)
+    return record

@@ -8,6 +8,7 @@ import stat
 import subprocess
 import time
 from .config import DeliveryError, atomic_json, read_json, within
+from .contracts import normalize_state
 
 EXCLUDED = {'.git', '.local', 'node_modules', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache'}
 
@@ -95,10 +96,17 @@ class Journal:
         self.state_path = self.path / 'state.json'
 
     def load(self):
-        return read_json(self.state_path)
+        return normalize_state(read_json(self.state_path))
 
     def save(self, state):
-        atomic_json(self.state_path, state)
+        normalized=normalize_state(state)
+        if self.state_path.exists():
+            original=read_json(self.state_path)
+            normalize_state(original)  # Unknown versions must never be overwritten.
+            backup=self.path/'migration-backups'/'state-v1.json'
+            if original.get('state_version',1)==1 and not backup.exists():
+                atomic_json(backup,original)
+        atomic_json(self.state_path, normalized)
 
     def event(self, kind, **fields):
         self.path.mkdir(parents=True, exist_ok=True, mode=0o700)

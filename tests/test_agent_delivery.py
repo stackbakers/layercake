@@ -399,7 +399,7 @@ class DeliveryTests(unittest.TestCase):
     def test_direct_mode_broker_receives_only_manifested_source(self):
         runner = self.broker_runner()
         runner.direct = True
-        def strict_broker(check, source, base, manifest, timeout):
+        def strict_broker(check, source, base, manifest, timeout, evidence_dir=None):
             self.assertEqual(copy_manifest(source), manifest)
             self.assertFalse((source / '.git').exists())
             self.assertFalse((source / 'node_modules').exists())
@@ -528,8 +528,8 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
     def test_broker_cannot_validate_an_externally_changed_original(self):
         runner = self.broker_runner()
         original = runner.broker_check
-        def changed_original(*args):
-            result = original(*args)
+        def changed_original(*args, **kwargs):
+            result = original(*args, **kwargs)
             (self.root/'value.txt').write_text('external edit')
             return result
         with patch.object(runner, 'broker_check', changed_original):
@@ -671,7 +671,8 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
                 with patch.object(runner, 'preflight'), patch.object(runner, 'invoke', return_value=decision):
                     state = run_guarded(runner)
                 self.assertEqual(state['status'], 'FAILED')
-                self.assertEqual(state['reason'], 'Plan benötigt Arbeitspakete')
+                self.assertIn('RECOVERY_EXHAUSTED', state['reason'])
+                self.assertEqual(state['recovery']['attempts'],2)
                 self.assertEqual(runner.journal.load()['status'], 'FAILED')
                 self.assertEqual(state['tasks'], [])
 
@@ -783,7 +784,7 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         runner.s['counters']['final_repairs'] = runner.c['review']['final_repair_max']
         runner.save()
         (self.root / 'value.txt').write_text('external correction')
-        with patch('delivery.cli.Runner.preflight'), patch('delivery.cli.run_guarded', side_effect=lambda r: r.s):
+        with patch('delivery.cli.Runner.preflight'), patch('delivery.cli.run_guarded', side_effect=lambda r, prepare=None: (prepare() if prepare else None, r.s)[1]):
             self.cli('resume', 'test-run')
         state = runner.journal.load()
         self.assertEqual(state['status'], 'NEEDS_SUPERVISOR')
@@ -795,7 +796,7 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         runner.s.update(status='FAILED', next_phase='FINAL_REPAIR',
                         final_context=True, inflight_phase='FINAL_REPAIR')
         runner.save()
-        with patch('delivery.cli.Runner.preflight'), patch('delivery.cli.run_guarded', side_effect=lambda r: r.s):
+        with patch('delivery.cli.Runner.preflight'), patch('delivery.cli.run_guarded', side_effect=lambda r, prepare=None: (prepare() if prepare else None, r.s)[1]):
             self.cli('resume', 'test-run')
         self.assertEqual(runner.journal.load()['next_phase'], 'CHECK')
         self.assertEqual(runner.journal.load()['after_check'], 'FINAL_REVIEW')
@@ -812,7 +813,7 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         updated['review']['final_repair_max'] = 5
         updated['repair']['regular_hard'] = 15
         atomic_json(self.repo.config_path, updated)
-        with patch('delivery.cli.Runner.preflight'), patch('delivery.cli.run_guarded', side_effect=lambda r: r.s):
+        with patch('delivery.cli.Runner.preflight'), patch('delivery.cli.run_guarded', side_effect=lambda r, prepare=None: (prepare() if prepare else None, r.s)[1]):
             self.cli('resume', 'test-run', '--use-current-config')
         state = runner.journal.load()
         self.assertEqual(state['next_phase'], 'FINAL_REPAIR')

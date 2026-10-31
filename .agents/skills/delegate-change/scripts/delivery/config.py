@@ -138,8 +138,10 @@ def validate(c, root, check_brokers=True):
         if c['repair'][name + '_soft'] > c['repair'][name + '_hard']:
             raise DeliveryError('Soft-Limit überschreitet Hard-Limit')
     b = c['budget']
-    if b['final_reserve_calls'] < 1 + 2 * c['review']['final_repair_max'] or b['final_reserve_calls'] >= b['max_calls']:
+    if b['final_reserve_calls'] < 1 + 2 * c['review']['final_repair_max'] + b.get('final_supervisor_calls',0) or b['final_reserve_calls'] >= b['max_calls']:
         raise DeliveryError('Unzureichende Abschlussreserve/Aufrufbudget')
+    if b['final_reserve_minutes'] < b.get('final_check_minutes',0):
+        raise DeliveryError('Unzureichende Abschlusszeit für konfigurierte Prüfkapazität')
     if b['final_reserve_minutes'] >= b['max_wall_minutes']:
         raise DeliveryError('Zeitreserve muss kleiner als Gesamtbudget sein')
     if b['mode'] != 'calls_and_time':
@@ -148,6 +150,9 @@ def validate(c, root, check_brokers=True):
         for r in c['resources']:
             if r['enabled'] and r['pricing']['currency'] != b['currency']:
                 raise DeliveryError('Preiswährung stimmt nicht mit Budget überein')
+    required_checks=[check for check in c['verification']['checks'] if check['required']]
+    if required_checks and not any('final_verify' in check.get('phases',['package','final_verify']) for check in required_checks):
+        raise DeliveryError('Pflichtprüfung für frische finale Verifikation fehlt')
     ids = set()
     for check in c['verification']['checks']:
         if check['id'] in ids:

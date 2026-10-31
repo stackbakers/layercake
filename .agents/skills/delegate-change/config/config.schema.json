@@ -469,6 +469,14 @@
             "USD",
             "EUR"
           ]
+        },
+        "final_supervisor_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "final_check_minutes": {
+          "type": "number",
+          "minimum": 0
         }
       },
       "required": [
@@ -522,6 +530,26 @@
                   "sandbox",
                   "broker"
                 ]
+              },
+              "reports": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "phases": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "package",
+                    "pre_final_review",
+                    "final_verify"
+                  ]
+                }
               }
             },
             "required": [
@@ -614,6 +642,30 @@
         "rewrite_skill"
       ],
       "additionalProperties": false
+    },
+    "recovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "per_boundary",
+        "max_total",
+        "backoff_seconds"
+      ],
+      "properties": {
+        "per_boundary": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "backoff_seconds": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60
+        }
+      }
     }
   },
   "required": [

@@ -5,7 +5,9 @@ description: Entwicklungsaufgaben oder OpenSpec-Changes rollenbasiert delegieren
 
 # Delegate Change
 
-Übernimm die Supervisorrolle in der aktuellen Sitzung (`attached`). Verwende
+Lies den freigegebenen Konfigurationsstand: `supervisor.mode` entscheidet zwischen
+`attached` und `detached`. Übernimm nur im ausdrücklich konfigurierten
+Attached-Modus die Supervisorrolle in der aktuellen Sitzung. Verwende
 `agent-delivery`, lokal alternativ `scripts/agent-delivery` relativ zu diesem Skill.
 Rollen sind keine Modellnamen: Nur bestätigte Ressourcen aus dem lokalen Register
 wählen. Der Runner erzwingt Aufruf-/Zeitgrenzen, Schreibbereiche und Snapshot-Gates.
@@ -43,11 +45,21 @@ Snapshotbindung, Prüfungen, Budgets und Messlücken übergeben. Verbleibende
 Spezifikationssynchronisierung/Archivierung ausdrücklich nennen; ohne entsprechenden
 Auftrag weder archivieren noch committen. Der Runner verändert hierfür keine Projektdateien.
 
+Bei einem autonomen Auftrag mit konfiguriertem Detached-Supervisor `run` oder
+`resume` mit `--background` starten. Die bestätigte Run-ID und
+`agent-delivery status RUN --follow` übergeben. Der Runner führt normale Übergänge
+und erlaubte Korrekturen selbst aus. Keine zusätzliche Modellschleife zum Polling,
+keine Ersatzentscheidungen aus der äußeren Sitzung und kein stiller Modus- oder
+Modellwechsel. Bei einem tatsächlichen Halt `outcome.json` und referenzierte
+private Evidenz auswerten; ohne entsprechenden Auftrag nicht neu starten.
+Eine Chat-Benachrichtigung nur zusagen, wenn die Oberfläche einen Callback bietet.
+
 ## Adaptive Steuerung
 
 Lies [Supervisorprompt](prompts/supervisor.md) und bei Übergaben das
-[Entscheidungsformat](contracts/decision.schema.json). `NEEDS_SUPERVISOR` ist eine
-normale Übergabe. Der erste Lauf erzeugt `plan.proposal.json` im gemeldeten privaten
+[Entscheidungsformat](contracts/decision.schema.json). `NEEDS_SUPERVISOR` ist im Attached-Modus eine
+normale Übergabe; im Detached-Modus entscheidet die konfigurierte Ressource
+budgetiert und der Runner setzt selbst fort. Ein angehaltener Attached-Erstlauf erzeugt `plan.proposal.json` im gemeldeten privaten
 Run-Verzeichnis unter `<git-common-dir>/agent-delivery/runs/RUN/`. Prüfe den Vorschlag,
 zerlege bei Bedarf in zusammenhängende Pakete und bestätige mit `resume --decision`.
 Jedes Paket nennt Kriterien, Abhängigkeiten, Kontext, Schreibbereich, Nichtziele,

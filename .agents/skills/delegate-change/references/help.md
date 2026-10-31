@@ -244,3 +244,78 @@ nullable Felder für Structured Output. Bei Supervisorentscheidungen werden die
 bevor der unveränderte interne Entscheidungsvertrag validiert wird. Erforderliche
 Felder und unbekannte Schlüssel bleiben streng geprüft. Andere Harnesses erhalten
 weiterhin das ursprüngliche Schema.
+
+## Dauerhafter autonomer Start
+
+`supervisor.mode` bestimmt attached oder detached. Für einen konfigurierten
+detached Supervisor startet `agent-delivery run --change ID --background` genau
+einen Runner in einer eigenen Prozesssitzung. Die Rückgabe enthält die Run-ID und
+die bestätigte Prozessidentität nach Übernahme des Repository-Locks.
+`agent-delivery resume RUN --use-current-config --background` verwendet denselben
+Mechanismus. Ohne `--background` läuft der Runner im Vordergrund. Attached-Modus
+mit `--background` wird abgewiesen.
+
+`agent-delivery status RUN` und `agent-delivery status RUN --follow` benötigen
+keinen Modellaufruf. Sie zeigen Phase, Vorbereitung/Ausführung, Rolle/Prüfung,
+Heartbeat, letzte Ausgabe, Budget und Prozessidentität. Ein Heartbeat belegt
+Leben, keinen fachlichen Fortschritt. Das Ende eines Status-Clients stoppt den
+Runner nicht. Nach Containerverlust oder ausdrücklichem Abbruch erfolgt kein
+selbsttätiger Neustart: zunächst erhaltene Prozesse und Importzustände prüfen.
+
+Private `outcome.json`-Dateien dokumentieren jeden regulären Halt samt Ursache,
+Restarbeit und nächstem Schritt. `completion.json` entsteht ausschließlich für
+den erfolgreich geprüften Snapshot und verweist auf dieselbe Ergebnisgeneration.
+Ein laufendes oder wiederaufgenommenes Ergebnis qualifiziert keinen früheren
+Erfolgsnachweis. Ohne Callback der aufrufenden Oberfläche gibt es keine Zusage
+für eine selbsttätige Chat-Benachrichtigung; Status und Ergebnis bleiben lesbar.
+
+## Explizite Prüfphasen
+
+Eine Prüfung kann `phases: ["package", "pre_final_review", "final_verify"]`
+auswählen. Ohne Feld bleiben die bisherigen Grenzen erhalten: Paketprüfung und
+frische finale Verifikation. Eine ausdrücklich übernommene gestufte Konfiguration
+kann lokale/affected Paketprüfungen und einen vollständigen Gate vor dem
+Abschlussreview sowie danach verlangen. Der Supervisor darf diese Auswahl nicht
+ändern. Eigene Worker-Checks ersetzen keine Runner-Nachweise. Finale Reparaturen
+benötigen Prüfungen, unabhängiges Review und erneute finale Verifikation.
+
+Die Template-Verifikation ist `python3 -m unittest discover -s tests -v`.
+In PatentFlow bleibt `make quality-gate-full` der vollständige Release-Gate;
+`make quality-gate` oder synthetische Runner-Tests ersetzen ihn nicht.
+
+## Template zuerst übernehmen
+
+Unterstützte alte Zustände werden im Speicher normalisiert. Vor dem ersten
+Überschreiben liegt das Original unverändert in `migration-backups/state-v1.json`;
+dieses Backup bleibt bei weiteren Resumes erhalten. Unbekannte Zustandsversionen
+werden weder ausgeführt noch überschrieben. Neuere Zustände nie durch einen alten
+Runner zurückschreiben; Backup und spätere Arbeit zur Reconciliation erhalten.
+Modi, freigegebene Prüfungen, Zähler, finale Reparaturphase, Importabsichten und
+Messlücken bleiben bestehen. Alte Importabsichten ohne Before/After-Nachweise
+werden bewahrt und ausdrücklich zur Klärung blockiert.
+
+Nach einer separat beauftragten Template-Integration lokale Konfiguration sichern,
+run-spezifische Shell-Logwrapper durch deklarierte Evidenz ersetzen und den
+registrierten Detached-Supervisor bewusst wählen. Prüfphasen explizit übernehmen;
+dieser Schritt startet keinen unterbrochenen Produkt-Change und setzt kein Budget
+zurück. Im abgeleiteten Projekt insbesondere direkte Ausführung und optionalen
+Broker in Architektur/BUILD-Dokumentation korrekt beschreiben; die ältere
+Broker-Planung wird dadurch nicht stillschweigend abgeschlossen.
+
+## Optionaler Live-Nachweis
+
+`agent-delivery smoke-autonomous --accept-cost --max-calls 12 --max-minutes 10`
+verwendet die bereits registrierten Rollen in einem winzigen temporären Repository.
+Ein Detached-Supervisor muss ausdrücklich konfiguriert sein. Der Probe injiziert
+nach dem ersten Writer-Ergebnis offengelegt genau einen falschen Kandidatenwert,
+um die Reparaturstrecke zu prüfen; die unveränderte Prüfung verlangt weiterhin
+exakt `1`. Provideraufrufe einschließlich Korrekturen zählen gegen die genannten
+Grenzen. Modus, Modellbindungen, Preis-/Kostenregeln und Berechtigungen werden
+nicht zugunsten eines grünen Ergebnisses umgangen; unbekannte Adapter blockieren.
+
+Die temporäre Quelle wird anschließend entfernt; private Evidenz bleibt unter der
+gemeldeten Probe-Run-ID im aufrufenden Repository erhalten. Ein unterbrochener Probe
+ist keine fortsetzbare Produktimplementierung. Der Live-Aufruf ist standardmäßig
+nicht Bestandteil der Tests. Synthetische Tests belegen Laufzeitverhalten; erst ein
+explizit ausgeführter Live-Probe belegt die getestete installierte Providerkombination,
+weiterhin keinen vollständigen Produkt-Release-Gate.

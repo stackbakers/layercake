@@ -381,3 +381,20 @@ verschachtelter Daemon ist nicht erforderlich. Separate Quellkopien, Reviews und
 Budgets bleiben bestehen. Sandboxmodus bleibt optional verfügbar und ist für
 bestehende Konfigurationen der Standard. Einrichtung und Grenzen stehen in der
 [Delegationshilfe](.agents/skills/delegate-change/references/help.md#direkte-ausführung-im-entwicklungscontainer).
+
+### Autonome Delegation beobachten
+
+Nach expliziter Konfiguration eines Detached-Supervisors kann der Runner mit
+`agent-delivery run --change ID --background` unabhängig vom Startterminal laufen.
+Die bestätigte Run-ID gehört zu genau einem Besitzer des Repository-Locks.
+`agent-delivery status RUN --follow` zeigt Fortschritt ohne Modellaufrufe; das
+Schließen des Beobachters beendet die Implementierung nicht. Interne Korrekturen
+bleiben budgetiert und verwenden die registrierten Rollenressourcen.
+
+Private Prüflogs und Berichte bleiben im Run-Verzeichnis erhalten. Jeder reguläre
+Halt liefert `outcome.json`; nur ein verifizierter Erfolg liefert zusätzlich
+`completion.json` für denselben Snapshot und dieselbe Ergebnisgeneration.
+Containerverlust oder ausdrücklicher Abbruch erfordern eine bewusste Wiederaufnahme
+mit Prüfung erhaltener Worker-/Importzustände. Eine automatische Chat-Nachricht
+setzt eine passende Integration der Oberfläche voraus. Details stehen in der
+[Runner-Hilfe](.agents/skills/delegate-change/references/help.md).

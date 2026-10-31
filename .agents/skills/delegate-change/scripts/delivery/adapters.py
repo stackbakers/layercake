@@ -1,5 +1,6 @@
 """External harness argv, capability probes and conservative event normalization."""
 import json
+from .recovery import provider_failure
 import os
 from pathlib import Path
 import shutil
@@ -75,7 +76,14 @@ def codex_schema(schema):
         return [codex_schema(item) for item in schema]
     if not isinstance(schema, dict):
         return schema
-    result = {key: codex_schema(value) for key, value in schema.items()}
+    # Keep action-dependent validation local; the wire uses the previously
+    # established object/nullable subset rather than conditional keywords.
+    local_only={'allOf','if','then','else','not','uniqueItems'}
+    result = {key: codex_schema(value) for key, value in schema.items() if key not in local_only}
+    if 'const' in result:
+        constant=result.pop('const')
+        result['enum']=[constant]
+        result.setdefault('type','boolean' if isinstance(constant,bool) else 'integer' if isinstance(constant,int) else 'string')
     if schema.get('type') == 'object':
         required = set(schema.get('required', []))
         result['properties'] = {
@@ -181,6 +189,7 @@ def parse(harness, output):
                 final = event['item'].get('text')
             elif kind in ('turn.failed', 'error'):
                 outcome['native_error'] = True
+                outcome['failure_kind'] = provider_failure(event)
         elif harness == 'claude-code' and kind == 'result':
             completed = not event.get('is_error', False) and event.get('subtype') == 'success'
             outcome['native_error'] = not completed
