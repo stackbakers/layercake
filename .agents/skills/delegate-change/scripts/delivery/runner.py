@@ -499,7 +499,10 @@ class Runner:
                 seen.add(task['task_id']); coverage.update(task['acceptance_criteria'])
             if not set(self.s['task']['acceptance_criteria']).issubset(coverage | set(self.s['completed_criteria'])):
                 raise DeliveryError('Plan lässt Akzeptanzkriterien aus')
+            if self.s.get('final_context') and len(packages) != 1:
+                raise DeliveryError('Abschlussreparatur benötigt genau ein Arbeitspaket')
             self.s['tasks'], self.s['task_index'] = packages, 0
+            self.s['final_repair_task'] = copy.deepcopy(packages[0]) if self.s.get('final_context') else None
             self.s['stagnation'] = 0
             self.s['sessions'] = {}
             self.s['next_phase'] = 'FINAL_REPAIR' if self.s.get('final_context') else 'IMPLEMENT'
@@ -583,7 +586,7 @@ class Runner:
                 self.handoff('Arbeitspakete planen; vorhandene Aufgabe kann als ein Paket bestätigt werden', 'IMPLEMENT')
             elif phase in ('IMPLEMENT', 'REPAIR', 'FINAL_REPAIR'):
                 final = phase == 'FINAL_REPAIR'
-                task = copy.deepcopy(self.s['task'] if final else self.current_task())
+                task = copy.deepcopy((self.s.get('final_repair_task') or self.s['task']) if final else self.current_task())
                 override = self.s.pop('override', {})
                 if override.get('exception'):
                     task['write_scope'] = override['exception']['write_scope']
@@ -593,6 +596,8 @@ class Runner:
                 report = self.invoke('implementer', task, repair=phase != 'IMPLEMENT', final=final,
                                      explicit=override.get('resource'), exception=override.get('exception'), context=self.s['feedback'])
                 self.s['inflight_phase'] = None
+                if final:
+                    self.s['final_repair_task'] = None
                 self.s['feedback'] = {'report': report}
                 self.s['after_check'] = 'FINAL_REVIEW' if final else 'REVIEW'
                 self.transition('CHECK')

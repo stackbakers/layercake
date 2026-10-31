@@ -665,6 +665,31 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         self.assertEqual(runner.s['next_phase'], 'FINAL_REPAIR')
         self.assertEqual(runner.s['counters']['final_repairs'], 1)
 
+    def test_final_plan_limits_worker_scope_and_goal(self):
+        runner = self.runner()
+        runner.s['final_context'] = True
+        task = copy.deepcopy(self.task)
+        task.update(goal='Narrow repair', write_scope=['value.txt'])
+        runner.decision({'action': 'plan', 'snapshot': runner.s['snapshot'], 'reason': 'Narrow', 'packages': [task]})
+        with patch.object(runner, 'preflight'), patch.object(runner, 'invoke', side_effect=RuntimeError('captured')) as invoke:
+            with self.assertRaisesRegex(RuntimeError, 'captured'):
+                runner.drive()
+        self.assertEqual(invoke.call_args.args[1]['write_scope'], ['value.txt'])
+        self.assertEqual(invoke.call_args.args[1]['goal'], 'Narrow repair')
+
+    def test_external_change_after_final_limit_rechecks_without_repair(self):
+        runner = self.runner()
+        runner.s.update(status='INTERRUPTED', next_phase='FINAL_REVIEW', final_context=True)
+        runner.s['counters']['final_repairs'] = runner.c['review']['final_repair_max']
+        runner.save()
+        (self.root / 'value.txt').write_text('external correction')
+        with patch('delivery.cli.Runner.preflight'), patch('delivery.cli.run_guarded', side_effect=lambda r: r.s):
+            self.cli('resume', 'test-run')
+        state = runner.journal.load()
+        self.assertEqual(state['status'], 'NEEDS_SUPERVISOR')
+        self.assertEqual(state['next_phase'], 'CHECK')
+        self.assertEqual(state['after_check'], 'FINAL_REVIEW')
+
     def test_interrupted_final_writer_returns_to_final_repair(self):
         runner = self.runner()
         runner.s.update(status='FAILED', next_phase='FINAL_REPAIR',
@@ -672,7 +697,8 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         runner.save()
         with patch('delivery.cli.Runner.preflight'), patch('delivery.cli.run_guarded', side_effect=lambda r: r.s):
             self.cli('resume', 'test-run')
-        self.assertEqual(runner.journal.load()['next_phase'], 'FINAL_REPAIR')
+        self.assertEqual(runner.journal.load()['next_phase'], 'CHECK')
+        self.assertEqual(runner.journal.load()['after_check'], 'FINAL_REVIEW')
 
     def test_limit_only_reload_preserves_phase_plan_and_counters(self):
         runner = self.runner()
