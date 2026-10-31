@@ -657,6 +657,24 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         self.assertEqual(fake.calls[0][1],'reviewer')
         self.assertFalse(any(c[1]=='implementer' for c in fake.calls))
 
+    def test_plan_without_packages_saves_controlled_failure(self):
+        schema = read_json(SKILL / 'contracts/decision.schema.json')
+        for packages in ('missing', None, []):
+            with self.subTest(packages=packages):
+                runner = self.runner()
+                decision = {'action': 'plan', 'snapshot': runner.s['snapshot'], 'reason': 'Plan'}
+                if packages != 'missing':
+                    decision['packages'] = packages
+                decision = adapters.normalize_codex_optional(decision, schema)
+                runner.s['status'] = 'NEEDS_SUPERVISOR'
+                runner.s['config']['supervisor']['mode'] = 'detached'
+                with patch.object(runner, 'preflight'), patch.object(runner, 'invoke', return_value=decision):
+                    state = run_guarded(runner)
+                self.assertEqual(state['status'], 'FAILED')
+                self.assertEqual(state['reason'], 'Plan benötigt Arbeitspakete')
+                self.assertEqual(runner.journal.load()['status'], 'FAILED')
+                self.assertEqual(state['tasks'], [])
+
     def test_codex_decision_wire_schema_and_null_normalization(self):
         from delivery.config import schema_check
         import jsonschema

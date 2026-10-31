@@ -510,7 +510,7 @@ class Runner:
             self.transition('BLOCKED', value['reason'])
             return
         if action == 'plan':
-            packages = value['packages']
+            packages = value.get('packages')
             if not packages:
                 raise DeliveryError('Plan benötigt Arbeitspakete')
             seen, coverage = set(self.s['completed_tasks']), set()
