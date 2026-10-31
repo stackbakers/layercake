@@ -17,6 +17,8 @@ if role == 'implementer':
     if new != old:
         target.write_text(new)
         modified.append('value.txt')
+if scenario == 'ignored-artifact' and role == 'implementer':
+    Path('cache.tsbuildinfo').write_text('generated')
 findings = []
 if (role in ('reviewer', 'final_reviewer') and Path('value.txt').read_text() != '1\n' and not (scenario == 'final-repair' and role == 'reviewer')):
     findings = [{'id':'wrong-value','severity':'blocking','file':'value.txt','evidence':'value is not 1',

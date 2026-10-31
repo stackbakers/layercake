@@ -657,6 +657,48 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         self.assertEqual(fake.calls[0][1],'reviewer')
         self.assertFalse(any(c[1]=='implementer' for c in fake.calls))
 
+    def test_import_keeps_code_and_discards_unreported_ignored_artifact(self):
+        (self.root / '.gitignore').write_text('*.tsbuildinfo\n')
+        runner = self.runner('ignored-artifact')
+        self.plan(runner)
+        runner.drive()
+        self.assertEqual((self.root / 'value.txt').read_text(), '2\n')
+        self.assertFalse((self.root / 'cache.tsbuildinfo').exists())
+        self.assertIn('ignored_worker_artifacts', (runner.journal.path / 'events.jsonl').read_text())
+
+    def test_only_new_ignored_regular_artifacts_are_disposable(self):
+        from delivery.runner import ignored_additions
+        (self.root / '.gitignore').write_text('*.tsbuildinfo\n')
+        before = {'tracked.tsbuildinfo': {'kind': 'file'}}
+        after = {**before, 'new.tsbuildinfo': {'kind': 'file'},
+                 'link.tsbuildinfo': {'kind': 'symlink'}, 'code.ts': {'kind': 'file'}}
+        self.assertEqual(ignored_additions(self.root, before, after), {'new.tsbuildinfo'})
+
+    def test_autonomous_profile_is_explicit_and_preserves_checks(self):
+        atomic_json(self.repo.config_path, self.config)
+        self.assertNotEqual(self.cli('config', 'profile', 'autonomous', '--supervisor-resource', 'missing')[0], 0)
+        self.assertEqual(read_json(self.repo.config_path), self.config)
+        code, _, err = self.cli('config', 'profile', 'autonomous', '--supervisor-resource', 'cheap')
+        self.assertEqual(code, 0, err)
+        config = read_json(self.repo.config_path)
+        self.assertEqual(config['supervisor']['mode'], 'detached')
+        self.assertEqual(config['roles']['supervisor']['candidates'], ['cheap'])
+        self.assertEqual(config['budget']['max_calls'], 80)
+        self.assertGreaterEqual(config['budget']['final_reserve_calls'], 1 + 3 * config['review']['final_repair_max'])
+        self.assertEqual(config['verification'], self.config['verification'])
+        self.assertEqual(config['permissions'], self.config['permissions'])
+
+    def test_completion_record_requires_final_verified_snapshot(self):
+        runner = self.runner()
+        runner.transition('PASSED')
+        self.assertFalse((runner.journal.path / 'completion.json').exists())
+        runner.s['final_snapshot'] = runner.s['snapshot']
+        runner.transition('PASSED')
+        record = read_json(runner.journal.path / 'completion.json')
+        self.assertEqual(record['snapshot'], runner.s['snapshot'])
+        self.assertEqual(record['counters'], runner.s['counters'])
+        self.assertIn('remaining_lifecycle', record)
+
     def test_final_replanning_preserves_final_phase_and_repair_count(self):
         runner = self.runner()
         runner.s.update(final_context=True)

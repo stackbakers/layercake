@@ -29,6 +29,20 @@ Bubblewrap. Bei Ressourcenfehlern niemals automatisch den Modus wechseln. `docto
 `doctor --live --resource ID --accept-cost` benötigt ausdrücklich autorisierte
 Providerkosten und umfasst höchstens einen zeitbegrenzten Aufruf.
 
+## Autonomes Profil und Übergabe
+
+Für einen ausdrücklich gewünschten autonomen Lauf kann nach der Ressourcenkonfiguration
+`agent-delivery config profile autonomous --supervisor-resource ID` verwendet werden.
+Die Ressource muss bereits für die Supervisorrolle registriert und aktiviert sein.
+Profilwerte und Auswirkungen stehen in [Hilfe und Konfiguration](references/help.md).
+Ein detached Supervisor benötigt zusätzliche budgetierte Provideraufrufe; die lokale
+Registrierung ersetzt keinen Nachweis der Providerverfügbarkeit.
+
+Nach `PASSED` den privaten `completion.json`-Nachweis lesen und Ergebnis, genaue
+Snapshotbindung, Prüfungen, Budgets und Messlücken übergeben. Verbleibende
+Spezifikationssynchronisierung/Archivierung ausdrücklich nennen; ohne entsprechenden
+Auftrag weder archivieren noch committen. Der Runner verändert hierfür keine Projektdateien.
+
 ## Adaptive Steuerung
 
 Lies [Supervisorprompt](prompts/supervisor.md) und bei Übergaben das

@@ -40,6 +40,9 @@ def parser():
     show = sub.add_parser('show'); show.add_argument('--json', action='store_true')
     set_p = sub.add_parser('set'); set_p.add_argument('key'); set_p.add_argument('value')
     sub.add_parser('validate')
+    profile = sub.add_parser('profile')
+    profile.add_argument('name', choices=['autonomous'])
+    profile.add_argument('--supervisor-resource', required=True)
     reset = sub.add_parser('reset'); reset.add_argument('--yes', action='store_true')
     doctor = commands.add_parser('doctor'); doctor.add_argument('--live', action='store_true')
     doctor.add_argument('--accept-cost', action='store_true'); doctor.add_argument('--resource')
@@ -93,6 +96,20 @@ def configure(repo, args):
         validate(updated, repo.root)
         atomic_json(repo.config_path, updated)
         print('Konfiguration atomar aktualisiert; aktive Runs behalten ihren Snapshot.')
+    elif args.operation == 'profile':
+        repo.config()
+        resource = next((r for r in config['resources'] if r['id'] == args.supervisor_resource), None)
+        if not resource or not resource['enabled'] or 'supervisor' not in resource['supported_roles']:
+            raise DeliveryError('Autonomieprofil benötigt eine aktivierte Supervisor-Ressource')
+        config['supervisor']['mode'] = 'detached'
+        config['roles']['supervisor']['candidates'] = [resource['id']]
+        config['budget'].update(max_calls=80, max_wall_minutes=2880, max_call_minutes=60,
+                                final_reserve_calls=16, final_reserve_minutes=720)
+        config['repair'].update(regular_soft=15, regular_hard=15, max_total=15)
+        config['review']['final_repair_max'] = 5
+        validate(config, repo.root)
+        atomic_json(repo.config_path, config)
+        print('Autonomieprofil lokal gespeichert; bestehende Runs unverändert.')
     elif args.operation == 'reset':
         if not args.yes and (not sys.stdin.isatty() or input('Lokale Konfiguration zurücksetzen? [ja/NEIN] ').strip().lower() != 'ja'):
             raise DeliveryError('Reset benötigt ausdrückliche Bestätigung')

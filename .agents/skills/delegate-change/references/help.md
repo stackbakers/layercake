@@ -207,3 +207,31 @@ erreichbare Dateien und Dienste zugreifen. Lesende Rollen werden nachträglich a
 Änderungen ihrer Quellkopie geprüft. Frische Arbeitskopien bedeuten frische
 Harness-Sitzungen im Direktmodus. Budgets, unabhängige Reviews und Snapshot-Gates
 bleiben aktiv. `doctor` benötigt bei lokal gewähltem Direktmodus kein Bubblewrap.
+
+## Autonomieprofil und Abschluss
+
+`agent-delivery config profile autonomous --supervisor-resource ID` aktiviert
+explizit einen registrierten, aktivierten Supervisor für `detached`. Das Profil
+setzt 80 Gesamtaufrufe einschließlich Supervisor, 48 Stunden Gesamtlaufzeit,
+60 Minuten pro Aufruf, 16 Abschlussaufrufe und 12 Stunden Abschlussreserve,
+15 reguläre Reparaturen und maximal 5 Abschlussreparaturen. Ressourcen, Prüfungen,
+Ausführungsmodus und Berechtigungen bleiben erhalten. Der Aufruf ersetzt diese
+Budgetwerte auch bei zuvor höheren Werten; vor Ausführung `config show` prüfen.
+Es werden keine Provideraufrufe gestartet; aktive Runs behalten ihre Konfiguration.
+Die zusätzlichen Reserveaufrufe berücksichtigen Supervisorentscheidungen zwischen
+Abschlussreparatur und unabhängigem Review. Infrastrukturblocker und wiederkehrende
+Fehler bleiben Gründe für einen Stopp, nicht für schwächere Prüfungen.
+
+Beim Workerimport werden ausschließlich neue, nach den Git-Regeln des ursprünglichen
+Checkouts ignorierte reguläre Dateien verworfen und als `ignored_worker_artifacts`
+protokolliert. Vorhandene Dateien, Symlinks und nicht ignorierte Dateien unterliegen
+weiterhin dem vollständigen Manifest- und Schreibbereichsabgleich. Ignorierte Dateien,
+die bewusst geliefert werden sollen, müssen zuerst in die versionierte Ausgangsbasis
+aufgenommen werden. Es gibt keine globale Ausnahme für generierte Quelldateien.
+
+Nach erfolgreicher finaler Verifikation entsteht privat im Run-Verzeichnis
+`completion.json`: Snapshot, finale Prüfnachweise, Review, Zähler, Zeitbudget und
+Messlücken sowie verbleibende Lifecycle-Schritte. Der Nachweis zertifiziert nur diesen
+Snapshot und ersetzt weder die Spezifikationssynchronisierung noch die Archivierung.
+Projektdateien werden dadurch nicht geändert. Den Nachweis bei der Übergabe auswerten
+und bei Bedarf in die Projektdokumentation übernehmen.

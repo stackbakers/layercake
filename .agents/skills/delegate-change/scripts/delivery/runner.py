@@ -85,6 +85,18 @@ def changed(before, after):
     return sorted(n for n in before.keys() | after.keys() if before.get(n) != after.get(n))
 
 
+def ignored_additions(root, before, after):
+    """Only new ignored regular files are disposable; tracked edits stay strict."""
+    names = [n for n in after if n not in before and after[n]['kind'] == 'file']
+    if not names:
+        return set()
+    result = subprocess.run(['git', 'check-ignore', '--stdin', '-z'], cwd=root,
+                            input=b'\0'.join(os.fsencode(n) for n in names) + b'\0', capture_output=True)
+    if result.returncode not in (0, 1):
+        raise DeliveryError('EXECUTION_FAILED: Git ignore classification failed', 7)
+    return {os.fsdecode(n) for n in result.stdout.split(b'\0') if n}
+
+
 class Runner:
     def __init__(self, repo, journal, state, sandbox=None, adapter_module=None):
         self.repo, self.journal, self.s = repo, journal, state
@@ -142,6 +154,15 @@ class Runner:
         self.s['reason'] = reason
         self.save()
         self.journal.event('state', status=status, reason=reason, snapshot=self.s['snapshot'])
+        if status == 'PASSED' and self.s.get('final_snapshot') == self.s['snapshot']:
+            atomic_json(self.journal.path / 'completion.json', {
+                'run_id': self.s['run_id'], 'status': status, 'snapshot': self.s['snapshot'],
+                'checks': self.s['checks'], 'counters': self.s['counters'],
+                'seconds': self.s['seconds'], 'budget': self.c['budget'],
+                'unknown_cost_calls': self.s['unknown_cost_calls'], 'cost_gap': self.s.get('cost_gap'),
+                'final_review': self.s['feedback'].get('report'),
+                'remaining_lifecycle': ['Sync delta specs and archive if applicable; requires user instruction'],
+            })
 
     def choose(self, role, explicit=None, premium=False):
         resources = {r['id']: r for r in self.c['resources']}
@@ -322,7 +343,11 @@ class Runner:
                 raise DeliveryError('EXECUTION_FAILED: Befundauflösung ohne Evidenz', 7)
         after = copy_manifest(source)
         modified = changed(before, after)
-        if sorted(set(report['changed_files'])) != modified:
+        ignored = ignored_additions(self.repo.root, before, after) if role == 'implementer' else set()
+        if ignored:
+            self.journal.event('ignored_worker_artifacts', invocation=invocation, files=sorted(ignored))
+        modified = [n for n in modified if n not in ignored]
+        if sorted(set(report['changed_files']) - ignored) != modified:
             raise DeliveryError('EXECUTION_FAILED: changed_files stimmt nicht mit Arbeitskopie überein', 7)
         if role != 'implementer' and modified:
             raise DeliveryError('EXECUTION_FAILED: lesende Rolle hat Dateien verändert', 7)
