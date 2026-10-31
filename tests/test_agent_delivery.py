@@ -657,6 +657,46 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         self.assertEqual(fake.calls[0][1],'reviewer')
         self.assertFalse(any(c[1]=='implementer' for c in fake.calls))
 
+    def test_codex_decision_wire_schema_and_null_normalization(self):
+        from delivery.config import schema_check
+        import jsonschema
+        schema = read_json(SKILL / 'contracts/decision.schema.json')
+        original = copy.deepcopy(schema)
+        home = self.root / '.local' / 'codex-home'
+        home.mkdir(parents=True)
+        with patch('delivery.adapters.shutil.which', return_value='/usr/bin/codex'):
+            argv = adapters.argv(self.config['resources'][0], 'supervisor', home,
+                                 schema=schema, direct=True)
+        self.assertIn('--output-schema', argv)
+        wire = read_json(home / 'report.schema.json')
+        def check_objects(node):
+            if isinstance(node, dict):
+                if node.get('type') == 'object':
+                    self.assertEqual(set(node['required']), set(node['properties']))
+                    self.assertFalse(node['additionalProperties'])
+                for value in node.values():
+                    check_objects(value)
+            elif isinstance(node, list):
+                for value in node:
+                    check_objects(value)
+        check_objects(wire)
+        runner = self.runner()
+        value = {key: None for key in schema['properties']}
+        value.update(action='continue', snapshot=runner.s['snapshot'], reason='Continue')
+        value['soft_limits'] = {'regular': 4, 'escalated': None}
+        jsonschema.validate(value, wire)
+        normalized = adapters.normalize_codex_optional(value, schema)
+        schema_check(normalized, 'contracts/decision.schema.json')
+        self.assertEqual(normalized['soft_limits'], {'regular': 4})
+        self.assertNotIn('resource', normalized)
+        self.plan(runner)
+        runner.decision(normalized)
+        self.assertEqual(runner.s['soft']['regular'], 4)
+        self.assertEqual(schema, original)
+        invalid = dict(value, reason=None)
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(invalid, wire)
+
     def test_import_keeps_code_and_discards_unreported_ignored_artifact(self):
         (self.root / '.gitignore').write_text('*.tsbuildinfo\n')
         runner = self.runner('ignored-artifact')

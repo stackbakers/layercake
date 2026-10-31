@@ -235,3 +235,12 @@ Messlücken sowie verbleibende Lifecycle-Schritte. Der Nachweis zertifiziert nur
 Snapshot und ersetzt weder die Spezifikationssynchronisierung noch die Archivierung.
 Projektdateien werden dadurch nicht geändert. Den Nachweis bei der Übergabe auswerten
 und bei Bedarf in die Projektdokumentation übernehmen.
+
+### Codex-Entscheidungsschema
+
+Der Codex-Adapter übersetzt optionale Objektfelder rekursiv in erforderliche,
+nullable Felder für Structured Output. Bei Supervisorentscheidungen werden die
+`null`-Platzhalter ausschließlich für ursprünglich optionale Felder entfernt,
+bevor der unveränderte interne Entscheidungsvertrag validiert wird. Erforderliche
+Felder und unbekannte Schlüssel bleiben streng geprüft. Andere Harnesses erhalten
+weiterhin das ursprüngliche Schema.

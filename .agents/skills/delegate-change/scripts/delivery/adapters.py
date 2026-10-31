@@ -69,6 +69,37 @@ def prepare_home(home):
                 (target / name).chmod(0o600)
 
 
+def codex_schema(schema):
+    """Translate optional object fields to Codex's required nullable wire form."""
+    if isinstance(schema, list):
+        return [codex_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    result = {key: codex_schema(value) for key, value in schema.items()}
+    if schema.get('type') == 'object':
+        required = set(schema.get('required', []))
+        result['properties'] = {
+            key: value if key in required else {'anyOf': [value, {'type': 'null'}]}
+            for key, value in result.get('properties', {}).items()
+        }
+        result['required'] = list(result['properties'])
+        result['additionalProperties'] = False
+    return result
+
+
+def normalize_codex_optional(value, schema):
+    """Remove only nullable placeholders for originally optional fields."""
+    if isinstance(value, dict):
+        properties = schema.get('properties', {})
+        required = set(schema.get('required', []))
+        return {key: normalize_codex_optional(item, properties.get(key, {}))
+                for key, item in value.items()
+                if not (key in properties and key not in required and item is None)}
+    if isinstance(value, list):
+        return [normalize_codex_optional(item, schema.get('items', {})) for item in value]
+    return value
+
+
 def argv(resource, role, home, session=None, schema=None, direct=False):
     harness = resource['harness']
     effective_home = str(home) if direct else SANDBOX_HOME
@@ -81,7 +112,7 @@ def argv(resource, role, home, session=None, schema=None, direct=False):
     write = role == 'implementer'
     schema = schema or read_json(SKILL / 'contracts/report.schema.json')
     if harness == 'codex':
-        atomic_json(home / 'report.schema.json', schema)
+        atomic_json(home / 'report.schema.json', codex_schema(schema))
         command = [binary, 'exec', '--json', '--ignore-user-config', '--skip-git-repo-check',
                    '-c', 'approval_policy="never"', '-c', 'features.multi_agent=false',
                    '--model', model,

@@ -330,6 +330,8 @@ class Runner:
             relative = diagnostic.relative_to(self.journal.path).as_posix()
             raise DeliveryError(f'EXECUTION_FAILED: Harness-/Umgebungsfehler; private Diagnose: {relative}', 7)
         report = outcome['report']
+        if decision and resource['harness'] == 'codex':
+            report = adapters.normalize_codex_optional(report, schema)
         try:
             schema_check(report, 'contracts/decision.schema.json' if decision else 'contracts/report.schema.json')
         except DeliveryError as exc:
