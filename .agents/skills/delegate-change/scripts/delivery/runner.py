@@ -502,7 +502,7 @@ class Runner:
             self.s['tasks'], self.s['task_index'] = packages, 0
             self.s['stagnation'] = 0
             self.s['sessions'] = {}
-            self.s['next_phase'] = 'IMPLEMENT'
+            self.s['next_phase'] = 'FINAL_REPAIR' if self.s.get('final_context') else 'IMPLEMENT'
         elif action == 'diagnose':
             task = copy.deepcopy(self.current_task())
             task['goal'] = value['reason']

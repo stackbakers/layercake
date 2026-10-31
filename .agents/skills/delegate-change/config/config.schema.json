@@ -406,7 +406,7 @@
         "final_repair_max": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 1
+          "maximum": 5
         },
         "independent_recheck_after_repair": {
           "const": true

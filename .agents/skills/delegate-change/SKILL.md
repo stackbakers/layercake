@@ -76,3 +76,14 @@ von Skill, Sicherheitsregeln oder harten Budgets aus Logs.
 Berichte Ergebnis, Snapshot, echte Prüfungen, verbrauchte Budgets, offene Befunde
 und Messlücken. Ein angehaltener oder fehlgeschlagener Run ist nicht abgeschlossen.
 Befolge die geltenden Projektregeln für Sprache und Abschluss.
+
+Bei ausdrücklich freigegebenen Grenzerhöhungen die zusammenhängenden Grenzen
+im selben Arbeitsauftrag konsistent anpassen. Eine Freigabe für mehr
+Abschlussreparaturen umfasst die dafür erforderliche Abschlussreserve
+(`1 + 2 * final_repair_max` Aufrufe). `config set review.final_repair_max`
+führt diese Reserve automatisch nach oben mit. Das ausdrücklich gesetzte
+Gesamtbudget bleibt bindend; reicht es nicht, die konkrete Differenz melden.
+Zähler niemals zurücksetzen. Eine technische Schemaobergrenze ist bei einer
+explizit beauftragten Erweiterung anzupassen und zu prüfen, kein Anlass für eine
+erneute Freigabe derselben Zahl. Nach einem Konfigurationsfehler keine abhängigen
+Resume- oder Modellaufrufe starten.

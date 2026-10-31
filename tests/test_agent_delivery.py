@@ -98,6 +98,14 @@ class DeliveryTests(unittest.TestCase):
         finally:
             os.chdir(old)
 
+    def test_explicit_final_repair_increase_reserves_required_calls_atomically(self):
+        self.assertEqual(self.cli('config', 'set', 'budget.max_calls', '50')[0], 0)
+        self.assertEqual(self.cli('config', 'set', 'review.final_repair_max', '5')[0], 0)
+        config, _ = self.repo.config()
+        self.assertEqual(config['review']['final_repair_max'], 5)
+        self.assertEqual(config['budget']['final_reserve_calls'], 11)
+        self.assertEqual(config['budget']['max_calls'], 50)
+
     def test_large_context_is_complete_and_reachable_in_both_execution_modes(self):
         payload = {'task': self.task, 'schema': {}, 'brief': {},
                    'evidence': {'diff': 'ä' * 1_100_000, 'last_finding': 'retain me'}}
@@ -648,6 +656,43 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         self.assertEqual(code,5,err)
         self.assertEqual(fake.calls[0][1],'reviewer')
         self.assertFalse(any(c[1]=='implementer' for c in fake.calls))
+
+    def test_final_replanning_preserves_final_phase_and_repair_count(self):
+        runner = self.runner()
+        runner.s.update(final_context=True)
+        runner.s['counters']['final_repairs'] = 1
+        self.plan(runner)
+        self.assertEqual(runner.s['next_phase'], 'FINAL_REPAIR')
+        self.assertEqual(runner.s['counters']['final_repairs'], 1)
+
+    def test_interrupted_final_writer_returns_to_final_repair(self):
+        runner = self.runner()
+        runner.s.update(status='FAILED', next_phase='FINAL_REPAIR',
+                        final_context=True, inflight_phase='FINAL_REPAIR')
+        runner.save()
+        with patch('delivery.cli.Runner.preflight'), patch('delivery.cli.run_guarded', side_effect=lambda r: r.s):
+            self.cli('resume', 'test-run')
+        self.assertEqual(runner.journal.load()['next_phase'], 'FINAL_REPAIR')
+
+    def test_limit_only_reload_preserves_phase_plan_and_counters(self):
+        runner = self.runner()
+        self.plan(runner)
+        runner.s.update(status='NEEDS_SUPERVISOR', next_phase='FINAL_REPAIR')
+        runner.s['counters'].update(calls=7, final_repairs=1)
+        runner.save()
+        updated = copy.deepcopy(self.config)
+        updated['budget']['max_calls'] = 50
+        updated['budget']['final_reserve_calls'] = 11
+        updated['review']['final_repair_max'] = 5
+        updated['repair']['regular_hard'] = 15
+        atomic_json(self.repo.config_path, updated)
+        with patch('delivery.cli.Runner.preflight'), patch('delivery.cli.run_guarded', side_effect=lambda r: r.s):
+            self.cli('resume', 'test-run', '--use-current-config')
+        state = runner.journal.load()
+        self.assertEqual(state['next_phase'], 'FINAL_REPAIR')
+        self.assertEqual(state['tasks'], runner.s['tasks'])
+        self.assertEqual(state['counters']['calls'], 7)
+        self.assertEqual(state['counters']['final_repairs'], 1)
 
     def test_config_change_does_not_mutate_frozen_run(self):
         runner=self.runner()

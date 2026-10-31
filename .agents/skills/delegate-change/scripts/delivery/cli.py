@@ -86,6 +86,10 @@ def configure(repo, args):
         # An unrelated edit must not approve inherited broker settings.
         repo.config()
         updated = set_value(config, args.key, json.loads(args.value))
+        if args.key == 'review.final_repair_max':
+            reserve = 1 + 2 * updated['review']['final_repair_max']
+            updated['budget']['final_reserve_calls'] = max(
+                updated['budget']['final_reserve_calls'], reserve)
         validate(updated, repo.root)
         atomic_json(repo.config_path, updated)
         print('Konfiguration atomar aktualisiert; aktive Runs behalten ihren Snapshot.')
@@ -183,8 +187,14 @@ def resume(repo, args):
             invalidated = True
         if args.use_current_config:
             c, _ = repo.config()
+            previous_config = copy.deepcopy(s['config'])
+            next_config = copy.deepcopy(c)
+            for value in (previous_config, next_config):
+                value.pop('budget', None)
+                value.pop('repair', None)
+                value.get('review', {}).pop('final_repair_max', None)
             s['config'] = c; runner.c = c
-            invalidated = True
+            invalidated = invalidated or previous_config != next_config
         for harness, version in list(s['versions'].items()):
             actual = adapters.probe(harness)
             if actual['version'] != version:
@@ -193,7 +203,8 @@ def resume(repo, args):
             s['tasks'] = []
             s['task_index'] = 0
             s['sessions'] = {}
-            runner.handoff('Externe Änderung/Konfiguration/Version: Neuplanung; alle Budgets erhalten', 'IMPLEMENT')
+            runner.handoff('Externe Änderung/Konfiguration/Version: Neuplanung; alle Budgets erhalten',
+                           'FINAL_REPAIR' if s.get('final_context') else 'IMPLEMENT')
         elif s['status'] in ('INTERRUPTED', 'FAILED', 'BLOCKED', 'BUDGET_EXHAUSTED'):
             runner.handoff('Unterbrochene Arbeit prüfen; kein blinder Neustart eines Schreibers', s.get('next_phase', 'IMPLEMENT'))
         runner.preflight()
