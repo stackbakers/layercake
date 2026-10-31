@@ -315,3 +315,37 @@ class AutonomousTests(unittest.TestCase):
         self.assertTrue(any('SECRET-EVIDENCE-MARKER' in path.read_text() for path in (private/'evidence').glob('*/stdout.log')))
         reports=[json.loads(path.read_text()) for path in (private/'evidence').glob('*/reports.json')]
         self.assertTrue(any(item['incomplete'] for item in reports))
+
+    def test_background_preserves_relative_task_and_config_paths(self):
+        nested=self.root/'inputs'; nested.mkdir()
+        (nested/'task.json').write_text(json.dumps(self.task))
+        shutil.copyfile(self.data/'config.json',nested/'config.json')
+        result=subprocess.run([sys.executable,str(CLI),'run','--task-file','task.json',
+                               '--config-file','config.json','--accept-defaults','--background'],
+                              cwd=nested,env=self.env,capture_output=True,text=True,timeout=30)
+        self.assertEqual(result.returncode,0,result.stderr)
+        ready=json.loads(result.stdout[result.stdout.index('{'):])
+        self.assertEqual(self.wait_run(ready['run_id'])['status'],'PASSED')
+
+    def test_background_resume_preserves_relative_decision_path(self):
+        self.env['DELIVERY_FIXTURE_SCENARIO']='permanent'
+        failed=self.cli('run','--task-file',str(self.taskfile))
+        run_id=json.loads(failed.stdout)['run_id']
+        state=json.loads((self.data/'runs'/run_id/'state.json').read_text())
+        nested=self.root/'inputs'; nested.mkdir()
+        # Inputs are created before the failed snapshot is reconciled on resume.
+        decision={'schema_version':2,'action':'plan','snapshot':None,'reason':'Resume fixture',
+                  'packages':[{'package_id':'fix','goal':'Fix value',
+                    'obligation_ids':[o['id'] for o in state['obligation_index']['obligations']],
+                    'success_conditions':[],'dependencies':[],'write_scope':['.']}]}
+        decision_path=self.base/'decision.json'
+        # Keep the decision outside captured source so its snapshot is stable.
+        from delivery.storage import snapshot
+        decision['snapshot']=snapshot(self.root)
+        decision_path.write_text(json.dumps(decision))
+        self.env['DELIVERY_FIXTURE_SCENARIO']='repair'
+        relative=os.path.relpath(decision_path,nested)
+        result=subprocess.run([sys.executable,str(CLI),'resume',run_id,'--decision',relative,'--background'],
+                              cwd=nested,env=self.env,capture_output=True,text=True,timeout=30)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(self.wait_run(run_id)['status'],'PASSED')

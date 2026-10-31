@@ -154,3 +154,46 @@ print(json.dumps({'type':'turn.completed','usage':{}}))
         self.assertEqual(invoke.call_count,2)
         self.assertEqual(self.runner.s['status'],'REPAIR')
         self.assertIsNone(self.runner.s['override']['resource'])
+
+    def test_reconciled_final_import_runs_required_pre_review_gate(self):
+        from delivery.runner import copy_source, copy_manifest, run_guarded
+        from delivery.storage import files
+        from delivery.config import atomic_json
+        runner=self.runner
+        source=runner.journal.path/'retained'; source.mkdir(parents=True)
+        before=files(self.fixture.root)
+        copy_source(self.fixture.root,source,before)
+        (source/'value.txt').write_text('1\n')
+        runner.s.update(final_context=True,status='CHECK',pending_import={
+            'source':'retained','before':before,'after':copy_manifest(source),
+            'files':['value.txt'],'invocation':'old'})
+        atomic_json(runner.journal.path/'reports/old.json',{'status':'completed','blockers':[]})
+        runner.direct=True
+        runner.c['execution']['mode']='direct'
+        runner.c['verification']['checks']=[
+            {'id':'pre','program':sys.executable,'args':['-c','raise SystemExit(1)'],
+             'cwd':'.','required':True,'timeout_minutes':1,'phases':['pre_final_review']},
+            {'id':'final','program':sys.executable,'args':['-c','pass'],
+             'cwd':'.','required':True,'timeout_minutes':1,'phases':['final_verify']}]
+        runner.reconcile_import()
+        with patch.object(runner,'invoke') as invoke:
+            state=run_guarded(runner)
+        self.assertEqual(state['status'],'NEEDS_SUPERVISOR')
+        self.assertEqual(state['next_phase'],'FINAL_REPAIR')
+        self.assertEqual([(c['check_id'],c['status']) for c in state['checks']],[('pre','failed')])
+        invoke.assert_not_called()
+        self.assertFalse((runner.journal.path/'completion.json').exists())
+
+    def test_reconciled_partial_import_requires_remaining_work(self):
+        from delivery.runner import copy_source, copy_manifest
+        from delivery.storage import files
+        from delivery.config import atomic_json
+        runner=self.runner
+        source=runner.journal.path/'partial'; source.mkdir(parents=True)
+        before=files(self.fixture.root); copy_source(self.fixture.root,source,before)
+        runner.s['pending_import']={'source':'partial','before':before,'after':copy_manifest(source),
+                                   'files':[],'invocation':'partial'}
+        atomic_json(runner.journal.path/'reports/partial.json',{'status':'partial','blockers':[]})
+        runner.reconcile_import()
+        self.assertEqual(runner.s['next_phase'],'REPAIR')
+        self.assertEqual(runner.s['completed_tasks'],[])

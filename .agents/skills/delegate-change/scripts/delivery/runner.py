@@ -804,9 +804,14 @@ class Runner:
                     if os.path.exists(temporary): os.unlink(temporary)
         report_path=self.journal.path/'reports'/(pending['invocation']+'.json')
         if report_path.exists():
-            self.s['feedback']={'report':read_json(report_path)}
-            self.s['next_phase']='CHECK'
-            self.s['after_check']='FINAL_REVIEW' if self.s.get('final_context') else 'REVIEW'
+            report=read_json(report_path)
+            final=self.s.get('final_context',False)
+            self.s['feedback']={'report':report}
+            partial=report['status']!='completed' or report.get('blockers')
+            self.s['next_phase']=('FINAL_REPAIR' if final else 'REPAIR') if partial else 'CHECK'
+            self.s['after_check']='PRE_FINAL_CHECK' if final else 'REVIEW'
+            if final:
+                self.s['final_repair_task']=None
         self.s.update(pending_import=None,writer_candidate=None,snapshot=snapshot(self.repo.root),
                       checks=[],review_snapshot=None,final_snapshot=None,inflight_phase=None)
         self.save()

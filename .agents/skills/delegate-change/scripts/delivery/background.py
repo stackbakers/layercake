@@ -39,7 +39,8 @@ def launch(repo,args,argv):
              *[value for value in argv if value!='--background'],'--_ready-file',str(ready)]
     fd=os.open(directory/'runner.log',os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
     with os.fdopen(fd,'wb') as stream:
-        child=subprocess.Popen(command,cwd=repo.root,stdin=subprocess.DEVNULL,
+        # CLI file arguments are relative to the caller, as in foreground mode.
+        child=subprocess.Popen(command,cwd=Path.cwd(),stdin=subprocess.DEVNULL,
                                stdout=stream,stderr=stream,start_new_session=True)
     deadline=time.monotonic()+10
     while time.monotonic()<deadline:
