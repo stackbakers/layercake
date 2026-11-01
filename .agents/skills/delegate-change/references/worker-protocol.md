@@ -139,3 +139,18 @@ required-check timeout capacity. Explicit final-repair increases recompute the
 coupled call reserve atomically; insufficient total limits remain an error.
 Earlier attached usage gaps survive mode changes. Partial writer reports return
 remaining work to the configured supervisor instead of qualifying a package.
+
+
+### Worker recovery and explicit prompt adoption
+
+The runner keeps its private umask; worker and check processes receive a child-only
+0022 umask so regeneration does not silently change ordinary source permissions.
+Private homes and evidence remain protected by their explicit private paths/modes.
+Writer snapshot-identity and changed-file-report errors receive bounded read-only
+report correction only after applicable source, scope and immutability guards.
+New Git-ignored regular artifacts are excluded from candidate/import comparison;
+existing files, nonignored additions and links remain strict. Legacy saved candidate
+manifests use the same classification without modifying retained source files.
+An explicit `resume --use-current-config` also adopts the current role prompts,
+backs up previous prompts privately and invalidates affected planning/evidence.
+Resume without that flag preserves the saved prompts and configuration.

@@ -294,3 +294,25 @@ class WireContractTests(unittest.TestCase):
         self.assertEqual(normalize_decision(normalized)['action'],'continue')
         normalized['action']='plan'
         with self.assertRaises(DeliveryError):normalize_decision(normalized)
+
+class PromptAdoptionTests(unittest.TestCase):
+    def test_explicit_current_config_adopts_prompts_with_backup_and_keeps_calls(self):
+        import test_agent_delivery as fixtures
+        from unittest.mock import patch
+        from delivery.config import atomic_json,SKILL,read_json
+        fixture=fixtures.DeliveryTests();fixture.setUp()
+        try:
+            runner=fixture.runner(); runner.s.update(status='INTERRUPTED')
+            runner.s['prompts']['implementer']='legacy prompt'
+            runner.s['counters']['calls']=14;runner.save()
+            atomic_json(fixture.repo.config_path,fixture.config)
+            def capture(actual,prepare=None):
+                prepare();return actual.s
+            with patch('delivery.cli.Runner.preflight'),patch('delivery.cli.run_guarded',side_effect=capture):
+                fixture.cli('resume','test-run','--use-current-config')
+            state=runner.journal.load()
+            self.assertEqual(state['prompts']['implementer'],(SKILL/'prompts/implementer.md').read_text())
+            self.assertEqual(state['counters']['calls'],14)
+            backups=list((runner.journal.path/'prompt-backups').glob('*.json'))
+            self.assertEqual(read_json(backups[0])['implementer'],'legacy prompt')
+        finally:fixture.doCleanups()

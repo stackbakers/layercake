@@ -197,3 +197,48 @@ print(json.dumps({'type':'turn.completed','usage':{}}))
         runner.reconcile_import()
         self.assertEqual(runner.s['next_phase'],'REPAIR')
         self.assertEqual(runner.s['completed_tasks'],[])
+
+    def test_semantic_report_repair_with_regeneration_and_late_ignored_artifact(self):
+        import os
+        from delivery.runner import copy_manifest
+        runner=self.runner; runner.direct=True; runner.c['execution']['mode']='direct'
+        (self.fixture.root/'.gitignore').write_text('.local/\nartifacts/\n')
+        from delivery.storage import snapshot
+        runner.s['snapshot']=snapshot(self.fixture.root)
+        code='''import json,sys,os
+from pathlib import Path
+t=json.loads(sys.stdin.read().rsplit('\\n',1)[-1])['task']
+writing=bool(t['write_scope'])
+if writing:
+ Path('value.txt').unlink(); Path('value.txt').write_text('1\\n')
+ Path('artifacts').mkdir(); Path('artifacts/run.log').write_text('running')
+r={'task_id':t['task_id'],'run_id':t['run_id'],'snapshot':t['base_snapshot'],'status':'completed','summary':'fixture','changed_files':[] if writing else ['value.txt'],'checks':[],'findings':[],'blockers':[],'acceptance':[{'criterion':c,'satisfied':True,'evidence':'read'} for c in t['acceptance_criteria']]}
+print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps(r)}}))
+print(json.dumps({'type':'turn.completed','usage':{}}))
+'''
+        old=os.umask(0o077)
+        try:
+            with patch.object(runner.adapters,'argv',return_value=[sys.executable,'-c',code]):
+                with self.assertRaises(ControlFailure) as caught: runner.invoke('implementer',runner.s['task'])
+                self.assertEqual(caught.exception.kind,'invalid-writer-report')
+                candidate=runner.s['writer_candidate']; source=runner.journal.path/candidate['source']
+                self.assertEqual((source/'value.txt').stat().st_mode&0o777,0o644)
+                (source/'artifacts/run.log').write_text('late output')
+                report=runner.recover_writer()
+            self.assertEqual(report['status'],'completed')
+            self.assertEqual((self.fixture.root/'value.txt').read_text(),'1\n')
+            self.assertEqual(runner.s['counters']['calls'],2)
+            self.assertEqual(runner.s['counters']['repairs'],0)
+        finally: os.umask(old)
+
+    def test_candidate_filter_preserves_existing_ignored_files_and_links(self):
+        from delivery.runner import candidate_manifest,copy_manifest
+        source=self.runner.journal.path/'candidate';source.mkdir(parents=True)
+        (self.fixture.root/'.gitignore').write_text('*.log\n')
+        (source/'old.log').write_text('original')
+        baseline=copy_manifest(source)
+        (source/'old.log').write_text('changed')
+        (source/'new.log').write_text('late')
+        (source/'link.log').symlink_to('old.log')
+        result=candidate_manifest(source,baseline,self.fixture.root)
+        self.assertIn('old.log',result);self.assertNotIn('new.log',result);self.assertIn('link.log',result)

@@ -104,6 +104,16 @@ def ignored_additions(root, before, after):
     return {os.fsdecode(n) for n in result.stdout.split(b'\0') if n}
 
 
+def candidate_manifest_from_saved(manifest, baseline, repo_root):
+    ignored=ignored_additions(repo_root,baseline,manifest)
+    return {name:entry for name,entry in manifest.items() if name not in ignored}
+
+
+def candidate_manifest(source, baseline, repo_root):
+    """Exclude only new Git-ignored regular artifacts; existing sources stay strict."""
+    return candidate_manifest_from_saved(copy_manifest(source),baseline,repo_root)
+
+
 class Runner:
     def __init__(self, repo, journal, state, sandbox=None, adapter_module=None):
         normalized = normalize_state(state)
@@ -337,9 +347,9 @@ class Runner:
             if not candidate or candidate['snapshot'] != self.s['snapshot']:
                 raise DeliveryError('BLOCKED: writer candidate snapshot conflict',5)
             retained = within(self.journal.path,candidate['source'])
-            if copy_manifest(retained) != candidate['manifest']:
+            if candidate_manifest(retained,before,self.repo.root) != candidate_manifest_from_saved(candidate['manifest'],before,self.repo.root):
                 raise DeliveryError('BLOCKED: preserved writer workspace changed',5)
-            copy_source(retained,source,candidate['manifest'])
+            copy_source(retained,source,candidate_manifest_from_saved(candidate['manifest'],before,self.repo.root))
         else:
             copy_source(self.repo.root, source, before)
         invocation_baseline = copy_manifest(source)
@@ -398,14 +408,14 @@ class Runner:
                            AGENT_DELIVERY_WORKER='1')
             self.s['subphase']='execute-worker'
             native = execute(command, source if self.direct else self.repo.root, prompt, timeout, env, self.start_process,
-                             on_output=self.output_progress,evidence_dir=self.journal.path/'evidence'/invocation,
+                             child_umask=0o022,on_output=self.output_progress,evidence_dir=self.journal.path/'evidence'/invocation,
                              evidence_metadata={'run_id':self.s['run_id'],'invocation':invocation,'role':role,
                                                 'snapshot':self.s['snapshot'],
                                                 'command_sha256':hashlib.sha256(json.dumps(command).encode()).hexdigest(),
                                                 'config_sha256':hashlib.sha256(json.dumps(self.c,sort_keys=True).encode()).hexdigest()})
         finally:
             if role=='implementer' and not report_only:
-                self.s['writer_candidate']['manifest']=copy_manifest(source)
+                self.s['writer_candidate']['manifest']=candidate_manifest(source,before,self.repo.root)
                 self.s['writer_candidate']['settled']=True
             self.s['active_process'] = None
             self.s['reserved_seconds'] = 0
@@ -456,7 +466,7 @@ class Runner:
             shutil.rmtree(work)
             return report
         if report['run_id'] != self.s['run_id'] or report['task_id'] != task['task_id'] or report['snapshot'] != task['base_snapshot']:
-            raise DeliveryError('EXECUTION_FAILED: Bericht gehört nicht zu Auftrag/Snapshot', 7)
+            raise ControlFailure('invalid-writer-report' if role=='implementer' else 'invalid-report','EXECUTION_FAILED: Bericht gehört nicht zu Auftrag/Snapshot')
         for finding in report['findings']:
             if finding['status'] != 'open' and not finding['resolution_evidence']:
                 raise DeliveryError('EXECUTION_FAILED: Befundauflösung ohne Evidenz', 7)
@@ -468,8 +478,7 @@ class Runner:
         if ignored:
             self.journal.event('ignored_worker_artifacts', invocation=invocation, files=sorted(ignored))
         modified = [n for n in modified if n not in ignored]
-        if sorted(set(report['changed_files']) - ignored) != modified:
-            raise DeliveryError('EXECUTION_FAILED: changed_files stimmt nicht mit Arbeitskopie überein', 7)
+        report_mismatch=sorted(set(report['changed_files']) - ignored) != modified
         if role != 'implementer' and modified:
             raise DeliveryError('EXECUTION_FAILED: lesende Rolle hat Dateien verändert', 7)
         for name in modified:
@@ -483,6 +492,11 @@ class Runner:
         if role == 'implementer':
             if sources_changed(source,self.s['obligation_index']):
                 raise DeliveryError('BLOCKED: worker changed authoritative requirements; candidate retained',5)
+        if report_mismatch:
+            atomic_json(home/'validation-error.json',{'kind':'changed-files-mismatch','actual':modified,'reported':report['changed_files']})
+            raise ControlFailure('invalid-writer-report' if role=='implementer' else 'invalid-report','EXECUTION_FAILED: changed_files stimmt nicht mit Arbeitskopie überein')
+        after={name:entry for name,entry in after.items() if name not in ignored}
+        if role == 'implementer':
             atomic_json(self.journal.path/'reports'/(invocation+'.json'),report)
             # Save import intent; a crash midway never replays a writing invocation.
             self.s['pending_import'] = {'invocation': invocation, 'files': modified,
@@ -563,7 +577,7 @@ class Runner:
                         result = self.broker_check(check, source, base, before, timeout, evidence_dir=attempt)
                     else:
                         result = execute(command, cwd, timeout=timeout, env=env, on_start=self.start_process,
-                                         on_output=self.output_progress,evidence_dir=attempt,
+                                         child_umask=0o022,on_output=self.output_progress,evidence_dir=attempt,
                                          evidence_metadata={'run_id':self.s['run_id'],'check_id':check['id'],
                                                             'snapshot':digest(before),
                                                             'command_sha256':hashlib.sha256(json.dumps(command).encode()).hexdigest(),
@@ -607,7 +621,7 @@ class Runner:
         env = {'PATH': os.defpath, 'HOME': str(base / 'home'), 'LANG': 'C.UTF-8'}
         result = execute([str(entrypoint)], base, prompt=request_text,
                          timeout=timeout, env=env, on_start=self.start_process,
-                         on_output=self.output_progress,evidence_dir=evidence_dir or self.journal.path/'evidence'/request['request_id'],
+                         child_umask=0o022,on_output=self.output_progress,evidence_dir=evidence_dir or self.journal.path/'evidence'/request['request_id'],
                          evidence_metadata={'run_id':self.s['run_id'],'check_id':check['id'],
                                             'snapshot':request['snapshot'],
                                             'command_sha256':hashlib.sha256(data).hexdigest(),
@@ -779,7 +793,7 @@ class Runner:
         if not all(key in pending for key in ('source','before','after')):
             raise DeliveryError('BLOCKED: legacy pending import needs explicit reconciliation; retained work preserved',5)
         source=within(self.journal.path,pending['source'])
-        if copy_manifest(source)!=pending['after']:
+        if candidate_manifest(source,pending['before'],self.repo.root)!=candidate_manifest_from_saved(pending['after'],pending['before'],self.repo.root):
             raise DeliveryError('BLOCKED: pending import source changed',5)
         current=files(self.repo.root)
         names=set(pending['files'])
@@ -823,13 +837,15 @@ class Runner:
         if alive(self.s.get('active_process')) or snapshot(self.repo.root)!=candidate['snapshot']:
             raise DeliveryError('BLOCKED: writer ownership/source conflict',5)
         retained=within(self.journal.path,candidate['source'])
-        manifest=copy_manifest(retained)
+        before=files(self.repo.root)
+        manifest=candidate_manifest(retained,before,self.repo.root)
+        saved=candidate_manifest_from_saved(candidate['manifest'],before,self.repo.root)
         if not candidate.get('settled',True):
             candidate.update(manifest=manifest,settled=True)
+            saved=manifest
             self.save()
-        if manifest!=candidate['manifest']:
+        if manifest!=saved:
             raise DeliveryError('BLOCKED: preserved writer edits changed',5)
-        before=files(self.repo.root)
         ignored=ignored_additions(self.repo.root,before,manifest)
         for name in changed(before,manifest):
             if name in ignored: continue
@@ -848,8 +864,10 @@ class Runner:
             recovery['boundaries'][boundary]=attempts+1
             self.save()
             try:
-                return self.invoke('implementer',candidate['task'],final=final,report_only=True,
-                                   context={'report_repair_attempt':attempts+1})
+                diagnostic=self.journal.path/'homes'/candidate['invocation']/'validation-error.json'
+                context={'report_repair_attempt':attempts+1}
+                if diagnostic.is_file(): context['validation_error']=read_json(diagnostic)
+                return self.invoke('implementer',candidate['task'],final=final,report_only=True,context=context)
             except ControlFailure as exc:
                 if exc.kind!='invalid-writer-report': raise
 

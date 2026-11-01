@@ -232,6 +232,13 @@ def resume(repo, args):
                     value.get('review', {}).pop('final_repair_max', None)
                 if previous_config.get('supervisor',{}).get('mode') == 'attached':
                     s['cost_gap'] = s.get('cost_gap') or 'earlier attached supervisor usage is unmeasured'
+                prompts={role:(SKILL/'prompts'/(role.replace('_','-')+'.md')).read_text() for role in c['roles']}
+                if prompts!=s['prompts']:
+                    backup='prompt-backups/'+uuid.uuid4().hex+'.json'
+                    atomic_json(journal.path/backup,s['prompts'])
+                    s['prompts']=prompts
+                    journal.event('prompts_adopted',backup_path=backup)
+                    invalidated=True
                 s['config'] = c; runner.c = c
                 runner.direct=c['execution'].get('mode','sandbox')=='direct'
                 invalidated = invalidated or previous_config != next_config

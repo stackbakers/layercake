@@ -32,7 +32,7 @@ def terminate(process, grace=1):
     process.wait()
 
 
-def execute(argv, cwd, prompt='', timeout=60, env=None, on_start=None, evidence_dir=None, evidence_metadata=None, on_output=None):
+def execute(argv, cwd, prompt='', timeout=60, env=None, on_start=None, evidence_dir=None, evidence_metadata=None, on_output=None, child_umask=None):
     started = time.monotonic()
     output = {'stdout': bytearray(), 'stderr': bytearray()}
     status = 'completed'
@@ -43,7 +43,8 @@ def execute(argv, cwd, prompt='', timeout=60, env=None, on_start=None, evidence_
         stdin.seek(0)
         try:
             process = subprocess.Popen(argv, cwd=cwd, stdin=stdin, stdout=subprocess.PIPE,
-                                       stderr=subprocess.PIPE, env=env, shell=False, start_new_session=True)
+                                       stderr=subprocess.PIPE, env=env, shell=False, start_new_session=True,
+                                       umask=-1 if child_umask is None else child_umask)
         except BaseException:
             if evidence:
                 evidence.finish('spawn-failed',None,time.monotonic()-started)
