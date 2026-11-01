@@ -62,11 +62,14 @@ RUN set -eu; \
 # - D-Bus session tooling for private-bus fixtures.
 # - python3-gi/gir1.2-glib-2.0 (Gio) and GJS for desktop-related checks.
 # - zip/unzip for archive helpers.
+# - qemu-utils and genisoimage for VM provisioning test fixtures.
 
 USER root
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
     build-essential \
+    qemu-utils \
+    genisoimage \
     python3-pip \
     python3-venv \
     libimage-exiftool-perl \
