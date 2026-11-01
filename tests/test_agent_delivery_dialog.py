@@ -1,5 +1,6 @@
 """Channel races, authorization, durable waiting and independent digest delivery."""
 import concurrent.futures
+import os
 import sys
 import tempfile
 import time
@@ -9,7 +10,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / '.agents/skills/delegate-change/scripts'))
 from delivery.dialog import Mailbox, Telegram, incoming, flush, wait, command
-from delivery.config import DeliveryError
+from delivery.config import DeliveryError, atomic_json, read_json
 from delivery.cli import parser
 
 
@@ -247,6 +248,62 @@ class DialogTests(unittest.TestCase):
                 command(SimpleNamespace(data=Path(self.temp.name)), SimpleNamespace(dialog_operation='serve'))
         self.assertEqual(api.call.call_count, 2)
         self.assertEqual(wait(self.box, q['id'])['option'], 1)
+
+    def legacy_snapshot(self, saved_at):
+        state = read_json(self.box.path)
+        for key in ('seen_updates', 'last_update_at', 'legacy_cursor'):
+            state.pop(key, None)
+        atomic_json(self.box.path, state)
+        os.utime(self.box.path, (saved_at, saved_at))
+
+    def test_upgrade_preserves_legacy_tool_buffer_and_acknowledges_old_cursor(self):
+        from types import SimpleNamespace
+        self.pair()
+        with self.box.edit() as s:
+            s.update(offset=21, interval=5)
+        self.box.event('Tool completed after command', tool=True)
+        before = read_json(self.box.path)
+        self.legacy_snapshot(time.time())
+        update = {'update_id': 20, 'message': {'date': int(time.time()) - 10,
+                  'text': '/tools 5', 'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}}
+        api = Mock()
+        def poll(method, **kwargs):
+            if api.call.call_count == 1:
+                self.assertEqual(kwargs['offset'], 0)
+                return [update]
+            self.assertEqual(kwargs['offset'], 21)
+            raise KeyboardInterrupt
+        api.call.side_effect = poll
+        with patch.dict('os.environ', {'AGENT_DELIVERY_TELEGRAM_TOKEN': 'test'}), \
+                patch('delivery.dialog.Telegram', return_value=api):
+            with self.assertRaises(KeyboardInterrupt):
+                command(SimpleNamespace(data=Path(self.temp.name)), SimpleNamespace(dialog_operation='serve'))
+        restarted = Mailbox(Path(self.temp.name))
+        incoming(restarted, update)
+        with restarted.edit() as s:
+            self.assertEqual(s['tools'], before['tools'])
+            self.assertEqual(s['last_digest'], before['last_digest'])
+            self.assertEqual(s['offset'], 21)
+            self.assertEqual(s['outbox'], [])
+            self.assertEqual(s['legacy_cursor']['offset'], 21)
+
+    def test_upgrade_of_idle_legacy_mailbox_accepts_new_lower_id(self):
+        self.pair()
+        q = self.box.ask('run', 'Question', ['One'])
+        with self.box.edit() as s:
+            s['offset'] = 1000001
+        self.legacy_snapshot(time.time() - 8 * 86400)
+        restarted = Mailbox(Path(self.temp.name))
+        # A local write during upgrade must not replace the original time fence.
+        restarted.event('Resuming attached session')
+        update = {'update_id': 500000, 'message': {'date': int(time.time()),
+                  'text': '/answer ' + q['id'] + ' 1',
+                  'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}}
+        incoming(restarted, update)
+        self.assertEqual(wait(restarted, q['id'])['option'], 1)
+        with restarted.edit() as s:
+            self.assertEqual(s['offset'], 500001)
+            self.assertLess(s['legacy_cursor']['saved_at'], time.time() - 7 * 86400)
 
     def test_cli_accepts_dialog_operations(self):
         args = parser().parse_args(['dialog', 'ask', '--run-id', 'run', '--text', 'Question', '--option', 'One'])

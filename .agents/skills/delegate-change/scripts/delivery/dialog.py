@@ -28,6 +28,14 @@ class Mailbox:
                 'verbosity': 'normal', 'last_digest': time.time(), 'offset': 0,
                 'last_update_at': None, 'seen_updates': []}
             original = json.dumps(state, sort_keys=True) if self.path.exists() else None
+            if 'seen_updates' not in state:
+                # Older mailboxes know a cursor, but no individual updates. Keep
+                # that watermark together with the original snapshot time; a
+                # newly generated lower ID must still pass after a sequence reset.
+                state['legacy_cursor'] = {'offset': state['offset'],
+                                          'saved_at': self.path.stat().st_mtime}
+                state['seen_updates'] = []
+                state['last_update_at'] = None
             yield state
             if json.dumps(state, sort_keys=True) != original:
                 atomic_json(self.path, state)
@@ -118,6 +126,12 @@ def incoming(box, update):
         # across crashes before the next getUpdates acknowledges the cursor.
         s['seen_updates'] = (s.get('seen_updates', []) + [fingerprint])[-1024:]
         s['last_update_at'] = time.time()
+        legacy = s.get('legacy_cursor')
+        if (legacy and update['update_id'] < legacy['offset'] and
+                message.get('date', 0) <= legacy['saved_at']):
+            # Fingerprint the replay, without changing its already committed
+            # effects/cursor. The next poll can acknowledge the old watermark.
+            return
         # Effects, queued acknowledgement and cursor commit together, without I/O.
         s['offset'] = update['update_id'] + 1
         if chat.get('type') != 'private' or not user.get('id') or not text:
