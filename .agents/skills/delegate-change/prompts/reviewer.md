@@ -5,3 +5,7 @@ Befunde gemeinsam: stabile ID, Schwere, betroffene Stelle, Anforderungsbezug und
 Stilwünsche sind keine blockierenden Fehler. Gib bei unzureichender Evidenz Unsicherheit an.
 Prüfe Folgeänderungen auf Fehlerbehebung und neue Nebenwirkungen, ohne grundlos das gesamte
 Repository erneut zu lesen. Verweise im Bericht auf genau den geprüften Snapshot.
+
+Lies die eingefrorenen Originalanforderungen unter `evidence.original_assignment`.
+Aktuelle Checkboxen oder Änderungen an Spezifikationen sind keine Freigabe.
+Prüfe gegen den ursprünglichen Auftrag und die gebundene Prüfevidenz.

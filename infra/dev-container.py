@@ -257,7 +257,7 @@ def up(recreate=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('up', 'check-host', 'build', 'stop', 'down', 'config', 'shell', 'tmux'))
+    parser.add_argument('action', choices=('up', 'check-host', 'build', 'rebuild', 'stop', 'down', 'config', 'shell', 'tmux'))
     parser.add_argument('--recreate', action='store_true')
     args = parser.parse_args()
     try:
@@ -269,6 +269,8 @@ def main():
             service = project.read_devcontainer(ROOT)['service']
             if args.action == 'build':
                 compose('build', service)
+            elif args.action == 'rebuild':
+                compose('build', '--no-cache', service)
             elif args.action == 'stop':
                 compose('stop', service)
             elif args.action == 'down':

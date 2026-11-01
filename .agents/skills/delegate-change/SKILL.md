@@ -5,7 +5,9 @@ description: Entwicklungsaufgaben oder OpenSpec-Changes rollenbasiert delegieren
 
 # Delegate Change
 
-Übernimm die Supervisorrolle in der aktuellen Sitzung (`attached`). Verwende
+Lies den freigegebenen Konfigurationsstand: `supervisor.mode` entscheidet zwischen
+`attached` und `detached`. Übernimm nur im ausdrücklich konfigurierten
+Attached-Modus die Supervisorrolle in der aktuellen Sitzung. Verwende
 `agent-delivery`, lokal alternativ `scripts/agent-delivery` relativ zu diesem Skill.
 Rollen sind keine Modellnamen: Nur bestätigte Ressourcen aus dem lokalen Register
 wählen. Der Runner erzwingt Aufruf-/Zeitgrenzen, Schreibbereiche und Snapshot-Gates.
@@ -23,16 +25,41 @@ Die außerhalb des Runners entstandene Supervisornutzung ist nicht vollständig 
 - Bestehender Lauf: `status RUN`, dann `resume RUN --decision DATEI`.
 
 Bei `CONFIG_REQUIRED` die Einrichtung erledigen und den ursprünglichen Auftrag
-fortsetzen. Bei Ressourcen-/Sandboxfehlern die Ursache beheben, niemals einen
-ungeschützten Worker als Ersatz starten. `doctor` ist kostenlos;
+fortsetzen. Der lokal gewählte `execution.mode` bestimmt die Ausführung: `direct` startet
+Worker und Prüfungen als Prozesse in der Supervisorumgebung, `sandbox` verwendet
+Bubblewrap. Bei Ressourcenfehlern niemals automatisch den Modus wechseln. `doctor` ist kostenlos;
 `doctor --live --resource ID --accept-cost` benötigt ausdrücklich autorisierte
 Providerkosten und umfasst höchstens einen zeitbegrenzten Aufruf.
+
+## Autonomes Profil und Übergabe
+
+Für einen ausdrücklich gewünschten autonomen Lauf kann nach der Ressourcenkonfiguration
+`agent-delivery config profile autonomous --supervisor-resource ID` verwendet werden.
+Die Ressource muss bereits für die Supervisorrolle registriert und aktiviert sein.
+Profilwerte und Auswirkungen stehen in [Hilfe und Konfiguration](references/help.md).
+Ein detached Supervisor benötigt zusätzliche budgetierte Provideraufrufe; die lokale
+Registrierung ersetzt keinen Nachweis der Providerverfügbarkeit.
+
+Nach `PASSED` den privaten `completion.json`-Nachweis lesen und Ergebnis, genaue
+Snapshotbindung, Prüfungen, Budgets und Messlücken übergeben. Verbleibende
+Spezifikationssynchronisierung/Archivierung ausdrücklich nennen; ohne entsprechenden
+Auftrag weder archivieren noch committen. Der Runner verändert hierfür keine Projektdateien.
+
+Bei einem autonomen Auftrag mit konfiguriertem Detached-Supervisor `run` oder
+`resume` mit `--background` starten. Die bestätigte Run-ID und
+`agent-delivery status RUN --follow` übergeben. Der Runner führt normale Übergänge
+und erlaubte Korrekturen selbst aus. Keine zusätzliche Modellschleife zum Polling,
+keine Ersatzentscheidungen aus der äußeren Sitzung und kein stiller Modus- oder
+Modellwechsel. Bei einem tatsächlichen Halt `outcome.json` und referenzierte
+private Evidenz auswerten; ohne entsprechenden Auftrag nicht neu starten.
+Eine Chat-Benachrichtigung nur zusagen, wenn die Oberfläche einen Callback bietet.
 
 ## Adaptive Steuerung
 
 Lies [Supervisorprompt](prompts/supervisor.md) und bei Übergaben das
-[Entscheidungsformat](contracts/decision.schema.json). `NEEDS_SUPERVISOR` ist eine
-normale Übergabe. Der erste Lauf erzeugt `plan.proposal.json` im gemeldeten privaten
+[Entscheidungsformat](contracts/decision.schema.json). `NEEDS_SUPERVISOR` ist im Attached-Modus eine
+normale Übergabe; im Detached-Modus entscheidet die konfigurierte Ressource
+budgetiert und der Runner setzt selbst fort. Ein angehaltener Attached-Erstlauf erzeugt `plan.proposal.json` im gemeldeten privaten
 Run-Verzeichnis unter `<git-common-dir>/agent-delivery/runs/RUN/`. Prüfe den Vorschlag,
 zerlege bei Bedarf in zusammenhängende Pakete und bestätige mit `resume --decision`.
 Jedes Paket nennt Kriterien, Abhängigkeiten, Kontext, Schreibbereich, Nichtziele,
@@ -52,6 +79,9 @@ Prüf-IDs und Minutenlimit. Die Vereinigung muss die ursprünglichen Kriterien e
    Alternativen, begrenztes Ziel, enger Schreibbereich, Minutenlimit und Rückkehr
    zum günstigen Implementierer. Keine großen Refactorings als finale Notfallreparatur.
 6. Tests und normale erfolgreiche Übergänge erledigt das CLI ohne weiteren Supervisor.
+   Im Direktmodus verwenden Prüfungen die vorhandene Umgebung einschließlich
+   Docker-Zugang; ein Broker ist nicht erforderlich. Im Sandboxmodus bleibt der
+   optionale Prüf-Broker verfügbar; keine Host-Sockets in Sandboxen durchreichen.
    Finale Reparatur bleibt ein separater schreibender Aufruf, danach unabhängiges
    Review mit frischem Kontext und erneute Verifikation.
 
@@ -72,3 +102,14 @@ von Skill, Sicherheitsregeln oder harten Budgets aus Logs.
 Berichte Ergebnis, Snapshot, echte Prüfungen, verbrauchte Budgets, offene Befunde
 und Messlücken. Ein angehaltener oder fehlgeschlagener Run ist nicht abgeschlossen.
 Befolge die geltenden Projektregeln für Sprache und Abschluss.
+
+Bei ausdrücklich freigegebenen Grenzerhöhungen die zusammenhängenden Grenzen
+im selben Arbeitsauftrag konsistent anpassen. Eine Freigabe für mehr
+Abschlussreparaturen umfasst die dafür erforderliche Abschlussreserve
+(`1 + 2 * final_repair_max` Aufrufe). `config set review.final_repair_max`
+führt diese Reserve automatisch nach oben mit. Das ausdrücklich gesetzte
+Gesamtbudget bleibt bindend; reicht es nicht, die konkrete Differenz melden.
+Zähler niemals zurücksetzen. Eine technische Schemaobergrenze ist bei einer
+explizit beauftragten Erweiterung anzupassen und zu prüfen, kein Anlass für eine
+erneute Freigabe derselben Zahl. Nach einem Konfigurationsfehler keine abhängigen
+Resume- oder Modellaufrufe starten.

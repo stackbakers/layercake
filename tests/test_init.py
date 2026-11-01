@@ -98,6 +98,7 @@ class InitTests(unittest.TestCase):
         prefix = ['compose', '-f', str(self.root / 'base.yml'), '-f',
                   str(self.root / '.devcontainer/override.yml')]
         for target, suffix in {'build': ['build', 'actual-dev'], 'stop': ['stop', 'actual-dev'],
+                               'rebuild': ['build', '--no-cache', 'actual-dev'],
                                'config': ['config', '--quiet'], 'down': ['down']}.items():
             with self.subTest(target=target):
                 subprocess.run(['make', target], cwd=self.root, env=env, text=True,

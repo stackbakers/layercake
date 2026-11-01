@@ -30,6 +30,7 @@ def main():
     parser.add_argument('--skill', type=Path, default=Path('/opt/agent-delivery/skill'))
     args = parser.parse_args()
     sys.path.insert(0, str(args.skill.resolve() / 'scripts'))
+    from delivery import adapters
     from delivery.process import Sandbox, execute
     sandbox = Sandbox()
     diagnostics = sandbox.diagnose()
@@ -45,6 +46,8 @@ def main():
         (root / 'original').write_text('preserve')
         (source / 'allowed').mkdir()
         (source / 'forbidden').write_text('preserve')
+        (root / 'node_modules').mkdir()
+        (root / 'node_modules/fixture').write_text('dependency')
         env = {'PATH': os.environ.get('PATH', os.defpath), 'DISABLE_AUTOUPDATER': '1',
                'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}
         def run(name, argv, writable=(), checks=False, expect=0):
@@ -60,6 +63,19 @@ def main():
         run('implementer-outside-scope-denied', python('from pathlib import Path; Path("forbidden").write_text("bad")'), ('allowed',), expect=1)
         run('checks-can-write-copy', python('from pathlib import Path; Path("build-output").write_text("ok")'), checks=True)
         check_network_isolation(run, python)
+        run('dependencies-readable', python('from pathlib import Path; assert Path("node_modules/fixture").read_text() == "dependency"'))
+        for name, writable, checks in [('reviewer', (), False), ('implementer', ('.',), False), ('checks', (), True)]:
+            run(name + '-dependencies-read-only', python('from pathlib import Path; Path("node_modules/injected").write_text("bad")'), writable, checks, expect=1)
+        for harness, flag, filename in [('codex', '--output-schema', 'report.schema.json'),
+                                        ('deepseek-harness', '--patch', 'delivery.patch.json')]:
+            resource = {'harness': harness, 'model_id': 'smoke-fixture', 'availability': 'ready', 'reasoning': None}
+            argv = adapters.argv(resource, 'implementer', home, schema={'type': 'object'})
+            expected = json.loads((home / filename).read_text())
+            # Read the real adapter's argument, without starting a provider call.
+            path = argv[argv.index(flag) + 1]
+            run(harness + '-adapter-file-readable', python(
+                'import json; from pathlib import Path; assert json.loads(Path('
+                + repr(path) + ').read_text()) == ' + repr(expected)))
         run('host-socket-hidden', python('from pathlib import Path; assert not Path("/var/run/docker.sock").exists(); assert not Path("/var/run/docker-host.sock").exists()'))
         for binary, help_args in (('codex', ['exec', '--help']), ('claude', ['--help']), ('dsh', ['--profile', 'headless', '--help'])):
             path = shutil.which(binary)

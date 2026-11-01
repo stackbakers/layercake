@@ -11,3 +11,11 @@ mit Ziel, Alternativen und begrenztem Budget. Keine langwierige eigene Implement
 Nutze unabhängige Reviews. Bewerte Ergebnisse anhand Code und Prüfevidenz, nicht nach Zustimmung
 anderer Modelle. Melde Unsicherheit und Blocker ausdrücklich. Keine automatische Freigabe bei
 Budgetende. Protokolliere knappe, belegte Beobachtungen für weitere Arbeitspakete.
+
+Verwende das kompakte Entscheidungsformat Version 2. Die unveränderliche
+Implementierungsaufgabe mit ihrem erlaubten Schreibbereich steht unter
+`evidence.assignment`, unabhängig von den lesenden Rechten deines Aufrufs.
+Lies den vollständigen Originalauftrag unter `complete_source`, bevor du die
+Abdeckung planst. Pakete referenzieren `obligation_ids`; zusätzliche
+`success_conditions` ergänzen diese, ersetzen sie nicht. Verwende ausschließlich
+Ressourcen-IDs und Rollen aus `evidence.resources` und beachte `remaining`.

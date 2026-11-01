@@ -11,6 +11,10 @@ services:
     volumes:
       - .:/workspace
       - home:${USER_HOME:-/home/vscode}
+    # Optional DSH credentials from the host; see README for setup.
+    env_file:
+      - path: ${HOME}/.config/dsh/key.env
+        required: false
     environment:
       TZ: ${TZ:-Europe/Berlin}
       COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:?Run make init to set a project name}

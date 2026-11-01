@@ -85,9 +85,55 @@ weitere Aufrufe werden bei unbekanntem Verbrauch im Geldmodus blockiert. Schätz
 können überschritten werden. strict_cost wird bei diesen Adaptern abgelehnt: keine
 nachweislich vollständige harte Providerobergrenze; attached Nutzung ist zusätzlich
 außerhalb der Messung. Kein stilles Downgrade. Zeitlimits begrenzen auch interne
-Toolschleifen; die gepinnten Headless-CLIs bieten keinen einheitlichen Turn-Zähler.
+Toolschleifen; die unterstützten Headless-CLIs bieten keinen einheitlichen Turn-Zähler.
 
 ## Prüfungen, Isolation und Resume
+
+### Infrastrukturprüfungen über einen Broker
+
+Standard bleibt `executor: "sandbox"` (auch bei fehlendem Feld). Für einen Check,
+der einen separat isolierten Docker-/CI-Executor benötigt, kann der Betreiber
+`executor: "broker"` wählen. Dazu ist `verification.broker` mit absolutem
+`program` außerhalb des Repositorys und dessen `sha256` erforderlich. Broker und
+betroffene Checkdefinitionen müssen in der lokalen Zustimmungskonfiguration stehen;
+eine Teamdatei allein kann sie nicht aktivieren. `config show` zeigt auch noch
+nicht freigegebene oder derzeit nicht verfügbare Broker. `config --file DATEI
+--accept-defaults` beziehungsweise der Setup-Dialog können die lokale Freigabe
+erteilen; normale `config set`-Änderungen erteilen sie nicht nebenbei.
+`config validate` und Ausführung prüfen weiterhin die vollständige Freigabe.
+Bestehende Runs übernehmen diese
+Änderung erst bewusst mit `resume --use-current-config` und Neuplanung.
+
+Der Broker ist ein **vertrauenswürdiges, separat installiertes Programm**, kein
+Repository-Skript. Er läuft außerhalb der Worker-Sandbox mit den Rechten des
+Runner-Benutzers. Der Runner kopiert die exakt freigegebenen Einstiegspunktbytes
+in sein privates Check-Verzeichnis und startet sie ohne Provider-Credentials,
+Docker-Umgebungsvariablen oder Shellinterpolation. Abhängigkeiten/Interpreter des
+Brokers gehören zur vom Betreiber verwalteten Vertrauensbasis. Diese Option ist
+keine Freigabe für beliebigen Hostcode, privilegierte Docker-Aktionen oder Live-
+Wartung. Es wird niemals automatisch ein Broker aus einem Projekt generiert.
+
+Der Einstiegspunkt erhält ein JSON-Objekt über stdin: `version: 1`, `request_id`,
+`run_id`, `snapshot`, `source` (private Quellkopie), `manifest`, die vollständige
+`check`-Definition und `timeout_seconds`. Er muss den Eingabesnapshot prüfen,
+das konfigurierte Programm samt Argumenten ausschließlich im eigenen isolierten
+Test-Executor ausführen und dessen Ergebnisse prüfen. **Kein `make` oder anderes
+Projektprogramm auf dem Host ausführen und keinen Host-Docker-Socket in Worker
+oder unkontrollierte Tests durchreichen.** Er darf nur eigene Testressourcen
+anlegen/bereinigen. Die konkrete Anbindung und nachprüfbare Testberichte gehören
+zum abgeleiteten Projekt; das Template bringt keinen PatentFlow-Adapter mit.
+
+stdout enthält genau einen Beleg gemäß `contracts/check-receipt.schema.json`:
+`version`, identische `request_id`, `snapshot`, `check_id`, `status` und
+`evidence_sha256` (Digest der vom Broker geprüften, dauerhaft aufbewahrten
+Testnachweise). Nur Exit 0, vollständiger gültiger Beleg, passende Bindung und
+`status: "passed"` können bestehen. Der Hash allein beweist keinen Testlauf;
+die Ausführung und Prüfung der Nachweise ist Teil des vertrauenswürdigen Brokers.
+Zeit-/Ausgabelimits und die Snapshot-Prüfung des Originals gelten weiterhin.
+Der Runner bewahrt Beleg und Broker-/Request-/Response-Digests privat unter
+`check-evidence/` auf; er übernimmt keine beliebigen Modellberichte als Nachweis.
+Ein Brokerfehler führt zu einem fehlgeschlagenen Check, niemals zum lokalen Fallback.
+
 
 Checks: id, program, args, cwd (relativ), required, timeout_minutes. Programme plus
 Argumentarrays; keine Shellinterpolation. Explizite Shellskripte müssen im Setup
@@ -100,7 +146,8 @@ nur mit expliziter Supervisorentscheidung und Erklärung.
 Agenten arbeiten in Kopien des Snapshots, reguläre Rollen lesen nur. Bubblewrap setzt
 Schreibbereiche als Mountgrenzen durch, versteckt Host-Sockets/Home, verwendet eigene
 PID-/User-Namespaces und entzieht Capabilities. Es gibt keinen ungeschützten Fallback.
-Tests laufen ohne Provider-Credentials und Netzwerk in eigenen beschreibbaren Kopien.
+Lokale Sandbox-Tests laufen ohne Provider-Credentials und Netzwerk in eigenen
+beschreibbaren Kopien; ein expliziter Broker verwendet seinen separat isolierten Executor.
 Nur validierte Implementiereränderungen innerhalb des Bereichs werden übernommen;
 externe Edits am Original verhindern die Übernahme. Neue Symlinks und Submodule werden
 abgelehnt. Abhängigkeiten in node_modules sind lesbar. Andere ignorierte Build-Artefakte
@@ -127,3 +174,148 @@ Commits, Pushes, Merges oder Deployments, unabhängig von importierten Permissio
 Exitcodes: 0 Verwaltung/PASSED, 2 Eingabe/Konfiguration, 3 CONFIG_REQUIRED,
 4 RESOURCE_UNAVAILABLE, 5 BLOCKED/NEEDS_SUPERVISOR, 6 BUDGET_EXHAUSTED,
 7 EXECUTION_FAILED, 130 CANCELLED/INTERRUPTED.
+
+## Direkte Ausführung im Entwicklungscontainer
+
+Für einen vertrauenswürdigen Entwicklungscontainer kann `execution.mode` lokal
+auf `direct` gesetzt werden. Worker und Prüfungen laufen dann als normale Prozesse
+mit den Umgebungsvariablen des Supervisors, einschließlich Docker-Zugang und
+Netzwerk. Codex nutzt den YOLO-Schalter, Claude `bypassPermissions`; DeepSeek läuft
+ohne zusätzliche äußere Sandbox mit dem vorhandenen Headless-Profil. Ein separater
+Docker-Daemon oder Prüf-Broker ist dafür nicht erforderlich. Vorhandene Regeln zum
+Schutz laufender Dienste gelten weiterhin.
+
+```sh
+.agents/skills/delegate-change/scripts/agent-delivery config set execution.mode '"direct"'
+```
+
+Die Einstellung benötigt lokale Zustimmung; eine Teamdatei allein aktiviert sie
+nicht. `execution.mode: "sandbox"` bleibt der kompatible Standard und kann weiterhin
+gewählt werden. Bestehende gespeicherte Läufe übernehmen Änderungen mit
+`resume --use-current-config` und erneuter Planung. Prüfungen mit bisherigem
+`executor: "broker"` müssen bei der Umstellung auf `"sandbox"` (den lokalen
+Standardexecutor) umgestellt werden; im Direktmodus wird dieser direkt ausgeführt.
+
+Worker bearbeiten weiterhin eigene Quellkopien mit eigenem Git-Snapshot und erhalten einen eigenen
+Harness-Home mit Anmeldedaten. Vorhandene `node_modules` werden einschließlich paketlokaler Abhängigkeiten in
+die Quellkopie kopiert; Workspace-Links verweisen auf deren Paketquellen. Das
+benötigt zusätzlichen Speicher und Kopierzeit. Explizite Broker-Prüfungen erhalten
+weiterhin ausschließlich die manifestierten Quelldateien. Änderungen werden
+vor dem Import gegen Schreibbereiche und Berichte geprüft. Diese Prüfungen sind
+keine Dateisystem-Isolation: Direktprozesse können auf andere für den Supervisor
+erreichbare Dateien und Dienste zugreifen. Lesende Rollen werden nachträglich auf
+Änderungen ihrer Quellkopie geprüft. Frische Arbeitskopien bedeuten frische
+Harness-Sitzungen im Direktmodus. Budgets, unabhängige Reviews und Snapshot-Gates
+bleiben aktiv. `doctor` benötigt bei lokal gewähltem Direktmodus kein Bubblewrap.
+
+## Autonomieprofil und Abschluss
+
+`agent-delivery config profile autonomous --supervisor-resource ID` aktiviert
+explizit einen registrierten, aktivierten Supervisor für `detached`. Das Profil
+setzt 80 Gesamtaufrufe einschließlich Supervisor, 48 Stunden Gesamtlaufzeit,
+60 Minuten pro Aufruf, 16 Abschlussaufrufe und 12 Stunden Abschlussreserve,
+15 reguläre Reparaturen und maximal 5 Abschlussreparaturen. Ressourcen, Prüfungen,
+Ausführungsmodus und Berechtigungen bleiben erhalten. Der Aufruf ersetzt diese
+Budgetwerte auch bei zuvor höheren Werten; vor Ausführung `config show` prüfen.
+Es werden keine Provideraufrufe gestartet; aktive Runs behalten ihre Konfiguration.
+Die zusätzlichen Reserveaufrufe berücksichtigen Supervisorentscheidungen zwischen
+Abschlussreparatur und unabhängigem Review. Infrastrukturblocker und wiederkehrende
+Fehler bleiben Gründe für einen Stopp, nicht für schwächere Prüfungen.
+
+Beim Workerimport werden ausschließlich neue, nach den Git-Regeln des ursprünglichen
+Checkouts ignorierte reguläre Dateien verworfen und als `ignored_worker_artifacts`
+protokolliert. Vorhandene Dateien, Symlinks und nicht ignorierte Dateien unterliegen
+weiterhin dem vollständigen Manifest- und Schreibbereichsabgleich. Ignorierte Dateien,
+die bewusst geliefert werden sollen, müssen zuerst in die versionierte Ausgangsbasis
+aufgenommen werden. Es gibt keine globale Ausnahme für generierte Quelldateien.
+
+Nach erfolgreicher finaler Verifikation entsteht privat im Run-Verzeichnis
+`completion.json`: Snapshot, finale Prüfnachweise, Review, Zähler, Zeitbudget und
+Messlücken sowie verbleibende Lifecycle-Schritte. Der Nachweis zertifiziert nur diesen
+Snapshot und ersetzt weder die Spezifikationssynchronisierung noch die Archivierung.
+Projektdateien werden dadurch nicht geändert. Den Nachweis bei der Übergabe auswerten
+und bei Bedarf in die Projektdokumentation übernehmen.
+
+### Codex-Entscheidungsschema
+
+Der Codex-Adapter übersetzt optionale Objektfelder rekursiv in erforderliche,
+nullable Felder für Structured Output. Bei Supervisorentscheidungen werden die
+`null`-Platzhalter ausschließlich für ursprünglich optionale Felder entfernt,
+bevor der unveränderte interne Entscheidungsvertrag validiert wird. Erforderliche
+Felder und unbekannte Schlüssel bleiben streng geprüft. Andere Harnesses erhalten
+weiterhin das ursprüngliche Schema.
+
+## Dauerhafter autonomer Start
+
+`supervisor.mode` bestimmt attached oder detached. Für einen konfigurierten
+detached Supervisor startet `agent-delivery run --change ID --background` genau
+einen Runner in einer eigenen Prozesssitzung. Die Rückgabe enthält die Run-ID und
+die bestätigte Prozessidentität nach Übernahme des Repository-Locks.
+`agent-delivery resume RUN --use-current-config --background` verwendet denselben
+Mechanismus. Ohne `--background` läuft der Runner im Vordergrund. Attached-Modus
+mit `--background` wird abgewiesen.
+
+`agent-delivery status RUN` und `agent-delivery status RUN --follow` benötigen
+keinen Modellaufruf. Sie zeigen Phase, Vorbereitung/Ausführung, Rolle/Prüfung,
+Heartbeat, letzte Ausgabe, Budget und Prozessidentität. Ein Heartbeat belegt
+Leben, keinen fachlichen Fortschritt. Das Ende eines Status-Clients stoppt den
+Runner nicht. Nach Containerverlust oder ausdrücklichem Abbruch erfolgt kein
+selbsttätiger Neustart: zunächst erhaltene Prozesse und Importzustände prüfen.
+
+Private `outcome.json`-Dateien dokumentieren jeden regulären Halt samt Ursache,
+Restarbeit und nächstem Schritt. `completion.json` entsteht ausschließlich für
+den erfolgreich geprüften Snapshot und verweist auf dieselbe Ergebnisgeneration.
+Ein laufendes oder wiederaufgenommenes Ergebnis qualifiziert keinen früheren
+Erfolgsnachweis. Ohne Callback der aufrufenden Oberfläche gibt es keine Zusage
+für eine selbsttätige Chat-Benachrichtigung; Status und Ergebnis bleiben lesbar.
+
+## Explizite Prüfphasen
+
+Eine Prüfung kann `phases: ["package", "pre_final_review", "final_verify"]`
+auswählen. Ohne Feld bleiben die bisherigen Grenzen erhalten: Paketprüfung und
+frische finale Verifikation. Eine ausdrücklich übernommene gestufte Konfiguration
+kann lokale/affected Paketprüfungen und einen vollständigen Gate vor dem
+Abschlussreview sowie danach verlangen. Der Supervisor darf diese Auswahl nicht
+ändern. Eigene Worker-Checks ersetzen keine Runner-Nachweise. Finale Reparaturen
+benötigen Prüfungen, unabhängiges Review und erneute finale Verifikation.
+
+Die Template-Verifikation ist `python3 -m unittest discover -s tests -v`.
+In PatentFlow bleibt `make quality-gate-full` der vollständige Release-Gate;
+`make quality-gate` oder synthetische Runner-Tests ersetzen ihn nicht.
+
+## Template zuerst übernehmen
+
+Unterstützte alte Zustände werden im Speicher normalisiert. Vor dem ersten
+Überschreiben liegt das Original unverändert in `migration-backups/state-v1.json`;
+dieses Backup bleibt bei weiteren Resumes erhalten. Unbekannte Zustandsversionen
+werden weder ausgeführt noch überschrieben. Neuere Zustände nie durch einen alten
+Runner zurückschreiben; Backup und spätere Arbeit zur Reconciliation erhalten.
+Modi, freigegebene Prüfungen, Zähler, finale Reparaturphase, Importabsichten und
+Messlücken bleiben bestehen. Alte Importabsichten ohne Before/After-Nachweise
+werden bewahrt und ausdrücklich zur Klärung blockiert.
+
+Nach einer separat beauftragten Template-Integration lokale Konfiguration sichern,
+run-spezifische Shell-Logwrapper durch deklarierte Evidenz ersetzen und den
+registrierten Detached-Supervisor bewusst wählen. Prüfphasen explizit übernehmen;
+dieser Schritt startet keinen unterbrochenen Produkt-Change und setzt kein Budget
+zurück. Im abgeleiteten Projekt insbesondere direkte Ausführung und optionalen
+Broker in Architektur/BUILD-Dokumentation korrekt beschreiben; die ältere
+Broker-Planung wird dadurch nicht stillschweigend abgeschlossen.
+
+## Optionaler Live-Nachweis
+
+`agent-delivery smoke-autonomous --accept-cost --max-calls 12 --max-minutes 10`
+verwendet die bereits registrierten Rollen in einem winzigen temporären Repository.
+Ein Detached-Supervisor muss ausdrücklich konfiguriert sein. Der Probe injiziert
+nach dem ersten Writer-Ergebnis offengelegt genau einen falschen Kandidatenwert,
+um die Reparaturstrecke zu prüfen; die unveränderte Prüfung verlangt weiterhin
+exakt `1`. Provideraufrufe einschließlich Korrekturen zählen gegen die genannten
+Grenzen. Modus, Modellbindungen, Preis-/Kostenregeln und Berechtigungen werden
+nicht zugunsten eines grünen Ergebnisses umgangen; unbekannte Adapter blockieren.
+
+Die temporäre Quelle wird anschließend entfernt; private Evidenz bleibt unter der
+gemeldeten Probe-Run-ID im aufrufenden Repository erhalten. Ein unterbrochener Probe
+ist keine fortsetzbare Produktimplementierung. Der Live-Aufruf ist standardmäßig
+nicht Bestandteil der Tests. Synthetische Tests belegen Laufzeitverhalten; erst ein
+explizit ausgeführter Live-Probe belegt die getestete installierte Providerkombination,
+weiterhin keinen vollständigen Produkt-Release-Gate.

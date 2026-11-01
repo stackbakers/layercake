@@ -9,6 +9,7 @@ import sys
 import time
 import uuid
 from . import adapters
+from .background import acknowledge, launch
 from .config import DeliveryError, Repository, SKILL, atomic_json, read_json, setup, set_value, validate, merge, within
 from .process import Sandbox
 from .runner import Runner, new_state, run_guarded
@@ -20,9 +21,10 @@ def emit(value):
 
 
 def public_state(s):
-    keys = ('run_id', 'cwd', 'status', 'reason', 'snapshot', 'counters', 'seconds', 'known_cost',
-            'unknown_cost_calls', 'cost_gap', 'checks', 'next_phase', 'feedback', 'versions')
-    return {k: s.get(k) for k in keys}
+    keys = ('run_id', 'cwd', 'status', 'snapshot', 'counters', 'seconds', 'known_cost',
+            'unknown_cost_calls', 'checks', 'next_phase', 'versions', 'subphase', 'active_role','active_check','last_output_time')
+    return {**{k: s.get(k) for k in keys},'diagnostic_path':'state.json',
+            'outcome_path':'outcome.json', 'measurement_gap':bool(s.get('cost_gap')) or bool(s.get('unknown_cost_calls'))}
 
 
 def exit_status(s):
@@ -40,22 +42,34 @@ def parser():
     show = sub.add_parser('show'); show.add_argument('--json', action='store_true')
     set_p = sub.add_parser('set'); set_p.add_argument('key'); set_p.add_argument('value')
     sub.add_parser('validate')
+    profile = sub.add_parser('profile')
+    profile.add_argument('name', choices=['autonomous'])
+    profile.add_argument('--supervisor-resource', required=True)
     reset = sub.add_parser('reset'); reset.add_argument('--yes', action='store_true')
     doctor = commands.add_parser('doctor'); doctor.add_argument('--live', action='store_true')
     doctor.add_argument('--accept-cost', action='store_true'); doctor.add_argument('--resource')
+    smoke = commands.add_parser('smoke-autonomous')
+    smoke.add_argument('--accept-cost',action='store_true')
+    smoke.add_argument('--max-calls',type=int,required=True)
+    smoke.add_argument('--max-minutes',type=int,required=True)
     run = commands.add_parser('run')
     source = run.add_mutually_exclusive_group(required=True)
     source.add_argument('--change'); source.add_argument('--task-file')
+    run.add_argument('--background',action='store_true')
+    run.add_argument('--_ready-file',help=argparse.SUPPRESS)
     run.add_argument('--config-file'); run.add_argument('--accept-defaults', action='store_true')
     status = commands.add_parser('status'); status.add_argument('run_id', nargs='?')
+    status.add_argument('--follow',action='store_true')
     resume = commands.add_parser('resume'); resume.add_argument('run_id')
+    resume.add_argument('--background',action='store_true')
+    resume.add_argument('--_ready-file',help=argparse.SUPPRESS)
     resume.add_argument('--decision'); resume.add_argument('--use-current-config', action='store_true')
     cancel = commands.add_parser('cancel'); cancel.add_argument('run_id')
     return p
 
 
 def configure(repo, args):
-    config, sources = repo.config()
+    config, sources = repo.config(require_consent=False)
     if args.operation == 'show':
         # All schema fields are nonsecret; unknown fields are rejected before printing.
         provenance = {}
@@ -80,12 +94,34 @@ def configure(repo, args):
                         provenance[key] = source
         emit({'effective': config, 'sources': sources, 'provenance': provenance})
     elif args.operation == 'validate':
+        repo.config()
         emit({'valid': True, 'configured': config['configured']})
     elif args.operation == 'set':
+        # An unrelated edit must not approve inherited broker settings.
+        repo.config()
         updated = set_value(config, args.key, json.loads(args.value))
+        if args.key == 'review.final_repair_max':
+            reserve = 1 + 2 * updated['review']['final_repair_max'] + updated['budget'].get('final_supervisor_calls',0)
+            updated['budget']['final_reserve_calls'] = max(
+                updated['budget']['final_reserve_calls'], reserve)
         validate(updated, repo.root)
         atomic_json(repo.config_path, updated)
         print('Konfiguration atomar aktualisiert; aktive Runs behalten ihren Snapshot.')
+    elif args.operation == 'profile':
+        repo.config()
+        resource = next((r for r in config['resources'] if r['id'] == args.supervisor_resource), None)
+        if not resource or not resource['enabled'] or 'supervisor' not in resource['supported_roles']:
+            raise DeliveryError('Autonomieprofil benötigt eine aktivierte Supervisor-Ressource')
+        config['supervisor']['mode'] = 'detached'
+        config['roles']['supervisor']['candidates'] = [resource['id']]
+        config['budget'].update(max_calls=80, max_wall_minutes=2880, max_call_minutes=60,
+                                final_reserve_calls=16, final_reserve_minutes=720,final_supervisor_calls=2,
+                                final_check_minutes=sum(c['timeout_minutes'] for c in config['verification']['checks'] if c['required']))
+        config['repair'].update(regular_soft=15, regular_hard=15, max_total=15)
+        config['review']['final_repair_max'] = 5
+        validate(config, repo.root)
+        atomic_json(repo.config_path, config)
+        print('Autonomieprofil lokal gespeichert; bestehende Runs unverändert.')
     elif args.operation == 'reset':
         if not args.yes and (not sys.stdin.isatty() or input('Lokale Konfiguration zurücksetzen? [ja/NEIN] ').strip().lower() != 'ja'):
             raise DeliveryError('Reset benötigt ausdrückliche Bestätigung')
@@ -131,7 +167,7 @@ def load_task(repo, args, config):
 def start(repo, args):
     if os.environ.get('AGENT_DELIVERY_WORKER'):
         raise DeliveryError('Rekursive Worker-Delegation ist deaktiviert', 4)
-    config, _ = repo.config()
+    config, _ = repo.config(require_consent=False)
     if args.config_file:
         configure(repo, argparse.Namespace(operation=None, file=args.config_file, accept_defaults=args.accept_defaults))
         config, _ = repo.config()
@@ -139,12 +175,15 @@ def start(repo, args):
         if not sys.stdin.isatty():
             raise DeliveryError('CONFIG_REQUIRED: agent-delivery config oder explizite --config-file/--accept-defaults', 3)
         config = setup(repo, config)
+    # Execute only after full validation and local broker consent.
+    config, _ = repo.config()
     task = load_task(repo, args, config)
     run_id = uuid.uuid4().hex
     with RepoLock(repo, run_id):
         journal = Journal(repo, run_id)
         s = new_state(repo, config, task, run_id)
         journal.save(s)
+        acknowledge(journal,s,args)
         state = run_guarded(Runner(repo, journal, s))
         if state['status'] == 'NEEDS_SUPERVISOR' and not state['tasks']:
             proposal = {'action': 'plan', 'snapshot': state['snapshot'],
@@ -167,34 +206,62 @@ def resume(repo, args):
         if alive(s.get('active_process')):
             raise DeliveryError('BLOCKED: Agent noch aktiv', 5)
         runner = Runner(repo, journal, s)
-        if s.get('reserved_seconds'):
-            s['seconds'] += s.pop('reserved_seconds')
-        invalidated = False
-        current = snapshot(repo.root)
-        if current != s['snapshot'] or s.get('pending_import') or s.get('inflight_phase'):
-            s.update(snapshot=current, review_snapshot=None, final_snapshot=None, checks=[], sessions={},
-                     pending_import=None, inflight_phase=None)
-            s['brief']['snapshot'] = current
-            invalidated = True
-        if args.use_current_config:
-            c, _ = repo.config()
-            s['config'] = c; runner.c = c
-            invalidated = True
-        for harness, version in list(s['versions'].items()):
-            actual = adapters.probe(harness)
-            if actual['version'] != version:
+        previous_owner=copy.deepcopy(s.get('runner_process'))
+        previous_status=s['status']
+        def prepare():
+            owner=previous_owner
+            if owner and not alive(owner) and previous_status not in ('PASSED','FAILED','BLOCKED','BUDGET_EXHAUSTED','CANCELLED','INTERRUPTED') and not (previous_status=='NEEDS_SUPERVISOR' and s['config']['supervisor']['mode']=='attached'):
+                runner.transition('INTERRUPTED','Lost runner ownership; checkpoint retained for reconciliation')
+            runner.reconcile_import()
+            if s.get('reserved_seconds'):
+                s['seconds'] += s.pop('reserved_seconds')
+            invalidated = False
+            current = snapshot(repo.root)
+            if current != s['snapshot'] or s.get('pending_import') or s.get('inflight_phase'):
+                s.update(snapshot=current, review_snapshot=None, final_snapshot=None, checks=[], sessions={},
+                         pending_import=None, inflight_phase=None)
+                s['brief']['snapshot'] = current
                 invalidated = True
-        if invalidated:
-            s['tasks'] = []
-            s['task_index'] = 0
-            s['sessions'] = {}
-            runner.handoff('Externe Änderung/Konfiguration/Version: Neuplanung; alle Budgets erhalten', 'IMPLEMENT')
-        elif s['status'] in ('INTERRUPTED', 'FAILED', 'BLOCKED', 'BUDGET_EXHAUSTED'):
-            runner.handoff('Unterbrochene Arbeit prüfen; kein blinder Neustart eines Schreibers', s.get('next_phase', 'IMPLEMENT'))
-        runner.preflight()
-        if args.decision:
-            runner.decision(read_json(args.decision))
-        state = run_guarded(runner)
+            if args.use_current_config:
+                c, _ = repo.config()
+                previous_config = copy.deepcopy(s['config'])
+                next_config = copy.deepcopy(c)
+                for value in (previous_config, next_config):
+                    value.pop('budget', None)
+                    value.pop('repair', None)
+                    value.get('review', {}).pop('final_repair_max', None)
+                if previous_config.get('supervisor',{}).get('mode') == 'attached':
+                    s['cost_gap'] = s.get('cost_gap') or 'earlier attached supervisor usage is unmeasured'
+                prompts={role:(SKILL/'prompts'/(role.replace('_','-')+'.md')).read_text() for role in c['roles']}
+                if prompts!=s['prompts']:
+                    backup='prompt-backups/'+uuid.uuid4().hex+'.json'
+                    atomic_json(journal.path/backup,s['prompts'])
+                    s['prompts']=prompts
+                    journal.event('prompts_adopted',backup_path=backup)
+                    invalidated=True
+                s['config'] = c; runner.c = c
+                runner.direct=c['execution'].get('mode','sandbox')=='direct'
+                invalidated = invalidated or previous_config != next_config
+            for harness, version in list(s['versions'].items()):
+                actual = adapters.probe(harness)
+                if actual['version'] != version:
+                    invalidated = True
+            if invalidated:
+                s['tasks'] = []
+                s['task_index'] = 0
+                s['sessions'] = {}
+                s['final_repair_task'] = None
+                if s.get('final_context'):
+                    s['after_check'] = 'PRE_FINAL_CHECK'
+                runner.handoff('Externe Änderung/Konfiguration/Version: Neuplanung; alle Budgets erhalten',
+                               'CHECK' if s.get('final_context') else 'IMPLEMENT')
+            elif s['status'] in ('INTERRUPTED', 'FAILED', 'BLOCKED', 'BUDGET_EXHAUSTED'):
+                runner.handoff('Unterbrochene Arbeit prüfen; kein blinder Neustart eines Schreibers', s.get('next_phase', 'IMPLEMENT'))
+            runner.preflight()
+            if args.decision:
+                runner.decision(read_json(args.decision))
+        acknowledge(journal,s,args)
+        state = run_guarded(runner,prepare=prepare)
         emit(public_state(state))
         return exit_status(state)
 
@@ -223,20 +290,29 @@ def cancel(repo, args):
     with RepoLock(repo, args.run_id):
         s = journal.load()
         s.update(status='CANCELLED', active_process=None, reason='Explizit abgebrochen')
+        from .outcomes import publish, invalidate_completion
+        invalidate_completion(journal); publish(journal,s)
         journal.save(s); journal.event('cancelled')
     emit(public_state(s)); return 0
 
 
 def main(argv=None):
     os.umask(0o077)
+    argv = list(sys.argv[1:] if argv is None else argv)
     args = parser().parse_args(argv)
     try:
         if args.command == 'help':
             print((SKILL / 'references/help.md').read_text())
             return 0
         if args.command == 'doctor':
-            probes = {h: adapters.probe(h) for h in adapters.PINS}
-            sandbox = Sandbox().diagnose()
+            probes = {h: adapters.probe(h) for h in adapters.HARNESS_BINARIES}
+            try:
+                direct = Repository().config()[0]['execution'].get('mode', 'sandbox') == 'direct'
+            except DeliveryError as exc:
+                if 'Nicht in einem' not in str(exc):
+                    raise
+                direct = False
+            sandbox = {'available': True, 'mode': 'direct', 'reason': None} if direct else Sandbox().diagnose()
             emit({'harnesses': probes, 'filesystem_sandbox': sandbox['available'], 'sandbox_diagnostics': sandbox,
                   'auth_note': 'present = lokale Anmeldung, keine bestätigte Provider-Nutzbarkeit'})
             if args.live:
@@ -245,6 +321,12 @@ def main(argv=None):
                 return live_probe(Repository(), args)
             return 0 if sandbox['available'] and all(p['capabilities'] for p in probes.values()) else 4
         repo = Repository()
+        if args.command in ('run','resume') and getattr(args,'background',False):
+            emit(launch(repo,args,argv)); return 0
+        if args.command == 'smoke-autonomous':
+            from .smoke import run as run_smoke
+            result=run_smoke(repo,args)
+            emit(result); return 0 if result['status']=='PASSED' else 7
         if args.command == 'config':
             configure(repo, args); return 0
         if args.command == 'run':
@@ -261,7 +343,20 @@ def main(argv=None):
                 if not runs:
                     raise DeliveryError('Keine Läufe vorhanden')
                 journal = Journal(repo, runs[-1].parent.name)
-            emit(public_state(journal.load())); return 0
+            while True:
+                state=journal.load()
+                public=public_state(state)
+                owner=state.get('runner_process')
+                public['runner_alive']=alive(owner)
+                public['child_alive']=alive(state.get('active_process'))
+                progress=journal.path/'progress.json'
+                if progress.exists(): public['progress']=read_json(progress)
+                public['outcome_available']=(journal.path/'outcome.json').exists()
+                if owner and not alive(owner) and state['status'] not in ('PASSED','FAILED','BLOCKED','BUDGET_EXHAUSTED','CANCELLED','INTERRUPTED') and not (state['status']=='NEEDS_SUPERVISOR' and state['config']['supervisor']['mode']=='attached'):
+                    public['ownership']='LOST'
+                emit(public)
+                if not args.follow or not alive(owner): return 0
+                time.sleep(1)
     except (DeliveryError, ValueError, OSError) as exc:
         if isinstance(exc, DeliveryError):
             print(str(exc), file=sys.stderr); return exc.code
@@ -294,7 +389,7 @@ def live_probe(repo, args):
         journal = Journal(repo, run_id)
         state = new_state(repo, config, task, run_id)
         runner = Runner(repo, journal, state)
-        if not runner.sandbox.probe():
+        if not runner.direct and not runner.sandbox.probe():
             raise DeliveryError('RESOURCE_UNAVAILABLE: Sandbox fehlt', 4)
         journal.save(state)
         report = runner.invoke('reviewer', task)

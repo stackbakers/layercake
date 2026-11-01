@@ -18,6 +18,9 @@ all: build
 build:
 	python3 infra/dev-container.py build
 
+rebuild:
+	python3 infra/dev-container.py rebuild
+
 up: build
 	python3 infra/dev-container.py up
 
@@ -145,4 +148,4 @@ build-package:
 check: lint test
 	$(PYTHON) -m compileall -q src/mdma
 
-.PHONY: all init build up recreate stop host-check down config shell tmux bootstrap bootstrap-desktop smoke-ssh test-env test-core test-ssh test-ssh-remote test-nfs test-powerloss test-dbus test-desktop test test-plain lint build-package check vm-provision vm-stop test-vm-nfs test-vm-powerloss
+.PHONY: all init build rebuild up recreate stop host-check down config shell tmux bootstrap bootstrap-desktop smoke-ssh test-env test-core test-ssh test-ssh-remote test-nfs test-powerloss test-dbus test-desktop test test-plain lint build-package check vm-provision vm-stop test-vm-nfs test-vm-powerloss

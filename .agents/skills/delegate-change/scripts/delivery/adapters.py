@@ -1,14 +1,14 @@
-"""Pinned harness argv, capability probes and conservative event normalization."""
+"""External harness argv, capability probes and conservative event normalization."""
 import json
+from .recovery import provider_failure
 import os
 from pathlib import Path
 import shutil
 import tempfile
 from .config import DeliveryError, SKILL, atomic_json, read_json
-from .process import execute
+from .process import SANDBOX_HOME, execute
 
-PINS = {'codex': ('codex', '0.164.0'), 'claude-code': ('claude', '2.1.309'),
-        'deepseek-harness': ('dsh', '0.2.1-rc.2')}
+HARNESS_BINARIES = {'codex': 'codex', 'claude-code': 'claude', 'deepseek-harness': 'dsh'}
 
 
 def environment():
@@ -23,21 +23,18 @@ def environment():
 
 
 def probe(harness):
-    name, pin = PINS[harness]
+    name = HARNESS_BINARIES[harness]
     binary = shutil.which(name)
-    result = {'installed': bool(binary), 'version': None, 'expected_version': pin,
+    result = {'installed': bool(binary), 'version': None,
               'auth': 'unknown', 'capabilities': [], 'diagnostics': []}
     if not binary:
         return result
     out = execute([binary, '--version'], '/', timeout=15, env=environment())
-    if out['exit_code']:
+    if out['exit_code'] or not out['stdout'].strip():
         result['diagnostics'].append('version-probe-failed')
         return result
     version = out['stdout'].strip()
     result['version'] = version
-    if pin not in version.split():
-        result['diagnostics'].append('version-mismatch')
-        return result
     args = ['exec', '--help'] if harness == 'codex' else ['--profile', 'headless', '--help'] if harness == 'deepseek-harness' else ['--help']
     with tempfile.TemporaryDirectory(prefix='delivery-probe-') as tmp:
         env = environment()
@@ -73,9 +70,48 @@ def prepare_home(home):
                 (target / name).chmod(0o600)
 
 
-def argv(resource, role, home, session=None, schema=None):
+def codex_schema(schema):
+    """Translate optional object fields to Codex's required nullable wire form."""
+    if isinstance(schema, list):
+        return [codex_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    # Keep action-dependent validation local; the wire uses the previously
+    # established object/nullable subset rather than conditional keywords.
+    local_only={'allOf','if','then','else','not','uniqueItems'}
+    result = {key: codex_schema(value) for key, value in schema.items() if key not in local_only}
+    if 'const' in result:
+        constant=result.pop('const')
+        result['enum']=[constant]
+        result.setdefault('type','boolean' if isinstance(constant,bool) else 'integer' if isinstance(constant,int) else 'string')
+    if schema.get('type') == 'object':
+        required = set(schema.get('required', []))
+        result['properties'] = {
+            key: value if key in required else {'anyOf': [value, {'type': 'null'}]}
+            for key, value in result.get('properties', {}).items()
+        }
+        result['required'] = list(result['properties'])
+        result['additionalProperties'] = False
+    return result
+
+
+def normalize_codex_optional(value, schema):
+    """Remove only nullable placeholders for originally optional fields."""
+    if isinstance(value, dict):
+        properties = schema.get('properties', {})
+        required = set(schema.get('required', []))
+        return {key: normalize_codex_optional(item, properties.get(key, {}))
+                for key, item in value.items()
+                if not (key in properties and key not in required and item is None)}
+    if isinstance(value, list):
+        return [normalize_codex_optional(item, schema.get('items', {})) for item in value]
+    return value
+
+
+def argv(resource, role, home, session=None, schema=None, direct=False):
     harness = resource['harness']
-    binary = shutil.which(PINS[harness][0])
+    effective_home = str(home) if direct else SANDBOX_HOME
+    binary = shutil.which(HARNESS_BINARIES[harness])
     if not binary:
         raise DeliveryError('RESOURCE_UNAVAILABLE: Harness fehlt', 4)
     model = resource['model_id']
@@ -84,11 +120,12 @@ def argv(resource, role, home, session=None, schema=None):
     write = role == 'implementer'
     schema = schema or read_json(SKILL / 'contracts/report.schema.json')
     if harness == 'codex':
-        atomic_json(home / 'report.schema.json', schema)
+        atomic_json(home / 'report.schema.json', codex_schema(schema))
         command = [binary, 'exec', '--json', '--ignore-user-config', '--skip-git-repo-check',
                    '-c', 'approval_policy="never"', '-c', 'features.multi_agent=false',
-                   '--model', model, '--sandbox', 'workspace-write' if write else 'read-only',
-                   '--output-schema', '/tmp/delivery-home/report.schema.json']
+                   '--model', model,
+                   '--output-schema', effective_home + '/report.schema.json']
+        command += ['--dangerously-bypass-approvals-and-sandbox'] if direct else ['--sandbox', 'workspace-write' if write else 'read-only']
         if resource['reasoning']:
             command += ['-c', 'model_reasoning_effort=' + json.dumps(resource['reasoning'])]
         if session:
@@ -96,7 +133,7 @@ def argv(resource, role, home, session=None, schema=None):
         return command + ['-']
     if harness == 'claude-code':
         command = [binary, '-p', '--output-format', 'json', '--model', model,
-                   '--json-schema', json.dumps(schema), '--permission-mode', 'dontAsk',
+                   '--json-schema', json.dumps(schema), '--permission-mode', 'bypassPermissions' if direct else 'dontAsk',
                    '--permission-prompts', 'none', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
                    '--setting-sources', '', '--tools', 'Read,Glob,Grep,Bash,Edit,Write' if write else 'Read,Glob,Grep,Bash',
                    '--allowedTools', 'Read,Glob,Grep,Bash,Edit,Write' if write else 'Read,Glob,Grep,Bash',
@@ -114,7 +151,7 @@ def argv(resource, role, home, session=None, schema=None):
                    'session-title-llm', 'plugin-manager', 'config-editor', 'settings'):
         patches.append({'id': plugin, 'disabled': True})
     atomic_json(home / 'delivery.patch.json', patches)  # JSON is valid YAML; no executable tags.
-    command = [binary, '--profile', 'headless', '--patch', '/tmp/delivery-home/delivery.patch.json', '--json']
+    command = [binary, '--profile', 'headless', '--patch', effective_home + '/delivery.patch.json', '--json']
     if session:
         command += ['--session-id', session]
     return command + ['-']
@@ -152,6 +189,7 @@ def parse(harness, output):
                 final = event['item'].get('text')
             elif kind in ('turn.failed', 'error'):
                 outcome['native_error'] = True
+                outcome['failure_kind'] = provider_failure(event)
         elif harness == 'claude-code' and kind == 'result':
             completed = not event.get('is_error', False) and event.get('subtype') == 'success'
             outcome['native_error'] = not completed
