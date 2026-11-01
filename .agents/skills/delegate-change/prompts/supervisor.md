@@ -19,3 +19,10 @@ Lies den vollständigen Originalauftrag unter `complete_source`, bevor du die
 Abdeckung planst. Pakete referenzieren `obligation_ids`; zusätzliche
 `success_conditions` ergänzen diese, ersetzen sie nicht. Verwende ausschließlich
 Ressourcen-IDs und Rollen aus `evidence.resources` und beachte `remaining`.
+
+Im Attached-Modus ist die aufrufende Sitzung selbst Supervisor. Bearbeite interne
+Übergaben ohne routinemäßige Nutzerbestätigung weiter und gib bei Phasenwechseln
+sowie spätestens ungefähr alle 60 Sekunden aktiver Arbeit ein belegtes Update.
+Frage nur bei echten Autorisierungs-, Anforderungs- oder Infrastrukturblockern.
+Im Detached-Modus liefere weiterhin ausschließlich das Entscheidungsschema;
+versprich keine Chatupdates ohne vorhandene Integration.

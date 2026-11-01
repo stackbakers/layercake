@@ -34,6 +34,21 @@ class EvidenceTests(unittest.TestCase):
                     raw=(attempt/(stream+'.log')).read_bytes()
                     self.assertEqual(hashlib.sha256(raw).hexdigest(),manifest['streams'][stream]['sha256'])
 
+    def test_catalog_cache_exemption_is_scoped_to_worker_homes(self):
+        from delivery.evidence import retained_bytes
+        with tempfile.TemporaryDirectory() as directory:
+            base=Path(directory)
+            evidence=base/'evidence';evidence.mkdir()
+            for name in ('homes/worker/.codex/cache/remote_plugin_catalog/catalog.json',
+                         'homes/worker/.codex/sessions/session.json',
+                         'homes/worker/parsed-result.json',
+                         'evidence/worker/.codex/cache/remote_plugin_catalog/report.json'):
+                path=base/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'x'*100)
+            self.assertEqual(retained_bytes(evidence),300)
+            with patch('delivery.evidence.RUN_LIMIT',300):
+                from delivery.evidence import ensure_capacity
+                with self.assertRaisesRegex(Exception,'300/300 bytes'):ensure_capacity(evidence)
+
     def test_timeout_preserves_output(self):
         with tempfile.TemporaryDirectory() as directory:
             attempt=Path(directory)/'timeout'

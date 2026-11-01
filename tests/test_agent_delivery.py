@@ -747,6 +747,21 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         self.assertEqual(config['verification'], self.config['verification'])
         self.assertEqual(config['permissions'], self.config['permissions'])
 
+    def test_autonomous_budget_profile_preserves_supervision_without_resource(self):
+        atomic_json(self.repo.config_path,self.config)
+        code,_,err=self.cli('config','profile','autonomous')
+        self.assertEqual(code,0,err)
+        config=read_json(self.repo.config_path)
+        self.assertEqual(config['supervisor'],self.config['supervisor'])
+        self.assertEqual(config['roles'],self.config['roles'])
+        self.assertEqual(config['verification'],self.config['verification'])
+
+    def test_evidence_capacity_fails_before_reserving_a_worker_call(self):
+        runner=self.runner()
+        with patch('delivery.runner.ensure_capacity',side_effect=DeliveryError('EVIDENCE_LIMIT',5)):
+            with self.assertRaises(DeliveryError):runner.invoke('implementer',runner.s['task'])
+        self.assertEqual(runner.s['counters']['calls'],0)
+
     def test_completion_record_requires_final_verified_snapshot(self):
         runner = self.runner()
         runner.transition('PASSED')
@@ -789,7 +804,7 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         state = runner.journal.load()
         self.assertEqual(state['status'], 'NEEDS_SUPERVISOR')
         self.assertEqual(state['next_phase'], 'CHECK')
-        self.assertEqual(state['after_check'], 'FINAL_REVIEW')
+        self.assertEqual(state['after_check'], 'PRE_FINAL_CHECK')
 
     def test_interrupted_final_writer_returns_to_final_repair(self):
         runner = self.runner()
@@ -799,7 +814,7 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         with patch('delivery.cli.Runner.preflight'), patch('delivery.cli.run_guarded', side_effect=lambda r, prepare=None: (prepare() if prepare else None, r.s)[1]):
             self.cli('resume', 'test-run')
         self.assertEqual(runner.journal.load()['next_phase'], 'CHECK')
-        self.assertEqual(runner.journal.load()['after_check'], 'FINAL_REVIEW')
+        self.assertEqual(runner.journal.load()['after_check'], 'PRE_FINAL_CHECK')
 
     def test_limit_only_reload_preserves_phase_plan_and_counters(self):
         runner = self.runner()

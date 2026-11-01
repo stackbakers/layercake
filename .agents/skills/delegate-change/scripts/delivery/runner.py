@@ -17,7 +17,7 @@ from . import adapters
 from .contracts import normalize_state, STATE_VERSION, expand_decision
 from .obligations import build_index, sources_changed
 from .context import supervisor_context, materialize_evidence
-from .evidence import collect_reports
+from .evidence import collect_reports, ensure_capacity
 from .recovery import ControlFailure, RETRYABLE
 from .progress import Progress
 from .outcomes import publish as publish_outcome, invalidate_completion, STOPS
@@ -393,6 +393,7 @@ class Runner:
                 raise DeliveryError('Symlink als Schreibbereich nicht erlaubt')
         if not self.direct:
             command = self.sandbox.command(command, self.repo.root, source, home, scopes)
+        ensure_capacity(self.journal.path/'evidence')
         timeout = self.reserve(role, repair, final, premium, minutes)
         if role=='implementer' and not report_only:
             self.s['writer_candidate']={'source':source.relative_to(self.journal.path).as_posix(),

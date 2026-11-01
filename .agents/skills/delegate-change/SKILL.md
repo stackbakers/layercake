@@ -13,6 +13,35 @@ Rollen sind keine Modellnamen: Nur bestätigte Ressourcen aus dem lokalen Regist
 wählen. Der Runner erzwingt Aufruf-/Zeitgrenzen, Schreibbereiche und Snapshot-Gates.
 Die außerhalb des Runners entstandene Supervisornutzung ist nicht vollständig messbar.
 
+## Supervisor in der aufrufenden Sitzung
+
+Für interaktive Aufträge ist `attached` der bevorzugte Ablauf: Die aufrufende
+Sitzung ist selbst Supervisor; starte keinen zusätzlichen Supervisor-Harness.
+Empfohlene Sitzungswahl: **GPT-6.1 Sol Medium** für mehrstufige Koordination.
+Dies ist eine lokale Einsatzempfehlung, keine Leistungs- oder Preisgarantie.
+Der Nutzer wählt das Sitzungsmodell in der Oberfläche; der Skill wechselt es nicht.
+Eine abweichende Modellwahl ist kein Grund, einen zweiten Supervisor zu starten.
+Bestehende detached Konfigurationen ausdrücklich umstellen, nicht still ändern.
+
+Lies im Attached-Modus den Supervisorprompt, Originalauftrag und Laufzustand.
+Starte `run`/`resume` ohne `--background`; verfolge laufende Werkzeugprozesse über
+deren Sitzung mit Warteintervallen unter 60 Sekunden. Bei `NEEDS_SUPERVISOR` lies
+Feedback und Evidenz und übermittle selbst eine validierte Entscheidung über
+`resume --decision DATEI`. Setze die Schleife im selben Turn fort, ohne ein „go“
+für Routineplanung, erlaubte Reparaturen oder Reviews anzufordern. Die Sitzung
+koordiniert, Implementierer ändern Code und unabhängige Reviewer prüfen ihn.
+
+Melde Phasenwechsel, Befunde und Prüfergebnisse knapp; bei längerer Arbeit
+spätestens ungefähr alle 60 Sekunden mit aktuellem Stand und nächstem Schritt.
+Ein Heartbeat ist kein fachlicher Fortschritt. Frage nur bei fehlender Freigabe,
+wesentlicher fachlicher Unklarheit oder tatsächlichem Infrastrukturblocker.
+Beende den Turn erst bei geprüftem Abschluss, expliziter Unterbrechung oder
+notwendigem Nutzereingriff; niemals bloß an einer internen Supervisorübergabe.
+Attached-Fortsetzung benötigt eine aktive Sitzung. Nach Sitzungsende gibt es ohne
+Plattformunterstützung keine selbsttätige Fortsetzung oder Chatbenachrichtigung.
+Detached bleibt die ausdrücklich wählbare Alternative für Hintergrundläufe.
+Die externe Supervisornutzung bleibt außerhalb der vollständigen Runner-Messung.
+
 ## Einstieg
 
 - Eingabe `help`: `agent-delivery help`, ohne Setup oder Modellaufruf.
