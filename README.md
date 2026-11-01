@@ -387,3 +387,15 @@ Containerverlust oder ausdrücklicher Abbruch erfordern eine bewusste Wiederaufn
 mit Prüfung erhaltener Worker-/Importzustände. Eine automatische Chat-Nachricht
 setzt eine passende Integration der Oberfläche voraus. Details stehen in der
 [Runner-Hilfe](.agents/skills/delegate-change/references/help.md).
+
+### Interactive delegation supervision
+
+With `supervisor.mode: attached`, the calling agent session supervises delivery,
+reports progress and continues internal decision handoffs without routine user
+confirmation. Select GPT-6.1 Sol Medium in the session UI as the recommended local
+coordination profile. Continuation requires an active session. Detached execution
+remains available for explicitly configured background runs.
+`agent-delivery config profile autonomous` changes budget settings while preserving
+supervision; `--supervisor-resource ID` explicitly selects detached supervision for
+compatibility with existing commands. See the delegate-change skill for the loop
+and its stopping conditions.

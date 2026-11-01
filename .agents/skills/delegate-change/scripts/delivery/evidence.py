@@ -12,8 +12,26 @@ def retained_bytes(evidence_root):
     evidence_root=Path(evidence_root)
     roots=[evidence_root]
     if evidence_root.name=='evidence': roots.append(evidence_root.parent/'homes')
-    return sum(p.stat().st_size for root in roots if root.exists()
-               for p in root.rglob('*') if p.is_file() and not p.is_symlink())
+    total=0
+    for root in roots:
+        if not root.exists(): continue
+        for directory, dirs, names in os.walk(root, followlinks=False):
+            folder=Path(directory)
+            # Only the reproducible Codex catalog cache in a worker home is exempt.
+            if root.name=='homes' and folder.relative_to(root).parts[1:]==('.codex','cache'):
+                dirs[:]=[name for name in dirs if name!='remote_plugin_catalog']
+            for name in names:
+                path=folder/name
+                if path.is_file() and not path.is_symlink(): total+=path.stat().st_size
+    return total
+
+
+def ensure_capacity(evidence_root):
+    used=retained_bytes(evidence_root)
+    if used>=RUN_LIMIT:
+        raise DeliveryError(f'EVIDENCE_LIMIT: retained run evidence capacity exhausted ({used}/{RUN_LIMIT} bytes; evidence and homes excluding reproducible catalog caches)',5)
+    return used
+
 
 
 class Evidence:

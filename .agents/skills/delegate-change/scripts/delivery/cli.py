@@ -44,7 +44,7 @@ def parser():
     sub.add_parser('validate')
     profile = sub.add_parser('profile')
     profile.add_argument('name', choices=['autonomous'])
-    profile.add_argument('--supervisor-resource', required=True)
+    profile.add_argument('--supervisor-resource', help='Explicitly select detached supervision (legacy compatible)')
     reset = sub.add_parser('reset'); reset.add_argument('--yes', action='store_true')
     doctor = commands.add_parser('doctor'); doctor.add_argument('--live', action='store_true')
     doctor.add_argument('--accept-cost', action='store_true'); doctor.add_argument('--resource')
@@ -109,11 +109,12 @@ def configure(repo, args):
         print('Konfiguration atomar aktualisiert; aktive Runs behalten ihren Snapshot.')
     elif args.operation == 'profile':
         repo.config()
-        resource = next((r for r in config['resources'] if r['id'] == args.supervisor_resource), None)
-        if not resource or not resource['enabled'] or 'supervisor' not in resource['supported_roles']:
-            raise DeliveryError('Autonomieprofil benötigt eine aktivierte Supervisor-Ressource')
-        config['supervisor']['mode'] = 'detached'
-        config['roles']['supervisor']['candidates'] = [resource['id']]
+        if args.supervisor_resource:
+            resource = next((r for r in config['resources'] if r['id'] == args.supervisor_resource), None)
+            if not resource or not resource['enabled'] or 'supervisor' not in resource['supported_roles']:
+                raise DeliveryError('Autonomieprofil benötigt eine aktivierte Supervisor-Ressource')
+            config['supervisor']['mode'] = 'detached'
+            config['roles']['supervisor']['candidates'] = [resource['id']]
         config['budget'].update(max_calls=80, max_wall_minutes=2880, max_call_minutes=60,
                                 final_reserve_calls=16, final_reserve_minutes=720,final_supervisor_calls=2,
                                 final_check_minutes=sum(c['timeout_minutes'] for c in config['verification']['checks'] if c['required']))

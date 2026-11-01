@@ -210,8 +210,13 @@ bleiben aktiv. `doctor` benötigt bei lokal gewähltem Direktmodus kein Bubblewr
 
 ## Autonomieprofil und Abschluss
 
-`agent-delivery config profile autonomous --supervisor-resource ID` aktiviert
-explizit einen registrierten, aktivierten Supervisor für `detached`. Das Profil
+`agent-delivery config profile autonomous` setzt nur das Budgetprofil und erhält
+Supervisorart und Rollen. Für interaktive Sitzungen ist `attached` bevorzugt;
+die Sitzung trifft Entscheidungen, meldet regelmäßig Fortschritt und setzt interne
+Übergaben ohne Nutzerbestätigung fort. Empfehlung: GPT-6.1 Sol Medium, manuell in
+der Oberfläche gewählt. Ohne aktive Sitzung keine autonome Chatfortsetzung.
+`--supervisor-resource ID` wählt weiterhin ausdrücklich einen registrierten,
+aktivierten Detached-Supervisor (kompatibel zu bisherigen Aufrufen). Das Profil
 setzt 80 Gesamtaufrufe einschließlich Supervisor, 48 Stunden Gesamtlaufzeit,
 60 Minuten pro Aufruf, 16 Abschlussaufrufe und 12 Stunden Abschlussreserve,
 15 reguläre Reparaturen und maximal 5 Abschlussreparaturen. Ressourcen, Prüfungen,
@@ -319,3 +324,14 @@ ist keine fortsetzbare Produktimplementierung. Der Live-Aufruf ist standardmäß
 nicht Bestandteil der Tests. Synthetische Tests belegen Laufzeitverhalten; erst ein
 explizit ausgeführter Live-Probe belegt die getestete installierte Providerkombination,
 weiterhin keinen vollständigen Produkt-Release-Gate.
+
+### Evidenzkapazität und Harness-Caches
+
+Nur `homes/<invocation>/.codex/cache/remote_plugin_catalog/` ist als
+reproduzierbarer Katalogcache von der Evidenzzählung ausgenommen. Sitzungen,
+Berichte und Logs zählen weiter; es werden keine Dateien automatisch gelöscht.
+Bestehende Läufe profitieren beim Einsatz der aktualisierten Laufzeit ohne
+Manifeständerung oder Cacheverlust. Das ist keine physische Plattenplatzgrenze;
+Speicherfehler bleiben Fehler. Vor Reservierung eines Workeraufrufs prüft der
+Runner die Kapazität und meldet Belegung und Limit. Erreicht ein laufender
+Prozess erst später das Limit, bleibt sein verbrauchter Aufruf gezählt.

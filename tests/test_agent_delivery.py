@@ -768,6 +768,21 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         self.assertEqual(config['verification'], self.config['verification'])
         self.assertEqual(config['permissions'], self.config['permissions'])
 
+    def test_autonomous_budget_profile_preserves_supervision_without_resource(self):
+        atomic_json(self.repo.config_path,self.config)
+        code,_,err=self.cli('config','profile','autonomous')
+        self.assertEqual(code,0,err)
+        config=read_json(self.repo.config_path)
+        self.assertEqual(config['supervisor'],self.config['supervisor'])
+        self.assertEqual(config['roles'],self.config['roles'])
+        self.assertEqual(config['verification'],self.config['verification'])
+
+    def test_evidence_capacity_fails_before_reserving_a_worker_call(self):
+        runner=self.runner()
+        with patch('delivery.runner.ensure_capacity',side_effect=DeliveryError('EVIDENCE_LIMIT',5)):
+            with self.assertRaises(DeliveryError):runner.invoke('implementer',runner.s['task'])
+        self.assertEqual(runner.s['counters']['calls'],0)
+
     def test_completion_record_requires_final_verified_snapshot(self):
         runner = self.runner()
         runner.transition('PASSED')
