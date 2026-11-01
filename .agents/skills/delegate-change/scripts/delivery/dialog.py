@@ -1,6 +1,7 @@
 """Durable CLI/Telegram mailbox for an active attached supervisor session."""
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import secrets
@@ -24,7 +25,8 @@ class Mailbox:
             fcntl.flock(lock, fcntl.LOCK_EX)
             state = read_json(self.path) if self.path.exists() else {
                 'questions': {}, 'outbox': [], 'tools': [], 'interval': 0,
-                'verbosity': 'normal', 'last_digest': time.time(), 'offset': 0}
+                'verbosity': 'normal', 'last_digest': time.time(), 'offset': 0,
+                'last_update_at': None, 'seen_updates': []}
             original = json.dumps(state, sort_keys=True) if self.path.exists() else None
             yield state
             if json.dumps(state, sort_keys=True) != original:
@@ -105,10 +107,17 @@ def incoming(box, update):
     message = update.get('message', {})
     chat, user = message.get('chat', {}), message.get('from', {})
     text = message.get('text', '').strip()
+    fingerprint = hashlib.sha256(json.dumps(update, sort_keys=True).encode()).hexdigest()
     reply = None
     with box.edit() as s:
-        if update['update_id'] < s['offset']:
+        # IDs may restart randomly after a week. Deduplicate complete updates,
+        # including message identity/date, rather than assuming monotonic IDs.
+        if fingerprint in s.get('seen_updates', []):
             return
+        # Telegram returns at most 100 updates per batch. Keep several batches
+        # across crashes before the next getUpdates acknowledges the cursor.
+        s['seen_updates'] = (s.get('seen_updates', []) + [fingerprint])[-1024:]
+        s['last_update_at'] = time.time()
         # Effects, queued acknowledgement and cursor commit together, without I/O.
         s['offset'] = update['update_id'] + 1
         if chat.get('type') != 'private' or not user.get('id') or not text:
@@ -229,7 +238,11 @@ def command(repo, args):
                     print('Telegram-Zustellung gestört; Empfang wird fortgesetzt.', file=sys.stderr)
                 try:
                     with box.edit() as s:
-                        offset = s['offset']
+                        # After a day without updates, rediscover the queue with
+                        # offset=0. Telegram retains updates for only 24 hours;
+                        # a week-long idle period may have reset the ID sequence.
+                        last_update = s.get('last_update_at')
+                        offset = s['offset'] if last_update is not None and time.time() - last_update < 86400 else 0
                     for update in api.call('getUpdates', offset=offset, timeout=5, allowed_updates=['message']):
                         incoming(box, update)
                 except DeliveryError:

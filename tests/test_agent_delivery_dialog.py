@@ -189,6 +189,65 @@ class DialogTests(unittest.TestCase):
             self.assertEqual(s['questions'][q['id']]['answer']['option'], 1)
             self.assertEqual(sum(e['text'] == 'Antwort angenommen.' for e in s['outbox']), 1)
 
+    def test_lower_id_after_idle_is_accepted_without_replaying_old_commands(self):
+        self.pair()
+        old = {'update_id': 1000000, 'message': {'date': 100, 'text': '/tools 5',
+               'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}}
+        with patch('delivery.dialog.time.time', return_value=time.time() - 8 * 86400):
+            incoming(self.box, old)
+        q = self.box.ask('run', 'Question', ['One'])
+        fresh = {'update_id': 500000, 'message': {'date': int(time.time()),
+                 'text': '/answer ' + q['id'] + ' 1 extra',
+                 'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}}
+        restarted = Mailbox(Path(self.temp.name))
+        incoming(restarted, fresh)
+        self.assertEqual(wait(restarted, q['id'])['guidance'], 'extra')
+        self.box.event('Preserved tool', tool=True)
+        with self.box.edit() as s:
+            original = s.copy()
+        incoming(restarted, old)
+        incoming(restarted, fresh)
+        with self.box.edit() as s:
+            self.assertEqual(s, original)
+            self.assertEqual(s['offset'], 500001)
+
+    def test_sequence_can_reuse_an_id_for_a_different_message(self):
+        self.pair()
+        old = {'update_id': 20, 'message': {'message_id': 1, 'date': 100, 'text': '/tools 5',
+               'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}}
+        incoming(self.box, old)
+        fresh = {'update_id': 20, 'message': dict(old['message'], message_id=2,
+                 date=int(time.time()), text='/tools 10')}
+        incoming(self.box, fresh)
+        incoming(self.box, old)
+        with self.box.edit() as s:
+            self.assertEqual(s['interval'], 10)
+
+    def test_receiver_rediscovers_lower_sequence_after_idle_then_acknowledges(self):
+        from types import SimpleNamespace
+        self.pair()
+        with self.box.edit() as s:
+            s.update(offset=1000001, last_update_at=time.time() - 8 * 86400)
+        q = self.box.ask('run', 'Question', ['One'])
+        update = {'update_id': 500000, 'message': {'date': int(time.time()),
+                  'text': '/answer ' + q['id'] + ' 1',
+                  'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}}
+        api = Mock()
+        def poll(method, **kwargs):
+            self.assertEqual(method, 'getUpdates')
+            if api.call.call_count == 1:
+                self.assertEqual(kwargs['offset'], 0)
+                return [update]
+            self.assertEqual(kwargs['offset'], 500001)
+            raise KeyboardInterrupt
+        api.call.side_effect = poll
+        with patch.dict('os.environ', {'AGENT_DELIVERY_TELEGRAM_TOKEN': 'test'}), \
+                patch('delivery.dialog.Telegram', return_value=api):
+            with self.assertRaises(KeyboardInterrupt):
+                command(SimpleNamespace(data=Path(self.temp.name)), SimpleNamespace(dialog_operation='serve'))
+        self.assertEqual(api.call.call_count, 2)
+        self.assertEqual(wait(self.box, q['id'])['option'], 1)
+
     def test_cli_accepts_dialog_operations(self):
         args = parser().parse_args(['dialog', 'ask', '--run-id', 'run', '--text', 'Question', '--option', 'One'])
         self.assertEqual(args.option, ['One'])
