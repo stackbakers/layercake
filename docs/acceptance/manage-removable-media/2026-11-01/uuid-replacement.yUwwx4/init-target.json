@@ -1,0 +1,13 @@
+{
+  "capabilities": {
+    "directory_fsync": true,
+    "file_fsync": true,
+    "hardlinks": true
+  },
+  "filesystem_type": "zfs",
+  "initialized": true,
+  "root": "<ACCEPTANCE_DIR>/uuid-replacement.yUwwx4/archive",
+  "schema": "mdma.target-diagnosis",
+  "target_uuid": "222c4f72-ac69-452d-9ad0-860973e328fc",
+  "version": 1
+}

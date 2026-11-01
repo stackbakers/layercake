@@ -1,0 +1,3 @@
+NAME   PATH        SIZE FSTYPE LABEL UUID                                 MOUNTPOINTS
+sdc    /dev/sdc  119,1G                                                   
+└─sdc1 /dev/sdc1 119,1G exfat        A11C-E001                            /run/media/USER/A11C-E001

@@ -1,0 +1,1 @@
+/dev/sdc1 <ACCEPTANCE_DIR>/source-bind-readonly exfat ro,nosuid,nodev,relatime,uid=1000,gid=1000,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro

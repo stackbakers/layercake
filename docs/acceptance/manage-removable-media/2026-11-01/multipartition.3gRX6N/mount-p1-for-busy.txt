@@ -1,0 +1,1 @@
+Mounted /dev/sdc1 at /run/media/USER/MDMA_P1

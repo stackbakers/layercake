@@ -1,0 +1,2 @@
+exfatprogs version : 1.3.2
+New volume serial : 0x0

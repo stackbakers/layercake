@@ -1,0 +1,3 @@
+NAME   PATH              SIZE FSTYPE MOUNTPOINTS
+sdc    /dev/sdc  127865454592        
+└─sdc1 /dev/sdc1 127848677376 exfat  /run/media/USER/disk

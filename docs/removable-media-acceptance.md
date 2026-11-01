@@ -1,9 +1,9 @@
 # Removable-media acceptance
 
-## Recorded result (2026-10-28)
+## Recorded result (updated 2026-11-01)
 
 Real UDisks acceptance is **partially completed**. An operator ran the tests
-below on a physical Ubuntu desktop during 2026-10-25 through 2026-10-28 and
+below on a physical Ubuntu desktop during 2026-10-25 through 2026-10-31 and
 provided the reports and terminal output. The single-partition import,
 removal, observed card replacement, mutation and Polkit cases behaved as
 described below. Task [3.3](../openspec/changes/manage-removable-media/tasks.md)
@@ -44,16 +44,18 @@ and derived summaries to original members and records both sets of hashes.
 The raw bundle remains outside version control; retain it separately if
 original, unredacted reports or omitted fields are needed.
 
-The OS/session/tool versions, mount-option observations and helper commands
-also rely on the operator's terminal transcript. The bundle does not contain
-the full environment capture, `config.toml`, or the original private-D-Bus
-suite report. Thus it supports this report together with the transcript,
-but is not a fully self-contained reproduction package. Do not include
-camera media or the complete state database merely to fill those gaps.
+The [follow-up selection](acceptance/manage-removable-media/2026-11-01/README.md)
+preserves the continuation reports supplied on 2026-11-01, including the
+original private-D-Bus report, a newer operator checklist and packaging-time
+environment capture. Its manifest records the follow-up bundle hash and
+original/curated member hashes. Full configuration, media and state databases
+remain excluded. Packaging-time versions/revision do not replace per-run
+records or the earlier operator transcript.
 
 `make test-dbus` reported 11 scenarios passed, no failures/skips, at the
-initial revision. Its reported result path was
-`test-results/20261025T225744Z-1cdb84dd-dbus/report.json` (not in the bundle).
+initial revision. The supplied original report confirms those results. Its
+internal run ID is `20261025T225746Z-4fec0068`; the transcript printed the outer
+path `test-results/20261025T225744Z-1cdb84dd-dbus/report.json`.
 That service is synthetic: it does not exercise real mounts, Polkit or
 physical removal. Desktop readiness found the UDisks prerequisites available;
 missing user-service and GNOME-extension implementations belong to separate
@@ -87,10 +89,12 @@ timestamp in any of these journals does not restore a current confirmation.
 ### Checklist coverage and outstanding work
 
 This table maps the observations to `infra/desktop/checklist.json`; it does
-not replace or silently update the operator's stored checklist. The submitted
-`checklist-state.json` contains only `udisks.mount.existing` and
-`udisks.mount.denied`, both marked passed. The other entries still need their
-appropriate operator records. Missing prerequisites and partial results must
+not replace or silently update the operator's stored checklist. The initial
+`checklist-state.json` contains two passed entries. The follow-up snapshot
+contains six: `udisks.claim.worker`, `udisks.eject.denied`,
+`udisks.insert.multi-partition`, `udisks.mount.denied`,
+`udisks.mount.existing` and `udisks.readonly.enforced`. Five scenario IDs
+remain without stored outcomes, including the deferred multi-slot case. Missing prerequisites and partial results must
 not be converted to passes just to complete the section.
 
 | Scenario | Coverage from this run |
@@ -102,19 +106,19 @@ not be converted to passes just to complete the section.
 | `udisks.readonly.enforced` | Passed in the continuation below: mdma-created `ro` mount, complete scan, stable medium and no increase in device or partition write/discard counters during the measured interval. |
 | `udisks.mount.denied` | Passed: real Polkit denial, failed scan and no resulting mount. |
 | `udisks.mount.existing` | Passed: existing writable mount preserved and source mutation detected. Mutation used the explicit-directory import path on that mount. |
-| `udisks.claim.worker` | Partial: symlink alias, bind-mount alias and surviving forked test helper passed; a real transfer-worker/NFS case remains untested. |
+| `udisks.claim.worker` | Passed for source ownership: symlink/bind aliases and a surviving production transfer worker retained the exclusive claim; Eject refused until the worker exited. The transfer worker used a local target; no NFS outage was exercised. |
 | `udisks.eject.busy` | Passed: busy regular unmount refused; after releasing the handle, regular eject succeeded. |
 | `udisks.eject.denied` | Passed across the initial and continuation runs: real Polkit denial, eject with an already-unmounted partition, and a multi-partition busy failure all reported the appropriate removal state. |
 | `udisks.coverage.independent` | Passed: confirmed selected media with unresolved unknown/unsupported entries did not claim whole-card coverage; eject reported backup coverage as `not_checked` independently of removal success. |
 
-Also outstanding is the procedure's USB device reporting nonremovable.
-Before closing task 3.3, provide the missing fixtures, complete the partial
-scenarios, record all required checklist outcomes and reconcile the open
-observations below. Preserve the distinction between the synthetic D-Bus
-contract and real hardware results. User-service/extension acceptance remains
-outside this change.
+The fixed-media USB follow-up below passed discovery and explicit adapter
+selection with kernel `RM=0` and UDisks `MediaRemovable=false`; UDisks
+`Removable` was true. Before closing task 3.3, resolve the deferred required
+multi-slot case, record all required checklist outcomes and reconcile the open observations below. Preserve the distinction
+between the synthetic D-Bus contract and real hardware results.
+User-service/extension acceptance remains outside this change.
 
-### Continuation scope (2026-10-27 through 2026-10-28)
+### Continuation scope (2026-10-27 through 2026-10-31)
 
 The operator explicitly deferred only the multi-slot-reader case. Continue
 the other outstanding scenarios. This deferral does not change the required
@@ -152,8 +156,8 @@ The operator supplied the printed results in the continuation transcript.
 The host records are in acceptance subdirectory `readonly-counters.5OwPCV`
 (`revision.txt`, `devices-before.json`, `devices-after.json`, the four
 `*.stat` snapshots, `counter-deltas.json`, `scan.json`, `scan.exitcode`,
-`scan.stderr` and `mount.txt`). They postdate the curated bundle above and
-have not yet been supplied as files for inclusion in the evidence manifest.
+`scan.stderr` and `mount.txt`). They are preserved in the follow-up selection above; scan plans are
+projected to sanitized summaries.
 The preserved historical checklist snapshot remains unchanged.
 
 #### Bind-mount alias and source ownership
@@ -165,16 +169,15 @@ path, an independent CLI scan through the bind alias returned exit 3 and
 `source busy`. After the holder released its claim, a new claim through the
 bind alias succeeded. Regular unmount of the alias left no alias mount
 (`findmnt` exit 1), while the original source mount remained present and
-read-only. The bind-alias case is passed; this does not replace the remaining
-real transfer-worker/NFS case.
+read-only. The bind-alias case is passed; the production transfer worker
+follow-up is recorded below.
 
 These results are operator-supplied continuation transcript evidence. The
 host's `bind-test-current` pointer identifies the run directory containing
 `revision.txt`, `bind-mount.txt`, `source-identity.txt`, `scan.json` (empty on
 the refused scan), `scan.stderr`, `scan.exitcode`, `claim-after-release.txt`,
 `bind-after-unmount.txt`, `bind-after-unmount.exitcode` and
-`original-mount-after-cleanup.txt`. These files have not yet been supplied
-for inclusion in the preserved evidence manifest.
+`original-mount-after-cleanup.txt`. These files are preserved in the follow-up evidence manifest.
 
 #### Multi-partition selection and regular eject
 
@@ -199,9 +202,7 @@ identified by `multipartition-test-current`. It contains preparation logs
 and `revision.txt`, the `scan-ambiguous.*` and `scan-partition-1.*` reports,
 the `eject-partially-unmounted.*`, `eject-busy-partition-2.*` and
 `eject-after-busy-release.*` reports, plus accompanying device snapshots and
-per-partition mount-query results. The current report relies on the
-operator's printed outputs; these follow-up files have not yet been supplied
-for inclusion in the preserved evidence manifest. The historical checklist
+per-partition mount-query results. These follow-up files are preserved in the follow-up evidence manifest. The historical checklist
 snapshot remains unchanged.
 
 #### Same-UUID replacement and serial restoration (2026-10-28)
@@ -251,8 +252,10 @@ case: no missing-root error was needed to reject B.
 Afterwards both B filesystems were regularly unmounted (`ready=true`).
 The original label `MDMA_P1` was restored and directly read back; the volume
 ID remained `a11ce001`. Thus card A's original serial and card B's original
-test label were restored. No fresh UDisks label snapshot after this final
-restoration has yet been supplied.
+test label were restored. At the start of the 2026-10-31 worker test, the
+operator's mount queries again showed both restored labels, `MDMA_P1` and
+`MDMA_P2`, as their mountpoint names. The fixture preparation also verified
+partition 1's label, UUID, capacity and source-mount device.
 
 The preparation helper initially stopped before writing when unprivileged
 `lsblk` did not report the filesystem type after unmount. It was changed to
@@ -274,9 +277,84 @@ including `serial-attempt.Zsh0PO`, restoration attempt
 follow-up added `label-reset-attempt.VoHe0k`,
 `devices-card-b-same-path.json`, `resume-same-uuid-same-path.*`,
 `status-after-same-path-resume.json` and
-`label-restore-attempt.7jGJ6N`. These are
-operator-supplied transcript results; the follow-up files have not yet been
-supplied for inclusion in the preserved evidence manifest.
+`label-restore-attempt.7jGJ6N`. These files are preserved in the follow-up evidence manifest.
+
+#### Production transfer worker retaining source ownership (2026-10-31)
+
+The operator prepared a dedicated 1-MiB deterministic source file on card B
+partition 1 and an empty staging file in a local host directory. The helper
+used the production `NfsWorkerSupervisor` and `stage_worker`. In the forked
+child only, it wrapped the production source-chunk iterator with a bounded
+operator barrier after the first real read. The worker retained the actual
+source descriptor and staging descriptor while paused. No application source
+code was changed for this test.
+
+After reading 262144 bytes, the supervisor reported
+`cancellation_pending=true`. The disposable test controller detached its
+source claim without unlocking and exited. An independent helper invocation
+confirmed that the controller was gone, the same worker was alive, the actual
+source descriptor remained open and a new source claim was refused. Process
+identities were checked using PID and Linux process start time.
+
+Real UDisks eject then returned exit 3 with `source is already claimed`, an
+empty filesystem-outcome list and `ready=false`: no filesystem unmount was
+attempted. Both card partitions remained mounted. A subsequent independent
+check still found the worker alive with its source descriptor and claim.
+
+After the operator released the barrier, the worker exited, the source claim
+became available and the source file's SHA-256 was unchanged. The local
+staging file contained 262144 bytes; `backup_confirmed` remained false.
+The worker-finished report records `BrokenPipeError` when reporting to the
+exited controller. Staging after controller loss was not accepted as a
+completed import. Regular eject then returned exit 0, listed both filesystems as unmounted and reported
+`ready=true`; both mount queries returned exit 1.
+
+This completes the source-ownership/blocked-worker hardware case. The target
+was local, so this is not an NFS outage, kernel D-state, NFS persistence or
+end-to-end NFS-backend acceptance result. Those storage-specific properties
+remain separate from this change's requirement to retain ownership while
+workers can still access the source.
+
+The operator supplied these results in the continuation transcript. Host
+evidence is in `transfer-worker.BG8rjK`, identified by
+`transfer-worker-test-current`: `fixture.json`, `revision.txt`,
+`devices-before.json`, the executed `helper.py`, `controller.json`,
+`worker-ready.json`, `check-before-eject.json`, `check-after-eject.json`,
+`eject-while-worker.*`, `worker-finished.json`, `after-release.json`,
+`release.exitcode`, `eject-after-worker.*` and per-partition mount-query
+records. These files are preserved in the follow-up evidence manifest; the executed
+helper is sanitized audit text (`helper.py.txt`). The generated source and partial staging file
+were retained as test fixtures; the final state has no owning worker or
+remaining card mount. The historical checklist snapshot is unchanged.
+
+#### Fixed-media USB discovery and explicit selection (2026-10-31)
+
+An external USB HDD of approximately 3.6 TiB reported kernel `RM=0` and was
+listed by `mdma devices --json`. The operator then selected its whole-device
+filesystem explicitly using the production `UDisks.select()` adapter method.
+The collected drive properties were `ConnectionBus="usb"`,
+`Removable=true`, `MediaRemovable=false`; the kernel removable value was 0.
+Explicit selection returned the expected filesystem observation and existing
+mount. No difference between the before/after mount snapshots was reported.
+
+This passes discovery and explicit selection of the observed fixed-media
+USB device. The test only queried device/mount metadata; it did not scan or
+import the HDD's contents or request mount/unmount operations. The serial,
+label and filesystem UUID of that unrelated HDD are intentionally omitted
+from this narrative and must be sanitized in any curated reports.
+
+Because `Removable` was true, this hardware run does not isolate the
+USB-connection fallback when neither UDisks removable flag is truthy. That
+case is represented by the deterministic snapshot in
+[test_removable.py](../tests/test_removable.py),
+`DiscoveryCase.test_usb_nonremovable_and_separate_identities`, with
+`Removable=false` and an absent `MediaRemovable` property. Do not describe
+the HDD as having both UDisks removable flags false.
+
+The host's `usb-nonremovable-test-current` pointer identifies the run
+directory containing `revision.txt`, `selection-and-properties.json`,
+`mount-before.txt` and `mount-after.txt`. These files are preserved in the follow-up evidence manifest with unrelated
+HDD identifiers replaced by roles.
 
 ### Failures, retests and unresolved observations
 

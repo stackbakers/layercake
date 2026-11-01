@@ -1,0 +1,9 @@
+{
+  "controller_exited": true,
+  "worker_alive": true,
+  "actual_source_descriptor_open": true,
+  "source_claim_busy": true,
+  "first_block_bytes": 262144,
+  "worker_pid": 927720,
+  "backup_confirmed": false
+}

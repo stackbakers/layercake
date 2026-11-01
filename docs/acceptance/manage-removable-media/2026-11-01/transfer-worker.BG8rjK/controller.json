@@ -1,0 +1,19 @@
+{
+  "controller": {
+    "pid": 927715,
+    "state": "R",
+    "start_ticks": "73978420"
+  },
+  "worker": {
+    "pid": 927720,
+    "state": "R",
+    "start_ticks": "73978426"
+  },
+  "cancellation_pending": true,
+  "claim_detached_without_unlock": true,
+  "source_block_read": 262144,
+  "target_kind": "local test directory; no NFS outage simulated",
+  "xdg_runtime_dir": "/run/user/1000",
+  "claim_uid": 1000,
+  "backup_confirmed": false
+}

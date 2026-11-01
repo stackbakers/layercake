@@ -1,0 +1,31 @@
+{
+  "connection_bus": "usb",
+  "drive_removable": true,
+  "media_removable": false,
+  "kernel_removable": 0,
+  "explicit_selection": {
+    "object_path": "/org/freedesktop/UDisks2/block_devices/sda",
+    "reader": "/org/freedesktop/UDisks2/drives/WDC_WD40NMZW_11GX6S1_USB_FIXED_A",
+    "reader_serial": "USB_FIXED_A",
+    "device_node": "/dev/sda",
+    "device_number": 2048,
+    "uuid": "FIXED_USB_UUID",
+    "label": "USB_FIXED_A",
+    "media_generation": [
+      1793469113578313,
+      1793469113578313,
+      "",
+      4000752599040
+    ],
+    "mount_points": [
+      "/run/media/USER/USB_FIXED_A"
+    ],
+    "major_minor": [
+      8,
+      0
+    ],
+    "mount_ids": [
+      1160
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "worker_exited": true,
+  "source_claim_available": true,
+  "source_fixture_unchanged": true,
+  "source_read_error": null,
+  "staging_bytes": 262144,
+  "backup_confirmed": false,
+  "note": "Staging after controller exit is test data, never an accepted import result."
+}

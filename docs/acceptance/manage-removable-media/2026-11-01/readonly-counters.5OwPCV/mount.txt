@@ -1,0 +1,1 @@
+/dev/sdc1 /run/media/USER/disk exfat ro,nosuid,nodev,relatime,uid=1000,gid=1000,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro

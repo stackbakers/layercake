@@ -1,0 +1,4 @@
+NAME   PATH        SIZE FSTYPE LABEL   UUID                                 MOUNTPOINTS
+sdc    /dev/sdc  119,1G                                                     
+├─sdc1 /dev/sdc1   512M vfat   MDMA_P1 A11C-E001                            
+└─sdc2 /dev/sdc2   512M vfat   MDMA_P2 A11C-E002                            

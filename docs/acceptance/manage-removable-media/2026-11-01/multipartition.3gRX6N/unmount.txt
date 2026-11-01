@@ -1,0 +1,1 @@
+Unmounted /dev/sdc1.
