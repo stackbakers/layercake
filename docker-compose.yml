@@ -10,11 +10,9 @@ services:
         USER_NAME: ${USER_NAME:-vscode}
     volumes:
       - home:${USER_HOME:-/home/vscode}
-      - type: volume
-        source: source
+      - type: bind
+        source: .
         target: /workspace
-        volume:
-          nocopy: true
       - type: bind
         source: ${DOCKER_SOCKET_PATH:-/var/run/docker.sock}
         target: /var/run/docker-host.sock
