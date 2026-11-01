@@ -316,3 +316,24 @@ class PromptAdoptionTests(unittest.TestCase):
             backups=list((runner.journal.path/'prompt-backups').glob('*.json'))
             self.assertEqual(read_json(backups[0])['implementer'],'legacy prompt')
         finally:fixture.doCleanups()
+
+    def test_prompt_adoption_in_final_context_preserves_pre_review_gate(self):
+        import test_agent_delivery as fixtures
+        from unittest.mock import patch
+        from delivery.config import atomic_json
+        fixture=fixtures.DeliveryTests();fixture.setUp()
+        try:
+            runner=fixture.runner()
+            runner.s.update(status='INTERRUPTED', final_context=True,
+                            next_phase='PRE_FINAL_CHECK')
+            runner.s['prompts']['implementer']='legacy prompt'
+            runner.save()
+            atomic_json(fixture.repo.config_path,fixture.config)
+            def capture(actual,prepare=None):
+                prepare();return actual.s
+            with patch('delivery.cli.Runner.preflight'),patch('delivery.cli.run_guarded',side_effect=capture):
+                fixture.cli('resume','test-run','--use-current-config')
+            state=runner.journal.load()
+            self.assertEqual(state['next_phase'],'CHECK')
+            self.assertEqual(state['after_check'],'PRE_FINAL_CHECK')
+        finally:fixture.doCleanups()

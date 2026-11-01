@@ -252,7 +252,7 @@ def resume(repo, args):
                 s['sessions'] = {}
                 s['final_repair_task'] = None
                 if s.get('final_context'):
-                    s['after_check'] = 'FINAL_REVIEW'
+                    s['after_check'] = 'PRE_FINAL_CHECK'
                 runner.handoff('Externe Änderung/Konfiguration/Version: Neuplanung; alle Budgets erhalten',
                                'CHECK' if s.get('final_context') else 'IMPLEMENT')
             elif s['status'] in ('INTERRUPTED', 'FAILED', 'BLOCKED', 'BUDGET_EXHAUSTED'):
