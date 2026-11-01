@@ -29,13 +29,17 @@ class Mailbox:
                 'last_update_at': None, 'seen_updates': []}
             original = json.dumps(state, sort_keys=True) if self.path.exists() else None
             if 'seen_updates' not in state:
-                # Older mailboxes know a cursor, but no individual updates. Keep
-                # that watermark together with the original snapshot time; a
-                # newly generated lower ID must still pass after a sequence reset.
+                # Legacy data has no receive history. For one retention window,
+                # quarantine ambiguous lower IDs instead of guessing their age.
                 state['legacy_cursor'] = {'offset': state['offset'],
-                                          'saved_at': self.path.stat().st_mtime}
+                                          'until': time.time() + 86400}
                 state['seen_updates'] = []
                 state['last_update_at'] = None
+            legacy = state.get('legacy_cursor')
+            if legacy and 'until' not in legacy:
+                # Upgrade the earlier mtime-based migration as well.
+                legacy.pop('saved_at', None)
+                legacy['until'] = time.time() + 86400
             yield state
             if json.dumps(state, sort_keys=True) != original:
                 atomic_json(self.path, state)
@@ -126,12 +130,6 @@ def incoming(box, update):
         # across crashes before the next getUpdates acknowledges the cursor.
         s['seen_updates'] = (s.get('seen_updates', []) + [fingerprint])[-1024:]
         s['last_update_at'] = time.time()
-        legacy = s.get('legacy_cursor')
-        if (legacy and update['update_id'] < legacy['offset'] and
-                message.get('date', 0) <= legacy['saved_at']):
-            # Fingerprint the replay, without changing its already committed
-            # effects/cursor. The next poll can acknowledge the old watermark.
-            return
         # Effects, queued acknowledgement and cursor commit together, without I/O.
         s['offset'] = update['update_id'] + 1
         if chat.get('type') != 'private' or not user.get('id') or not text:
@@ -144,6 +142,26 @@ def incoming(box, update):
                 s.pop('code', None)
                 reply = 'Verbunden. /tools off|MINUTEN; /verbosity kurz|normal|ausführlich; /status'
         elif pair == {'chat': chat.get('id'), 'user': user.get('id')}:
+            if text.startswith('/confirm '):
+                key = text.split(maxsplit=1)[1]
+                pending = s.get('legacy_pending', {}).pop(key, None)
+                if pending is None:
+                    s['outbox'].append({'id': uuid.uuid4().hex,
+                        'text': 'Unbekannte oder bereits bestätigte Übernahme-ID.', 'time': time.time()})
+                    return
+                text = pending['text']
+            else:
+                legacy = s.get('legacy_cursor')
+                if (legacy and time.time() < legacy['until'] and
+                        update['update_id'] < legacy['offset'] and text != '/status'):
+                    # Persist before acknowledging Telegram. Never infer processing
+                    # from file timestamps, which also reflect outgoing events.
+                    key = fingerprint[:16]
+                    s.setdefault('legacy_pending', {})[key] = {'text': text, 'update_id': update['update_id']}
+                    s['outbox'].append({'id': uuid.uuid4().hex, 'time': time.time(),
+                        'text': 'Nach Upgrade ist unklar, ob diese Nachricht bereits verarbeitet wurde: ' +
+                                text + '\nEinmalig ausführen: /confirm ' + key})
+                    return
             if text.startswith('/tools '):
                 value = text.split(maxsplit=1)[1]
                 if value == 'off' or (value.isascii() and value.isdigit() and 1 <= int(value) <= 1440):
@@ -161,6 +179,8 @@ def incoming(box, update):
             elif text == '/status':
                 pending = [q['id'] for q in s['questions'].values() if q['answer'] is None]
                 reply = f"Tools: {s['interval']} min; {s['verbosity']}; offene Fragen: {', '.join(pending) or 'keine'}"
+                if s.get('legacy_pending'):
+                    reply += '\nOffene Übernahmen: ' + ', '.join('/confirm ' + key for key in s['legacy_pending'])
             elif text.startswith('/answer '):
                 reply = 'ANSWER'
             else:

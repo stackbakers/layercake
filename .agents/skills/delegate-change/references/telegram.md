@@ -61,3 +61,16 @@ unabhängig von diesen Einstellungen aktiv. Während Netzfehlern wird wiederholt
 die CLI bleibt nutzbar. Zustellung ist mindestens einmal: Ein Absturz nach dem
 Senden und vor der lokalen Bestätigung kann eine Nachricht duplizieren. Antworten
 werden trotzdem nur einmal angenommen. Lange Meldungen werden aufgeteilt.
+
+## Übernahme älterer Mailboxen
+
+Ältere Mailboxen speichern keine einzelnen empfangenen Updates. Bei einer
+kleineren Telegram-ID lässt sich deshalb während der Umstellung nicht sicher
+feststellen, ob eine Nachricht schon verarbeitet wurde oder aus einer neuen
+ID-Sequenz stammt. Solche Nachrichten werden in den ersten 24 Stunden nach der
+Migration dauerhaft zur Klärung gespeichert und mit ihrem Inhalt gemeldet.
+Mit `/confirm ÜBERNAHME-ID` kannst du die gespeicherte Nachricht einmalig ausführen;
+`/status` zeigt die offenen Übernahmen. Nur der gekoppelte Benutzer darf bestätigen.
+Die Nachrichten bleiben über Neustarts und das Ende dieses Zeitfensters erhalten.
+Bereits beantwortete Fragen bleiben auch bei Bestätigung hinfällig. Normale neue
+Mailboxen benötigen diese einmalige Übernahme nicht.

@@ -287,23 +287,77 @@ class DialogTests(unittest.TestCase):
             self.assertEqual(s['outbox'], [])
             self.assertEqual(s['legacy_cursor']['offset'], 21)
 
-    def test_upgrade_of_idle_legacy_mailbox_accepts_new_lower_id(self):
+    def test_upgrade_of_idle_legacy_mailbox_preserves_lower_id_for_confirmation(self):
         self.pair()
         q = self.box.ask('run', 'Question', ['One'])
         with self.box.edit() as s:
             s['offset'] = 1000001
         self.legacy_snapshot(time.time() - 8 * 86400)
         restarted = Mailbox(Path(self.temp.name))
-        # A local write during upgrade must not replace the original time fence.
+        # Local writes during upgrade do not classify incoming messages as old.
         restarted.event('Resuming attached session')
         update = {'update_id': 500000, 'message': {'date': int(time.time()),
                   'text': '/answer ' + q['id'] + ' 1',
                   'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}}
         incoming(restarted, update)
-        self.assertEqual(wait(restarted, q['id'])['option'], 1)
         with restarted.edit() as s:
+            self.assertIsNone(s['questions'][q['id']]['answer'])
             self.assertEqual(s['offset'], 500001)
-            self.assertLess(s['legacy_cursor']['saved_at'], time.time() - 7 * 86400)
+            key = next(iter(s['legacy_pending']))
+        confirm = {'update_id': 500001, 'message': dict(update['message'], text='/confirm ' + key)}
+        incoming(restarted, confirm)
+        self.assertEqual(wait(restarted, q['id'])['option'], 1)
+        incoming(restarted, confirm)
+        with restarted.edit() as s:
+            self.assertEqual(s['offset'], 500002)
+            self.assertEqual(s['legacy_pending'], {})
+
+    def test_recent_local_write_does_not_discard_unread_lower_id(self):
+        self.pair()
+        q = self.box.ask('run', 'Question', ['One'])
+        with self.box.edit() as s:
+            s['offset'] = 1000001
+        self.legacy_snapshot(time.time())  # Last write was an outgoing event.
+        update = {'update_id': 500000, 'message': {'date': int(time.time()) - 60,
+                  'text': '/answer ' + q['id'] + ' 1 extra',
+                  'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}}
+        incoming(self.box, update)
+        restarted = Mailbox(Path(self.temp.name))
+        with restarted.edit() as s:
+            key = next(iter(s['legacy_pending']))
+            self.assertEqual(s['legacy_pending'][key]['text'], update['message']['text'])
+            self.assertEqual(s['offset'], 500001)
+            self.assertTrue(any('/confirm ' + key in e['text'] for e in s['outbox']))
+        self.receive('/confirm ' + key, user=8)
+        with restarted.edit() as s:
+            self.assertIn(key, s['legacy_pending'])
+            self.assertIsNone(s['questions'][q['id']]['answer'])
+        self.receive('/confirm ' + key)
+        self.assertEqual(wait(restarted, q['id'])['guidance'], 'extra')
+        self.receive('/confirm ' + key)
+        with restarted.edit() as s:
+            self.assertEqual(s['legacy_pending'], {})
+            self.assertEqual(sum(e['text'] == 'Antwort angenommen.' for e in s['outbox']), 1)
+
+    def test_legacy_replay_does_not_execute_until_confirmed_and_new_ids_resume(self):
+        self.pair()
+        with self.box.edit() as s:
+            s.update(offset=100, interval=5)
+        self.box.event('Preserve tool', tool=True)
+        self.legacy_snapshot(time.time())
+        update = {'update_id': 20, 'message': {'date': int(time.time()), 'text': '/tools off',
+                  'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}}
+        incoming(self.box, update)
+        with self.box.edit() as s:
+            self.assertEqual(s['interval'], 5)
+            self.assertEqual(len(s['tools']), 1)
+            until = s['legacy_cursor']['until']
+        fresh = {'update_id': 21, 'message': dict(update['message'], text='/tools 10')}
+        with patch('delivery.dialog.time.time', return_value=until + 1):
+            incoming(self.box, fresh)
+        with self.box.edit() as s:
+            self.assertEqual(s['interval'], 10)
+            self.assertEqual(len(s['legacy_pending']), 1)
 
     def test_cli_accepts_dialog_operations(self):
         args = parser().parse_args(['dialog', 'ask', '--run-id', 'run', '--text', 'Question', '--option', 'One'])
