@@ -142,3 +142,11 @@ Zähler niemals zurücksetzen. Eine technische Schemaobergrenze ist bei einer
 explizit beauftragten Erweiterung anzupassen und zu prüfen, kein Anlass für eine
 erneute Freigabe derselben Zahl. Nach einem Konfigurationsfehler keine abhängigen
 Resume- oder Modellaufrufe starten.
+
+## Optionale Telegram-Kommunikation (nur Attached)
+
+Für Einrichtung, Befehle und Grenzen siehe [Telegram](references/telegram.md).
+Bei gesetztem `AGENT_DELIVERY_TELEGRAM_TOKEN` nutze die Dialog-Brücke aus dem
+Supervisorprompt für Updates, Tool-Ereignisse und echte Nutzerfragen. Halte den
+Empfänger parallel zur aktiven Sitzung am Leben. Telegram ersetzt keine
+Plattformfreigaben. Detached wird durch diese Integration nicht verändert.

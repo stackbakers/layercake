@@ -65,6 +65,17 @@ def parser():
     resume.add_argument('--_ready-file',help=argparse.SUPPRESS)
     resume.add_argument('--decision'); resume.add_argument('--use-current-config', action='store_true')
     cancel = commands.add_parser('cancel'); cancel.add_argument('run_id')
+    dialog = commands.add_parser('dialog', help='Attached CLI/Telegram dialog')
+    ds = dialog.add_subparsers(dest='dialog_operation', required=True)
+    for name in ('pair', 'serve', 'pending'):
+        ds.add_parser(name)
+    ask = ds.add_parser('ask')
+    ask.add_argument('--run-id', required=True)
+    ask.add_argument('--text', required=True)
+    ask.add_argument('--option', action='append', required=True)
+    wait = ds.add_parser('wait'); wait.add_argument('question_id')
+    answer = ds.add_parser('answer'); answer.add_argument('question_id'); answer.add_argument('text')
+    event = ds.add_parser('event'); event.add_argument('text'); event.add_argument('--tool', action='store_true')
     return p
 
 
@@ -322,6 +333,10 @@ def main(argv=None):
                 return live_probe(Repository(), args)
             return 0 if sandbox['available'] and all(p['capabilities'] for p in probes.values()) else 4
         repo = Repository()
+        if args.command == 'dialog':
+            from .dialog import command
+            command(repo, args)
+            return 0
         if args.command in ('run','resume') and getattr(args,'background',False):
             emit(launch(repo,args,argv)); return 0
         if args.command == 'smoke-autonomous':

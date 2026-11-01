@@ -184,6 +184,9 @@ class Runner:
         self.s['reason'] = reason
         self.save()
         self.journal.event('state', status=status, diagnostic_path='state.json', snapshot=self.s['snapshot'])
+        if self.c['supervisor']['mode'] == 'attached' and os.environ.get('AGENT_DELIVERY_TELEGRAM_TOKEN'):
+            from .dialog import Mailbox
+            Mailbox(self.repo.data).event(f"[{self.s['run_id']}] Phase: {status}")
         if status in STOPS:
             self.s.update(active_role=None,active_check=None,subphase='stopped')
         if status != 'PASSED':

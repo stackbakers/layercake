@@ -410,3 +410,15 @@ remains available for explicitly configured background runs.
 supervision; `--supervisor-resource ID` explicitly selects detached supervision for
 compatibility with existing commands. See the delegate-change skill for the loop
 and its stopping conditions.
+
+### Optional Telegram for attached supervision
+
+Attached sessions can use a private Telegram bot for updates and numbered questions.
+Configure `AGENT_DELIVERY_TELEGRAM_TOKEN`, then use `agent-delivery dialog pair`
+and keep `agent-delivery dialog serve` running. CLI and Telegram share a durable
+mailbox: the first complete valid reply wins, with no question deadline.
+Tool reports are independently controlled by `/tools off` or `/tools 5` (minutes)
+and `/verbosity kurz|normal|ausführlich`. Attached supervisors explicitly record
+sanitized tool summaries; runner phase transitions are emitted automatically when
+the token is present. See the [setup and operational limits](.agents/skills/delegate-change/references/telegram.md).
+This integration does not change detached supervision.

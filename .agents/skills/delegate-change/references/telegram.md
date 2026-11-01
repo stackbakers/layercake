@@ -1,0 +1,63 @@
+# Telegram für Attached-Sitzungen
+
+Erstelle einen eigenen Bot bei BotFather und hinterlege dessen Token lokal als
+`AGENT_DELIVERY_TELEGRAM_TOKEN` in der Umgebung des Supervisors/Empfängers.
+Den Token weder als CLI-Argument noch in Chat, Projektkonfiguration oder Logs schreiben.
+Ein dedizierter Bot je Repository ist erforderlich: Telegram hat einen gemeinsamen
+Update-Cursor pro Bot. Bestehende Webhooks müssen für Long Polling entfernt sein.
+
+1. `agent-delivery dialog pair` erzeugt einen zehn Minuten gültigen Verbindungscode.
+2. `agent-delivery dialog serve` in einem separaten Terminal/aktiven Werkzeugprozess starten.
+3. Den angezeigten `/start CODE` im privaten Bot-Chat senden.
+
+Nur der gekoppelte private Chat und Benutzer darf antworten und Einstellungen ändern.
+Lokale Dialogdaten liegen privat unter dem Git-common-dir in `agent-delivery/dialog`;
+Tokens werden dort nicht gespeichert. Ohne Token funktioniert die CLI weiterhin;
+`serve` baut dann keine Netzwerkverbindung auf. Der Empfänger muss für Zustellung
+laufen. Er startet keine eigene Supervisorinstanz und weckt keine beendete Sitzung.
+
+## Fragen
+
+```sh
+agent-delivery dialog ask --run-id RUN --text 'Wie weiter?' --option 'Reparieren' --option 'Abbrechen'
+agent-delivery dialog answer FRAGE-ID '1 Zusätzliche Weisung'
+agent-delivery dialog pending
+agent-delivery dialog wait FRAGE-ID
+```
+
+`ask` zeigt die Frage und wartet unbegrenzt; interaktiv genügt `1` oder `1 Weisung`.
+In Telegram sende `/answer FRAGE-ID 1 Weisung`. Die letzte Option ist automatisch
+„Andere Weisung“ und benötigt Freitext. Eine komplette Nachricht wird sofort als
+Antwort gewertet. Textantworten erlauben jede Option zusammen mit einer Weisung,
+ohne einen vorzeitigen Button-Klick als Entscheidung zu behandeln.
+Die erste gültige Antwort gewinnt unter Dateisperre. Späte Antworten bleiben ohne
+Wirkung; Telegram erhält eine Erledigt-Meldung. Alte Nachrichten bleiben sichtbar.
+Neustarts behalten offene Fragen und Antworten. Ein abgebrochener wait-Prozess
+kann mit `wait` fortgesetzt werden; währenddessen wird kein Runnerbudget verbraucht.
+Die aktive Attached-Sitzung muss den Prozess verfolgen und danach fortfahren.
+Antworten im aufrufenden CLI/Chat übermittelt der Supervisor mit `dialog answer`
+an dieselbe Ablage. Eine zusätzliche native, blockierende Plattformabfrage wird
+nicht geöffnet, da diese durch Telegram nicht geschlossen werden kann.
+
+## Ereignisse und Tool-Berichte
+
+`dialog event 'Start/Phasenwechsel/Blockade/Abschluss …'` stellt eine feste Meldung
+in die Zustellwarteschlange. `dialog event --tool 'Werkzeug: Zweck und Ergebnis'`
+erfasst explizit bereinigte Zusammenfassungen. Fremde Werkzeuge der Attached-Sitzung
+können nicht automatisch abgefangen werden; der Supervisor muss diese Ereignisse
+melden. Tool-Berichte enthalten die gesammelten Beschreibungen, ohne zusätzliche
+Modellaufrufe. Detailgrade begrenzen die Länge pro Ereignis.
+
+Telegram-Befehle:
+
+- `/tools off`: Tool-Berichte abschalten (Standard).
+- `/tools 5`, `/tools 10`, `/tools 15`: Intervall in Minuten; 1–1440 möglich.
+- `/verbosity kurz`, `/verbosity normal`, `/verbosity ausführlich`: Detailgrad.
+- `/status`: Einstellungen und offene Fragen.
+
+Intervalländerungen beginnen ein neues Zeitfenster und verwerfen den bisherigen
+Tool-Puffer. Leere Zeitfenster erzeugen keine Meldung. Feste Ereignisse bleiben
+unabhängig von diesen Einstellungen aktiv. Während Netzfehlern wird wiederholt;
+die CLI bleibt nutzbar. Zustellung ist mindestens einmal: Ein Absturz nach dem
+Senden und vor der lokalen Bestätigung kann eine Nachricht duplizieren. Antworten
+werden trotzdem nur einmal angenommen. Lange Meldungen werden aufgeteilt.

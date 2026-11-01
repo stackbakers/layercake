@@ -335,3 +335,10 @@ Manifeständerung oder Cacheverlust. Das ist keine physische Plattenplatzgrenze;
 Speicherfehler bleiben Fehler. Vor Reservierung eines Workeraufrufs prüft der
 Runner die Kapazität und meldet Belegung und Limit. Erreicht ein laufender
 Prozess erst später das Limit, bleibt sein verbrauchter Aufruf gezählt.
+
+## Attached Telegram
+
+Optionale Einrichtung und Dialogbefehle: `references/telegram.md`.
+`agent-delivery dialog --help` zeigt die Unterbefehle. Token über
+`AGENT_DELIVERY_TELEGRAM_TOKEN`; `dialog pair` koppelt den privaten Chat,
+`dialog serve` übernimmt Empfang, feste Meldungen und Tool-Berichte.
