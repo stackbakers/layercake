@@ -5,7 +5,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / '.agents/skills/delegate-change/scripts'))
 from delivery.dialog import Mailbox, Telegram, incoming, flush, wait, command
@@ -27,9 +27,11 @@ class DialogTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.box = Mailbox(Path(self.temp.name))
         self.api = FakeAPI()
+        self.update_id = 0
 
     def receive(self, text, user=7, chat=7):
-        incoming(self.box, self.api, {'message': {'text': text,
+        self.update_id += 1
+        incoming(self.box, {'update_id': self.update_id, 'message': {'text': text,
                  'chat': {'id': chat, 'type': 'private'}, 'from': {'id': user}}})
 
     def pair(self):
@@ -130,6 +132,62 @@ class DialogTests(unittest.TestCase):
         self.receive('私')
         with self.box.edit() as s:
             self.assertNotIn('pair', s)
+
+    def test_replayed_tool_command_preserves_buffer_timer_and_ack_after_restart(self):
+        self.pair()
+        update = {'update_id': 20, 'message': {'text': '/tools 5',
+                  'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}}
+        incoming(self.box, update)
+        with patch.object(self.api, 'send', side_effect=DeliveryError('offline')):
+            with self.assertRaises(DeliveryError):
+                flush(self.box, self.api)
+        self.box.event('Completed tool', tool=True)
+        with self.box.edit() as s:
+            original = s.copy()
+        restarted = Mailbox(Path(self.temp.name))
+        with patch('delivery.dialog.time.time', return_value=time.time() + 100):
+            incoming(restarted, update)
+        with restarted.edit() as s:
+            self.assertEqual(s, original)
+            self.assertEqual(s['offset'], 21)
+        flush(restarted, self.api)
+        self.assertEqual(sum(text == 'Tool-Intervall: 5' for _, text in self.api.sent), 1)
+
+    def test_serve_receives_answer_despite_repeated_outbound_failure(self):
+        from types import SimpleNamespace
+        self.pair()
+        q = self.box.ask('run', 'Question', ['One'])
+        update = {'update_id': 30, 'message': {'text': '/answer ' + q['id'] + ' 1 extra',
+                  'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}}
+        api = Mock()
+        api.send.side_effect = DeliveryError('outbound unavailable')
+        api.call.side_effect = [[update], KeyboardInterrupt]
+        with patch.dict('os.environ', {'AGENT_DELIVERY_TELEGRAM_TOKEN': 'test'}), \
+                patch('delivery.dialog.Telegram', return_value=api), \
+                patch('sys.stderr'):
+            with self.assertRaises(KeyboardInterrupt):
+                command(SimpleNamespace(data=Path(self.temp.name)), SimpleNamespace(dialog_operation='serve'))
+        self.assertEqual(wait(self.box, q['id'])['guidance'], 'extra')
+        self.assertEqual(api.call.call_count, 2)
+        self.assertGreaterEqual(api.send.call_count, 2)
+        with self.box.edit() as s:
+            self.assertEqual(s['offset'], 31)
+            self.assertTrue(s['outbox'])
+
+    def test_answer_and_ack_commit_with_cursor_only_once(self):
+        self.pair()
+        q = self.box.ask('run', 'Question', ['One'])
+        update = {'update_id': 40, 'message': {'text': '/answer ' + q['id'] + ' 1',
+                  'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}}
+        incoming(self.box, update)
+        with self.box.edit() as s:
+            original = s.copy()
+        incoming(self.box, update)
+        with self.box.edit() as s:
+            self.assertEqual(s, original)
+            self.assertEqual(s['offset'], 41)
+            self.assertEqual(s['questions'][q['id']]['answer']['option'], 1)
+            self.assertEqual(sum(e['text'] == 'Antwort angenommen.' for e in s['outbox']), 1)
 
     def test_cli_accepts_dialog_operations(self):
         args = parser().parse_args(['dialog', 'ask', '--run-id', 'run', '--text', 'Question', '--option', 'One'])

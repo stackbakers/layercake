@@ -49,23 +49,28 @@ class Mailbox:
         return q
 
     def answer(self, key, value, source):
-        parts = value.strip().split(maxsplit=1)
-        try:
-            option = int(parts[0])
-        except (IndexError, ValueError):
-            raise DeliveryError('Antwort: NUMMER [zusätzliche Weisung]') from None
-        guidance = parts[1].strip() if len(parts) > 1 else ''
         with self.edit() as s:
-            q = s['questions'].get(key)
-            if not q:
-                raise DeliveryError('Unbekannte Frage')
-            if q['answer'] is not None:
-                return False
-            if not 1 <= option <= len(q['options']) or (option == len(q['options']) and not guidance):
-                raise DeliveryError('Ungültige Option oder fehlende andere Weisung')
-            q['answer'] = {'option': option, 'guidance': guidance, 'source': source, 'time': time.time()}
-            s['outbox'].append({'id': uuid.uuid4().hex, 'text': f'Frage {key}: über {source} beantwortet; erledigt.', 'time': time.time()})
-        return True
+            return answer_question(s, key, value, source)
+
+
+def answer_question(s, key, value, source):
+    """Apply an answer inside the caller's mailbox transaction."""
+    parts = value.strip().split(maxsplit=1)
+    try:
+        option = int(parts[0])
+    except (IndexError, ValueError):
+        raise DeliveryError('Antwort: NUMMER [zusätzliche Weisung]') from None
+    guidance = parts[1].strip() if len(parts) > 1 else ''
+    q = s['questions'].get(key)
+    if not q:
+        raise DeliveryError('Unbekannte Frage')
+    if q['answer'] is not None:
+        return False
+    if not 1 <= option <= len(q['options']) or (option == len(q['options']) and not guidance):
+        raise DeliveryError('Ungültige Option oder fehlende andere Weisung')
+    q['answer'] = {'option': option, 'guidance': guidance, 'source': source, 'time': time.time()}
+    s['outbox'].append({'id': uuid.uuid4().hex, 'text': f'Frage {key}: über {source} beantwortet; erledigt.', 'time': time.time()})
+    return True
 
 
 def render(q):
@@ -96,14 +101,18 @@ class Telegram:
             self.call('sendMessage', chat_id=chat, text=text[start:start + 3500])
 
 
-def incoming(box, api, update):
+def incoming(box, update):
     message = update.get('message', {})
     chat, user = message.get('chat', {}), message.get('from', {})
     text = message.get('text', '').strip()
-    if chat.get('type') != 'private' or not user.get('id') or not text:
-        return
     reply = None
     with box.edit() as s:
+        if update['update_id'] < s['offset']:
+            return
+        # Effects, queued acknowledgement and cursor commit together, without I/O.
+        s['offset'] = update['update_id'] + 1
+        if chat.get('type') != 'private' or not user.get('id') or not text:
+            return
         pair = s.get('pair')
         if not pair:
             if (s.get('code') and time.time() < s.get('code_until', 0) and
@@ -133,14 +142,15 @@ def incoming(box, api, update):
                 reply = 'ANSWER'
             else:
                 reply = '/answer FRAGE-ID NUMMER [Weisung], /tools off|MINUTEN, /verbosity kurz|normal|ausführlich, /status'
-    if reply == 'ANSWER':
-        try:
-            _, key, value = text.split(maxsplit=2)
-            reply = 'Antwort angenommen.' if box.answer(key, value, 'Telegram') else 'Bereits beantwortet; Anfrage hinfällig.'
-        except (DeliveryError, ValueError) as exc:
-            reply = str(exc) if isinstance(exc, DeliveryError) else '/answer FRAGE-ID NUMMER [Weisung]'
-    if reply:
-        api.send(chat['id'], reply)
+        if reply == 'ANSWER':
+            try:
+                _, key, value = text.split(maxsplit=2)
+                accepted = answer_question(s, key, value, 'Telegram')
+                reply = 'Antwort angenommen.' if accepted else 'Bereits beantwortet; Anfrage hinfällig.'
+            except (DeliveryError, ValueError) as exc:
+                reply = str(exc) if isinstance(exc, DeliveryError) else '/answer FRAGE-ID NUMMER [Weisung]'
+        if reply:
+            s['outbox'].append({'id': uuid.uuid4().hex, 'text': reply, 'time': time.time()})
 
 
 def flush(box, api, now=None):
@@ -215,12 +225,13 @@ def command(repo, args):
             while True:
                 try:
                     flush(box, api)
+                except DeliveryError:
+                    print('Telegram-Zustellung gestört; Empfang wird fortgesetzt.', file=sys.stderr)
+                try:
                     with box.edit() as s:
                         offset = s['offset']
                     for update in api.call('getUpdates', offset=offset, timeout=5, allowed_updates=['message']):
-                        incoming(box, api, update)
-                        with box.edit() as s:
-                            s['offset'] = update['update_id'] + 1
+                        incoming(box, update)
                 except DeliveryError:
                     print('Telegram-Verbindung gestört; erneuter Versuch in 5 Sekunden.', file=sys.stderr)
                     time.sleep(5)
