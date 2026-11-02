@@ -1,2 +1,0 @@
-exfatprogs version : 1.3.2
-volume serial : 0xa11ce001

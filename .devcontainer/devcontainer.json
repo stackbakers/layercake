@@ -1,12 +1,12 @@
 {
-  "name": "mdma",
+  "name": "Development",
   "dockerComposeFile": [
     "../docker-compose.yml",
     "../docker-compose.dev.yml"
   ],
-  "service": "mdma",
+  "service": "dev",
   "runServices": [
-    "mdma"
+    "dev"
   ],
   "initializeCommand": [
     "make",

@@ -104,7 +104,7 @@ Die Wiederverwendung eines bereits laufenden Services entspricht dem
 [Devcontainer-CLI-Ablauf](https://github.com/devcontainers/cli/blob/main/src/spec-node/dockerCompose.ts).
 
 Kommentare und abschließende Kommas in `devcontainer.json` werden unterstützt.
-Die Make-Ziele verwenden denselben Parser. Die MDMA-Initialisierung erhält eine
+Die Make-Ziele verwenden denselben Parser. Die Template-Initialisierung erhält eine
 bestehende `.env` und benennt keine Services oder Dateien um.
 `dockerComposeFile` kann eine Datei oder eine geordnete Liste relativer/absoluter
 Dateipfade enthalten. Build, Start, Stop, Konfigurationsprüfung, Shell und `down`

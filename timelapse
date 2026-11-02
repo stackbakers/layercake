@@ -1,3 +1,0 @@
-# # timelapse stuff
-# # i=0; for jpg in *.jpg; do mv -i $jpg $(printf '%04d' $i).jpg; i=$((i+1)); done
-# # ffmpeg -framerate 18 -f image2 -i '%04d.png' -an -vcodec libx264 -pix_fmt yuv420p -crf 17 -tune film -preset veryslow 2018-03-30_sunset_tauchersreuth_crf_17_tune_film_preset_veryslow_yuv240p.mp4

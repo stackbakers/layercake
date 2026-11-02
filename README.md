@@ -1,66 +1,17 @@
-# MDMA - Manage Digital Media Assets
+# Entwicklungsumgebung als Template
 
-Media discovery, grouping, deterministic import planning and verified
-local imports.
+Generische Entwicklungsumgebung mit Docker, VS Code Dev Containers, Coding-Agenten,
+OpenSpec und optionalen VM-Werkzeugen. Anwendungscode, fachliche Spezifikationen,
+Testdaten und projektspezifische Testumgebungen werden im abgeleiteten Projekt ergänzt.
 
-- `src/mdma` - Python 3.11+ package and the `mdma` CLI. `scan` and
-  `import --dry-run` plan without writes; `init-target`, `doctor`, `import`,
-  `status` and `resume` provide verified imports with durable receipts and
-  crash recovery. `docs/mdma-cli.md` documents every command.
-- `legacy/mdma.sh` - the historical shell implementation, preserved
-  byte-for-byte and never installed or invoked as a fallback.
-- `docs/profile-schema.md` - TOML profile schema, precedence and validation.
-- `docs/import-service.md` - opt-in session service installation and D-Bus API.
-- `docs/mdma-cli.md` - commands, exit codes, fallback paths, sidecar rules,
-  time overrides and the documented sample plan.
-- `fixtures/` - synthetic sample plan plus fixture policy documentation.
+Der Compose-Service heißt `dev`. Container, Projekt-Image und Home-Volume werden
+über `COMPOSE_PROJECT_NAME` getrennt. Nach `make init` in `.env` einen eindeutigen
+Projektnamen setzen und bei Bedarf `CORE_IMAGE`, Benutzer und Home-Pfad anpassen.
 
-## Development
-
-```
-make init         # create .env from the example (never overwrites)
-make bootstrap    # .venv with dev extras
-make bootstrap-desktop
-make test         # pytest suite (or: make test-plain for stdlib unittest)
-make lint         # ruff
-make build-package
-make check        # lint + tests + compileall
-```
-
-Development dependencies (`pytest`, `ruff`, `build`, `jsonschema`) are declared in
-`pyproject.toml`; ExifTool is required for metadata-backed runs and is part
-of the development container image.
-
-`docker-compose.yml` starts the base container without Docker socket or KVM
-access. The VS Code devcontainer explicitly adds `docker-compose.dev.yml`
-for Docker access through the socket proxy. To select the same setup from
-the host, run:
-
-```sh
-make DOCKER_ACCESS=1 up
-```
-
-Ordinary `make up` omits the Docker socket override. Use `DOCKER_ACCESS=1`
-also when recreating the VS Code container (`make DOCKER_ACCESS=1 recreate`).
-Both variants require the [host sandbox setup](infra/security/README.md).
-
-The optional VM controller uses `docker-compose.controller.yml` instead of
-the dev override; see `docs/test-environments.md` for its device, group and
-persistent-storage configuration.
-
-### Test environments
-
-Integration suites and their environments (strict runner, evidence
-reports, disposable SSH/NFS/VM environments, desktop preparation) are
-documented in `docs/test-environments.md`. `make test-env SUITE=<suite>`
-prints the read-only prerequisite report for a suite; `make test-core`,
-`make test-ssh`, `make test-ssh-remote`, `make test-nfs`,
-`make test-powerloss`, `make test-dbus` and `make test-desktop` run the
-suites with strict, distinct nonzero outcomes for unavailable
-environments, missing feature implementations and incomplete checklists.
-
-Planning is read-only: `scan` and `import --dry-run` never write to the
-source, the target or any import state.
+`make up` verwendet die Basis-Konfiguration. VS Code wählt zusätzlich
+`docker-compose.dev.yml` für Docker-Zugriff über den Socket-Proxy. Auf dem Host
+aktiviert `make DOCKER_ACCESS=1 up` dieselbe Variante. Beide Varianten benötigen
+die [Host-Sandbox-Einrichtung](infra/security/README.md).
 
 ## Voraussetzungen
 
@@ -84,7 +35,7 @@ Basis-Images konfiguriert.
 ## Verwendung
 
 ```sh
-make init       # .env aus der MDMA-Vorlage anlegen; vorhandene Datei erhalten
+make init       # .env aus der Template-Vorlage anlegen; vorhandene Datei erhalten
 make host-check # Docker-Plattform auf Eignung für den Startweg prüfen
 make build      # Projekt-Image bauen; vorhandenen Build-Cache nutzen
 make rebuild    # Projekt-Image ohne Build-Cache neu bauen
@@ -131,7 +82,10 @@ kein unterstützter Sandbox-Startweg.
 
 ## Projekt erweitern
 
-Anwendungscode kann direkt in diesem Repository liegen. Zusätzliche Systempakete
+Anwendungscode kann direkt in diesem Repository liegen. Projektabhängigkeiten,
+Build- und Testziele sowie fachliche OpenSpec-Artefakte dort gezielt ergänzen;
+die mitgelieferten Tests prüfen ausschließlich die Template-Werkzeuge.
+Zusätzliche Systempakete
 in `infra/Dockerfile` installieren: dazu auf `USER root` wechseln und anschließend
 mit `USER ${USER_NAME}` zum Entwicklungsbenutzer zurückkehren.
 
@@ -270,11 +224,11 @@ normalen Docker-Host-Socket verleiht weitreichende Host-Rechte.
 ## Prüfungen
 
 Die automatisierten Verhaltenstests simulieren den Docker-Daemon; die Delegationstests
-benötigen zusätzlich `jsonschema` aus den Entwicklungsabhängigkeiten:
+benötigen zusätzlich `jsonschema` aus `requirements-dev.txt`:
 
 ```sh
-make test-plain
-sh -n infra/entrypoint.sh infra/docker-session.sh
+make bootstrap  # einmalig: .venv mit den Testabhängigkeiten anlegen
+make check      # unittest und Shell-Syntaxprüfung
 ```
 
 Zusätzlich auf dem Zielhost `make config`, `make build` und `make up` ausführen,

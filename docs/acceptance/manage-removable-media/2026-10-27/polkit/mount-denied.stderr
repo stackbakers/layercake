@@ -1,1 +1,0 @@
-device error: Mount /org/freedesktop/UDisks2/block_devices/sdc1: g-io-error-quark: GDBus.Error:org.freedesktop.UDisks2.Error.NotAuthorized: Not authorized to perform operation (36)

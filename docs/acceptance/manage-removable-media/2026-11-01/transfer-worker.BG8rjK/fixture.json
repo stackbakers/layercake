@@ -1,8 +1,0 @@
-{
-  "source_root": "/run/media/USER/MDMA_P1",
-  "source_file": "/run/media/USER/MDMA_P1/worker-source/source.bin",
-  "target_file": "<ACCEPTANCE_DIR>/transfer-worker.BG8rjK/target/staging.bin",
-  "size": 1048576,
-  "sha256": "fbbab289f7f94b25736c58be46a994c441fd02552cc6022352e3d86d2fab7c83",
-  "source_device_number": 2081
-}

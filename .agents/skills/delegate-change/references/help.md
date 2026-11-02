@@ -121,7 +121,7 @@ Test-Executor ausführen und dessen Ergebnisse prüfen. **Kein `make` oder ander
 Projektprogramm auf dem Host ausführen und keinen Host-Docker-Socket in Worker
 oder unkontrollierte Tests durchreichen.** Er darf nur eigene Testressourcen
 anlegen/bereinigen. Die konkrete Anbindung und nachprüfbare Testberichte gehören
-zum abgeleiteten Projekt; das Template bringt keinen PatentFlow-Adapter mit.
+zum abgeleiteten Projekt; das Template bringt keinen projektspezifischen Adapter mit.
 
 stdout enthält genau einen Beleg gemäß `contracts/check-receipt.schema.json`:
 `version`, identische `request_id`, `snapshot`, `check_id`, `status` und
@@ -273,8 +273,8 @@ Abschlussreview sowie danach verlangen. Der Supervisor darf diese Auswahl nicht
 benötigen Prüfungen, unabhängiges Review und erneute finale Verifikation.
 
 Die Template-Verifikation ist `python3 -m unittest discover -s tests -v`.
-In PatentFlow bleibt `make quality-gate-full` der vollständige Release-Gate;
-`make quality-gate` oder synthetische Runner-Tests ersetzen ihn nicht.
+Abgeleitete Projekte konfigurieren ihre eigenen vollständigen Prüfungen;
+synthetische Runner-Tests ersetzen keine fachlichen Projektprüfungen.
 
 ## Template zuerst übernehmen
 

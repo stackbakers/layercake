@@ -1,0 +1,2 @@
+# Required by the template delegation tests.
+jsonschema>=4.18

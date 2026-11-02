@@ -1,7 +1,0 @@
-{
-  "schema": "mdma.acceptance.source-checksums",
-  "version": 1,
-  "source": "/run/media/USER/disk/mutation-source/TEST0001.JPG",
-  "before_sha256": "d8c19ad786651f957e8787aa81bb22bcdc6eb42ea863362d516361b7f7eaa9cf",
-  "after_sha256": "23403fd2a3c279710a5eef903fcece0d778913891a909ad3e9f0e34b453690b7"
-}

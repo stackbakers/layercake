@@ -1,1 +1,0 @@
-/dev/sda /run/media/USER/USB_FIXED_A btrfs rw,nosuid,nodev,relatime,discard=async,space_cache,subvolid=5,subvol=/

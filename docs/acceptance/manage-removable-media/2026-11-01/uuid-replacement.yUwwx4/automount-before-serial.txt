@@ -1,2 +1,0 @@
-automount=true
-automount-open=true

@@ -13,10 +13,8 @@ build/
 .pytest_cache/
 .ruff_cache/
 .venv/
-.venv-desktop/
 
-# Generated integration-test evidence and transient run state (per-run SSH
-# keys, service manifests, VM disks). Never tracked.
+# Generated test results and transient project state. Never tracked.
 test-results/
 .run/
 
