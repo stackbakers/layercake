@@ -83,13 +83,18 @@ class Repository:
             raise DeliveryError('Bare-Repositories werden nicht unterstützt')
         self.root = Path(git('rev-parse', '--show-toplevel')).resolve()
         self.common = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir')).resolve()
+        self.git_dir = Path(git('rev-parse', '--absolute-git-dir')).resolve()
         self.data = self.common / 'agent-delivery'
+        self.migration_complete = self.data / 'config-migration-complete.json'
+        self.migration_pending = self.git_dir / 'agent-delivery-config-migration-pending.json'
         self.config_path = self.root / '.agent-delivery/config.json'
         self.local_config_path = self.root / '.agent-delivery/config.local.json'
         self.legacy_config_path = self.data / 'config.json'
 
     def config(self, require_consent=True):
-        if self.legacy_config_path.exists() and not (self.config_path.exists() and self.local_config_path.exists()):
+        if self.migration_pending.exists() or (self.legacy_config_path.exists()
+                and not self.migration_complete.exists()
+                and not (self.config_path.exists() and self.local_config_path.exists())):
             raise DeliveryError('CONFIG_REQUIRED: alte Konfiguration mit agent-delivery config migrate übernehmen', 3)
         config = read_json(SKILL / 'config/defaults.json')
         sources = {'defaults': str(SKILL / 'config/defaults.json')}
@@ -234,32 +239,75 @@ def validate_broker(broker, root):
     return data
 
 
+def attached_config(value):
+    """Remove obsolete Attached wiring without changing limits or permissions."""
+    result = copy.deepcopy(value)
+    if result.get('supervisor', {}).get('mode', 'attached') != 'attached':
+        raise DeliveryError('Detached-Konfiguration wird nicht unterstützt')
+    result.pop('supervisor', None)
+    result.get('roles', {}).pop('supervisor', None)
+    result.get('budget', {}).pop('final_supervisor_calls', None)
+    for resource in result.get('resources', []):
+        resource['supported_roles'] = [r for r in resource['supported_roles'] if r != 'supervisor']
+    return result
+
+
 def migrate(repo):
     if not repo.legacy_config_path.exists():
         raise DeliveryError('Keine alte Konfiguration zur Übernahme vorhanden')
     legacy = read_json(repo.legacy_config_path)
-    schema_check(legacy, 'config/legacy.schema.json')
-    if legacy['supervisor']['mode'] != 'attached':
-        raise DeliveryError('Detached-Konfiguration wird nicht unterstützt')
-    effective = merge(read_json(SKILL / 'config/defaults.json'), legacy)
-    effective.pop('supervisor', None)
-    effective['roles'].pop('supervisor', None)
-    effective['budget'].pop('final_supervisor_calls', None)
-    for resource in effective['resources']:
-        resource['supported_roles'] = [r for r in resource['supported_roles'] if r != 'supervisor']
+    if not isinstance(legacy, dict):
+        raise DeliveryError('Alte Konfiguration muss ein Objekt sein')
+    defaults = read_json(SKILL / 'config/defaults.json')
+    defaults['supervisor'] = {'mode': 'attached'}
+    defaults['roles']['supervisor'] = {'candidates': [], 'fresh_context': False}
+    team = read_json(repo.config_path) if repo.config_path.exists() else {}
+    effective = merge(merge(defaults, team), legacy)
+    effective['configured'] = legacy.get('configured', False)
+    previous_local = {}
+    if (repo.migration_pending.exists() or repo.migration_complete.exists()) and repo.local_config_path.exists():
+        previous_local = read_json(repo.local_config_path)
+        schema_check(previous_local, 'config/local.schema.json')
+    for resource in effective.get('resources', []):
+        resource.setdefault('availability', previous_local.get('availability', {}).get(resource['id'], 'unverified'))
+    broker = effective.get('verification', {}).get('broker')
+    if broker is not None and 'program' not in broker and previous_local.get('broker_program'):
+        broker['program'] = previous_local['broker_program']
+    schema_check(effective, 'config/legacy.schema.json')
+    effective = attached_config(effective)
     validate(effective, repo.root)
     policy, local = split_config(effective)
+    # Team rules alone never granted host-side execution consent in the old format.
+    local['execution'] = {'mode': legacy.get('execution', {}).get('mode', 'sandbox')}
+    approved = legacy.get('verification', {})
+    approved_broker = approved.get('broker')
+    if approved_broker != effective['verification'].get('broker'):
+        approved_broker = None
+    local['verification'] = {'broker': approved_broker,
+                             'checks': [c for c in approved.get('checks', []) if c.get('executor') == 'broker']}
+    schema_check(local, 'config/local.schema.json')
     # Check every target before touching any file. Partial identical writes resume safely.
     for path, target, schema in ((repo.config_path, policy, 'project'),
                                  (repo.local_config_path, local, 'local')):
         if path.exists():
             existing = read_json(path)
+            if schema == 'project':
+                existing = attached_config(existing)
+                existing.pop('configured', None)
+                for resource in existing.get('resources', []):
+                    resource.pop('availability', None)
+                broker = existing.get('verification', {}).get('broker')
+                if broker is not None:
+                    broker.pop('program', None)
             schema_check(existing, 'config/' + schema + '.schema.json')
             if merge(target, existing) != target:
                 raise DeliveryError('Migrationskonflikt: ' + str(path))
     check_local_target(repo)
+    atomic_json(repo.migration_pending, {'pending': True})
     atomic_json(repo.config_path, policy)
     save_local(repo, local)
+    atomic_json(repo.migration_complete, {'completed': True})
+    repo.migration_pending.unlink()
     return effective
 
 

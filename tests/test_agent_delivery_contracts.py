@@ -19,7 +19,9 @@ class ContractTests(unittest.TestCase):
         normalized = normalize_state(state)
         self.assertEqual(state, original)
         self.assertEqual(normalized.pop('state_version'), 2)
-        self.assertEqual(normalized, original)
+        expected = copy.deepcopy(original)
+        expected['config'].pop('supervisor')
+        self.assertEqual(normalized, expected)
         self.assertEqual(normalize_state(normalize_state(state)), normalize_state(state))
 
     def test_future_and_invalid_versions_fail_closed(self):

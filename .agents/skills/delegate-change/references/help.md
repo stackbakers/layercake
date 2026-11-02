@@ -338,3 +338,14 @@ Original unter `<git-common-dir>/agent-delivery/config.json` bleibt als Sicherun
 liegen und wird nach vollständiger Übernahme nicht mehr geladen. Für einen Rollback
 Projektdateien und Code auf den vorherigen Stand zurücknehmen und die unveränderte
 alte Sicherung verwenden; neue Laufzustände werden nicht rückwärts konvertiert.
+
+Die Migration löst auch partielle alte Overrides gegen Defaults und Teamregeln auf.
+Ein Abschlussnachweis im Git-common-dir unterscheidet die alte Sicherung von einer
+noch ausstehenden Migration; neue Worktrees können deshalb eigene Zustimmungen
+einrichten. Eine laufende Migration wird je Checkout im Git-Verzeichnis markiert
+und blockiert diesen Checkout bis zum erfolgreichen erneuten Abschluss.
+
+Gespeicherte Attached-Läufe verlieren beim Laden lediglich die entfallenen
+Supervisorfelder. Budgets, Berechtigungen und Zähler bleiben erhalten. Vor dem
+ersten Überschreiben liegt ihr Original unter
+`migration-backups/attached-config-state.json` im privaten Run-Verzeichnis.

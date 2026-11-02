@@ -37,3 +37,17 @@ temporären Testverzeichnisses trat auf; es gab keine Testfehler.
 `git diff --check` und die strenge OpenSpec-Validierung waren erfolgreich.
 Ein Live-Test mit echten Providerzugängen oder einem Telegram-Bot wurde nicht
 ausgeführt; Telegram ist durch die bestehenden synthetischen Tests abgedeckt.
+
+## Review-Korrekturen
+
+Alle vier Review-Befunde sind durch `ReviewRegressionTests` und
+`PartialTeamMigrationTests` abgedeckt: alte Attached-Snapshots mit unveränderten
+Limits, neue Worktrees nach Migration und Policyänderung, partielle alte
+Konfigurationen einschließlich wiederholbarer Ressourcenübernahme sowie ungültige
+`verification`-Importwerte ohne Dateiveränderungen. Alte Run-Snapshots werden vor
+dem Überschreiben zusätzlich unverändert gesichert.
+
+Die vollständige Suite bestand mit 188 Tests; nach der abschließenden Prüfung der
+übertragenen Brokerzustimmung bestanden zusätzlich neun gezielte Regressionstests.
+`git diff --check` und strenge OpenSpec-Validierung waren erfolgreich. Der bekannte
+ResourceWarning zur Bereinigung eines temporären Testverzeichnisses trat weiterhin auf.

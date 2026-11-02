@@ -103,6 +103,10 @@ class Journal:
         if self.state_path.exists():
             original=read_json(self.state_path)
             normalize_state(original)  # Unknown versions must never be overwritten.
+            if 'supervisor' in original.get('config', {}):
+                attached_backup = self.path/'migration-backups'/'attached-config-state.json'
+                if not attached_backup.exists():
+                    atomic_json(attached_backup, original)
             backup=self.path/'migration-backups'/'state-v1.json'
             if original.get('state_version',1)==1 and not backup.exists():
                 atomic_json(backup,original)

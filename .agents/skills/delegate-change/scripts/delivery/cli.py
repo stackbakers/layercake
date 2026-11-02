@@ -146,6 +146,8 @@ def configure(repo, args):
             if not isinstance(resource, dict):
                 raise DeliveryError('Ressource muss ein Objekt sein')
             resource.setdefault('availability', 'unverified')
+        if not isinstance(proposed['verification'], dict):
+            raise DeliveryError('Prüfkonfiguration muss ein Objekt sein')
         broker = proposed['verification'].get('broker')
         if broker is not None and not isinstance(broker, dict):
             raise DeliveryError('Prüf-Broker muss ein Objekt sein')

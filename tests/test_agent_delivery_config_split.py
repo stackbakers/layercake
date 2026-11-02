@@ -374,3 +374,100 @@ class MigrationCLITests(ConfigurationResolutionTests):
                 self.assertEqual(main(['config', 'validate']), 0)
         finally:
             os.chdir(old)
+
+
+class ReviewRegressionTests(ConfigurationResolutionTests):
+    def test_partial_legacy_overrides_resolve_team_and_defaults(self):
+        from delivery.config import atomic_json, migrate
+        atomic_json(self.repo.config_path, {'budget': {'max_calls': 40}, 'execution': {'mode': 'direct'}})
+        atomic_json(self.repo.legacy_config_path, {'configured': True, 'language': 'en'})
+        migrate(self.repo)
+        config, _ = self.repo.config(require_consent=False)
+        self.assertEqual(config['budget']['max_calls'], 40)
+        self.assertEqual(config['language'], 'en')
+        with self.assertRaisesRegex(DeliveryError, 'lokale Zustimmung'):
+            self.repo.config()
+        migrate(self.repo)
+
+    def test_new_worktree_can_configure_after_migration_and_policy_change(self):
+        import subprocess
+        from delivery.config import atomic_json, migrate, Repository, save_config, read_json
+        atomic_json(self.repo.legacy_config_path, {'configured': True})
+        migrate(self.repo)
+        policy = read_json(self.repo.config_path)
+        policy['budget']['max_calls'] = 50
+        atomic_json(self.repo.config_path, policy)
+        subprocess.run(['git', 'add', '.'], cwd=self.root, check=True)
+        subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=f@example.invalid', 'commit', '-qm', 'Fixture'], cwd=self.root, check=True)
+        linked = self.root/'linked'
+        subprocess.run(['git', 'worktree', 'add', '-qb', 'linked', str(linked)], cwd=self.root, check=True)
+        repo = Repository(linked)
+        config, _ = repo.config(require_consent=False)
+        self.assertFalse(config['configured'])
+        self.assertEqual(config['budget']['max_calls'], 50)
+        config['configured'] = True
+        save_config(repo, config, approve=True)
+        self.assertTrue(repo.config()[0]['configured'])
+
+    def test_invalid_verification_import_is_controlled_and_preserves_files(self):
+        from test_agent_delivery import DeliveryTests
+        from delivery.config import atomic_json, save_config
+        fixture = DeliveryTests(); fixture.setUp()
+        try:
+            save_config(fixture.repo, fixture.config, approve=True)
+            before = fixture.repo.config_path.read_bytes()
+            local_before = fixture.repo.local_config_path.read_bytes()
+            for value in (None, [], 42, 'invalid'):
+                path = fixture.repo.data/'invalid.json'
+                atomic_json(path, {'verification': value})
+                code, _, _ = fixture.cli('config', '--file', str(path), '--accept-defaults')
+                self.assertEqual(code, 2)
+                self.assertEqual(fixture.repo.config_path.read_bytes(), before)
+                self.assertEqual(fixture.repo.local_config_path.read_bytes(), local_before)
+        finally:
+            fixture.doCleanups()
+
+    def test_old_attached_run_resumes_with_frozen_limits(self):
+        from test_agent_delivery import DeliveryTests, FakeAdapters, FakeSandbox
+        from delivery.config import atomic_json
+        from delivery.runner import Runner
+        from unittest.mock import patch
+        fixture = DeliveryTests(); fixture.setUp()
+        try:
+            runner = fixture.runner()
+            original = runner.s
+            original['config']['supervisor'] = {'mode': 'attached'}
+            original['config']['roles']['supervisor'] = {'candidates': [], 'fresh_context': False}
+            original['prompts']['supervisor'] = 'Old supervisor prompt'
+            original['counters']['calls'] = 7
+            original['status'] = 'INTERRUPTED'
+            atomic_json(runner.journal.state_path, original)
+            fake = FakeAdapters()
+            def factory(repo, journal, state):
+                return Runner(repo, journal, state, FakeSandbox(), fake)
+            with patch('delivery.cli.Runner', factory):
+                code, _, err = fixture.cli('resume', 'test-run')
+            self.assertEqual(code, 5, err)
+            saved = runner.journal.load()
+            self.assertEqual(saved['status'], 'NEEDS_SUPERVISOR')
+            self.assertEqual(saved['counters']['calls'], 7)
+            self.assertEqual(saved['config']['budget'], original['config']['budget'])
+            self.assertNotIn('supervisor', saved['config'])
+            self.assertTrue((runner.journal.path/'migration-backups/attached-config-state.json').exists())
+        finally:
+            fixture.doCleanups()
+
+
+class PartialTeamMigrationTests(unittest.TestCase):
+    def test_repeated_partial_migration_preserves_team_resource_availability(self):
+        from test_agent_delivery import DeliveryTests
+        from delivery.config import atomic_json, migrate
+        fixture = DeliveryTests(); fixture.setUp()
+        try:
+            atomic_json(fixture.repo.config_path, fixture.config)
+            atomic_json(fixture.repo.legacy_config_path, {'configured': True})
+            migrate(fixture.repo)
+            migrate(fixture.repo)
+            self.assertEqual(fixture.repo.config()[0]['resources'], fixture.config['resources'])
+        finally:
+            fixture.doCleanups()
