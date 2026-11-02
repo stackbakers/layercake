@@ -530,3 +530,30 @@ class DurableMigrationTests(unittest.TestCase):
                         self.assertFalse(fixture.repo.migration_pending.exists())
                 finally:
                     fixture.doCleanups()
+
+
+class ImplicitAttachedMigrationTests(unittest.TestCase):
+    def test_old_bindings_without_mode_migrate_and_repeat(self):
+        import copy
+        from test_agent_delivery import DeliveryTests
+        from delivery.config import atomic_json, migrate
+        for roles, resources in ((True, False), (False, True), (True, True)):
+            fixture = DeliveryTests(); fixture.setUp()
+            try:
+                team = copy.deepcopy(fixture.config)
+                team.pop('configured')
+                if roles:
+                    team['roles']['supervisor'] = {'candidates': ['cheap'] if resources else [], 'fresh_context': False}
+                if resources:
+                    team['resources'][0]['supported_roles'].append('supervisor')
+                self.assertNotIn('supervisor', team)
+                atomic_json(fixture.repo.config_path, team)
+                atomic_json(fixture.repo.legacy_config_path, {'configured': True})
+                with self.subTest(roles=roles, resources=resources):
+                    migrate(fixture.repo)
+                    migrate(fixture.repo)
+                    saved, _ = fixture.repo.config()
+                    self.assertEqual(saved['roles'], fixture.config['roles'])
+                    self.assertEqual(saved['resources'], fixture.config['resources'])
+            finally:
+                fixture.doCleanups()

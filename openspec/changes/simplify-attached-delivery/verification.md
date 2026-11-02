@@ -64,3 +64,8 @@ Die vollständige Suite bestand mit 190 Tests; nach der abschließenden zusätzl
 ID-Prüfung bestanden elf gezielte Regressionstests. Diff-Check und strenge
 OpenSpec-Validierung waren erfolgreich. Der bekannte ResourceWarning zur
 Bereinigung eines temporären Testverzeichnisses trat weiterhin auf.
+
+Die Legacy-Erkennung berücksichtigt außerdem alte Supervisor-Rollen und
+Ressourcenbindungen ohne explizites Modusfeld. `ImplicitAttachedMigrationTests`
+prüft diese Varianten einschließlich wiederholter Migration. Alle 45 Tests des
+Konfigurationsmoduls sowie Diff-Check und strenge OpenSpec-Validierung bestanden.
