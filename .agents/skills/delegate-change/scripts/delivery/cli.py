@@ -12,7 +12,7 @@ from . import adapters
 from .config import DeliveryError, Repository, SKILL, atomic_json, read_json, setup, set_value, validate, merge, within, save_config, save_local, migrate
 from .process import Sandbox
 from .runner import Runner, new_state, run_guarded
-from .storage import Journal, RepoLock, alive, snapshot, files
+from .storage import Journal, RepoLock, alive, identity, snapshot, files
 
 
 def emit(value):
@@ -207,6 +207,7 @@ def start(repo, args):
     with RepoLock(repo, run_id):
         journal = Journal(repo, run_id)
         s = new_state(repo, config, task, run_id)
+        s['runner_process'] = {'pid': os.getpid(), 'start': identity(os.getpid())}
         journal.save(s)
         state = run_guarded(Runner(repo, journal, s))
         if state['status'] == 'NEEDS_SUPERVISOR' and not state['tasks']:
@@ -283,6 +284,8 @@ def resume(repo, args):
             runner.preflight()
             if args.decision:
                 runner.decision(read_json(args.decision))
+        s['runner_process'] = {'pid': os.getpid(), 'start': identity(os.getpid())}
+        journal.save(s)
         state = run_guarded(runner,prepare=prepare)
         emit(public_state(state))
         return exit_status(state)

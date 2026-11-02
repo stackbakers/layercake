@@ -81,6 +81,49 @@ class AutonomousTests(unittest.TestCase):
             time.sleep(.05)
         self.fail('Fixture run did not reach terminal outcome')
 
+    def test_start_and_resume_publish_owner_for_status_follow(self):
+        from unittest.mock import patch
+        from delivery import cli
+        from delivery.config import Repository
+
+        repo = Repository(self.root)
+        observed_runs = []
+
+        def observe_active_runner(runner, **kwargs):
+            # Observe the persisted state at the execution boundary, just as an
+            # independent status command does while run/resume owns the lock.
+            owner = runner.journal.load().get('runner_process')
+            self.assertTrue(alive(owner))
+            self.assertEqual(owner['pid'], os.getpid())
+            samples = []
+
+            def runner_exits(_):
+                saved = runner.journal.load()
+                saved['runner_process'] = None
+                runner.journal.save(saved)
+
+            with patch.object(cli, 'emit', side_effect=samples.append), \
+                    patch.object(cli.time, 'sleep', side_effect=runner_exits):
+                self.assertEqual(cli.main(['status', runner.s['run_id'], '--follow']), 0)
+            self.assertEqual([s['runner_alive'] for s in samples], [True, False])
+            self.assertNotIn('ownership', samples[0])
+            observed_runs.append(runner.s['run_id'])
+            runner.s['status'] = 'NEEDS_SUPERVISOR'
+            runner.save()
+            return runner.s
+
+        with patch.object(cli, 'Repository', return_value=repo), \
+                patch.object(cli, 'run_guarded', side_effect=observe_active_runner), \
+                patch.object(cli, 'emit'):
+            self.assertEqual(cli.main(['run', '--task-file', str(self.taskfile)]), 5)
+            run_id = observed_runs[0]
+            path = self.data / 'runs' / run_id / 'state.json'
+            saved = json.loads(path.read_text())
+            saved['runner_process'] = {'pid': os.getpid(), 'start': 'previous-process'}
+            path.write_text(json.dumps(saved))
+            self.assertEqual(cli.main(['resume', run_id]), 5)
+        self.assertEqual(observed_runs, [run_id, run_id])
+
     def test_unattended_cli_repairs_and_finishes(self):
         result=self.cli('run','--task-file',str(self.taskfile))
         self.assertEqual(result.returncode,0,result.stderr)
