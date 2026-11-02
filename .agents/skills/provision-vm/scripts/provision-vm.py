@@ -11,6 +11,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlsplit
 
 # qemus/qemu v7.50, Docker Hub release digest verified 2026-10-11.
 DEFAULT_IMAGE = "docker.io/qemux/qemu:7.50@sha256:e7f6fda52503a546fd649670ba46e4bc23dc6dcef275bc3fac48877fbbc430df"
@@ -55,6 +56,16 @@ def project_name(root):
     return value
 
 
+def iso_url(value):
+    parsed = urlsplit(value)
+    if (parsed.scheme != "https" or not parsed.hostname
+            or parsed.username or parsed.password or parsed.query or parsed.fragment
+            or not parsed.path.lower().endswith(".iso")
+            or any(char.isspace() for char in value)):
+        raise argparse.ArgumentTypeError("ISO benötigt eine HTTPS-URL ohne Zugangsdaten, Query oder Fragment.")
+    return value
+
+
 def configuration(args, project, image):
     return {
         "name": project,
@@ -63,7 +74,7 @@ def configuration(args, project, image):
                 "image": image,
                 "container_name": project,
                 "environment": {
-                    "BOOT": args.os, "CPU_CORES": str(args.cpus),
+                    "BOOT": args.iso or args.os, "CPU_CORES": str(args.cpus),
                     "RAM_SIZE": args.ram, "DISK_SIZE": args.disk,
                 },
                 "devices": ["/dev/kvm:/dev/kvm", "/dev/net/tun:/dev/net/tun"],
@@ -157,6 +168,7 @@ def provision_lock(path):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("os", choices=sorted(OPERATING_SYSTEMS))
+    parser.add_argument("--iso", type=iso_url, help="Festes HTTPS-Installationsmedium statt automatischer OS-Auswahl")
     parser.add_argument("--name", type=name)
     parser.add_argument("--cpus", type=positive, default=2)
     parser.add_argument("--ram", type=size, default="4G")

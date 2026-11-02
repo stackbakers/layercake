@@ -69,6 +69,21 @@ class ProvisionTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(self.stderr):
             return vm.main(list(args))
 
+    def test_explicit_iso_is_persisted_and_cannot_replace_existing_vm(self):
+        url = "https://releases.ubuntu.com/26.04.1/ubuntu-26.04.1-desktop-amd64.iso"
+        self.assertEqual(self.run_vm("ubuntu", "--iso", url), 0)
+        path = self.root / ".local/vms/ubuntu/compose.json"
+        self.assertEqual(json.loads(path.read_text())["services"]["qemu"]["environment"]["BOOT"], url)
+        self.assertEqual(self.run_vm("ubuntu"), 1)
+        self.assertEqual(json.loads(path.read_text())["services"]["qemu"]["environment"]["BOOT"], url)
+
+    def test_iso_rejects_credentials_and_non_https_sources(self):
+        for value in ("http://example.org/os.iso", "https://user:secret@example.org/os.iso",
+                      "https://example.org/os.iso?token=secret", "file:///tmp/os.iso"):
+            with self.subTest(value=value), self.assertRaises(SystemExit):
+                self.run_vm("ubuntu", "--iso", value, "--dry-run")
+        self.assertEqual(self.calls, [])
+
     def test_dry_run_has_no_side_effects_or_docker_requirement(self):
         self.assertEqual(self.run_vm("ubuntu", "--dry-run"), 0)
         self.assertEqual(self.calls, [])
