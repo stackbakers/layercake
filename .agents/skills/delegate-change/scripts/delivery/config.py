@@ -335,6 +335,7 @@ def migrate(repo):
                 # Validate the overlay after merging it with the complete target.
                 candidate = merge(effective, existing)
                 legacy_wiring = ('supervisor' in candidate
+                    or (isinstance(candidate.get('budget'), dict) and 'final_supervisor_calls' in candidate['budget'])
                     or (isinstance(candidate.get('roles'), dict) and 'supervisor' in candidate['roles'])
                     or any(isinstance(r.get('supported_roles'), list) and 'supervisor' in r['supported_roles']
                            for r in candidate.get('resources', [])))

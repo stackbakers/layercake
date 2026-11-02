@@ -69,3 +69,9 @@ Die Legacy-Erkennung berücksichtigt außerdem alte Supervisor-Rollen und
 Ressourcenbindungen ohne explizites Modusfeld. `ImplicitAttachedMigrationTests`
 prüft diese Varianten einschließlich wiederholter Migration. Alle 45 Tests des
 Konfigurationsmoduls sowie Diff-Check und strenge OpenSpec-Validierung bestanden.
+
+Auch ausschließlich vorhandene alte Supervisor-Budgetfelder werden als Legacy
+erkannt. `test_old_budget_without_mode_migrates_and_repeats` prüft normale und
+unterbrochene Migration mit erneuter Ausführung: `final_supervisor_calls` entfällt,
+Abschlussreserve und Gesamtbudget bleiben erhalten. Alle 46 Konfigurationstests,
+Diff-Check und strenge OpenSpec-Validierung bestanden.

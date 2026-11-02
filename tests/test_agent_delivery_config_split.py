@@ -557,3 +557,26 @@ class ImplicitAttachedMigrationTests(unittest.TestCase):
                     self.assertEqual(saved['resources'], fixture.config['resources'])
             finally:
                 fixture.doCleanups()
+
+    def test_old_budget_without_mode_migrates_and_repeats(self):
+        from test_agent_delivery import DeliveryTests
+        from delivery.config import atomic_json, migrate
+        from unittest.mock import patch
+        for interrupted in (False, True):
+            fixture = DeliveryTests(); fixture.setUp()
+            try:
+                atomic_json(fixture.repo.config_path, {'budget': {
+                    'final_supervisor_calls': 2, 'final_reserve_calls': 5}})
+                atomic_json(fixture.repo.legacy_config_path, {'configured': True})
+                if interrupted:
+                    with patch('delivery.config.save_local', side_effect=OSError('interrupted')):
+                        with self.assertRaises(OSError):
+                            migrate(fixture.repo)
+                migrate(fixture.repo)
+                migrate(fixture.repo)
+                saved, _ = fixture.repo.config()
+                self.assertNotIn('final_supervisor_calls', saved['budget'])
+                self.assertEqual(saved['budget']['final_reserve_calls'], 5)
+                self.assertEqual(saved['budget']['max_calls'], fixture.config['budget']['max_calls'])
+            finally:
+                fixture.doCleanups()
