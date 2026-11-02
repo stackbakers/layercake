@@ -342,8 +342,10 @@ alte Sicherung verwenden; neue Laufzustände werden nicht rückwärts konvertier
 Die Migration löst auch partielle alte Overrides gegen Defaults und Teamregeln auf.
 Ein Abschlussnachweis im Git-common-dir unterscheidet die alte Sicherung von einer
 noch ausstehenden Migration; neue Worktrees können deshalb eigene Zustimmungen
-einrichten. Eine laufende Migration wird je Checkout im Git-Verzeichnis markiert
-und blockiert diesen Checkout bis zum erfolgreichen erneuten Abschluss.
+einrichten. Eine laufende Migration sichert je Checkout im Git-Verzeichnis die vollständig
+validierten Projekt- und lokalen Zieldaten und blockiert diesen Checkout bis zum
+erfolgreichen erneuten Abschluss. Wiederholungen verwenden diese gesicherten Ziele,
+auch wenn bereits eine der Konfigurationsdateien ersetzt wurde.
 
 Gespeicherte Attached-Läufe verlieren beim Laden lediglich die entfallenen
 Supervisorfelder. Budgets, Berechtigungen und Zähler bleiben erhalten. Vor dem

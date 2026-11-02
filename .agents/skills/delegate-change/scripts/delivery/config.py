@@ -252,46 +252,98 @@ def attached_config(value):
     return result
 
 
+def migration_shape(value):
+    """Reject malformed containers before filling optional legacy fields."""
+    if not isinstance(value, dict):
+        raise DeliveryError('Migrationskonfiguration muss ein Objekt sein')
+    resources = value.get('resources', [])
+    verification = value.get('verification', {})
+    if not isinstance(resources, list) or any(not isinstance(r, dict) for r in resources):
+        raise DeliveryError('Migrationsressourcen müssen eine Liste von Objekten sein')
+    if not isinstance(verification, dict):
+        raise DeliveryError('Migrationsprüfungen müssen ein Objekt sein')
+    broker = verification.get('broker')
+    if broker is not None and not isinstance(broker, dict):
+        raise DeliveryError('Migrationsbroker muss ein Objekt sein')
+
+
+def migration_effective(policy, local):
+    schema_check(policy, 'config/project.schema.json')
+    schema_check(local, 'config/local.schema.json')
+    effective = merge(read_json(SKILL / 'config/defaults.json'), policy)
+    effective['configured'] = local.get('configured', False)
+    for resource in effective['resources']:
+        resource['availability'] = local.get('availability', {}).get(resource['id'], 'unverified')
+    if effective['verification'].get('broker') is not None:
+        effective['verification']['broker']['program'] = local.get('broker_program')
+    return effective
+
+
 def migrate(repo):
     if not repo.legacy_config_path.exists():
         raise DeliveryError('Keine alte Konfiguration zur Übernahme vorhanden')
-    legacy = read_json(repo.legacy_config_path)
-    if not isinstance(legacy, dict):
-        raise DeliveryError('Alte Konfiguration muss ein Objekt sein')
-    defaults = read_json(SKILL / 'config/defaults.json')
-    defaults['supervisor'] = {'mode': 'attached'}
-    defaults['roles']['supervisor'] = {'candidates': [], 'fresh_context': False}
-    team = read_json(repo.config_path) if repo.config_path.exists() else {}
-    effective = merge(merge(defaults, team), legacy)
-    effective['configured'] = legacy.get('configured', False)
-    previous_local = {}
-    if (repo.migration_pending.exists() or repo.migration_complete.exists()) and repo.local_config_path.exists():
-        previous_local = read_json(repo.local_config_path)
-        schema_check(previous_local, 'config/local.schema.json')
-    for resource in effective.get('resources', []):
-        resource.setdefault('availability', previous_local.get('availability', {}).get(resource['id'], 'unverified'))
-    broker = effective.get('verification', {}).get('broker')
-    if broker is not None and 'program' not in broker and previous_local.get('broker_program'):
-        broker['program'] = previous_local['broker_program']
-    schema_check(effective, 'config/legacy.schema.json')
-    effective = attached_config(effective)
-    validate(effective, repo.root)
-    policy, local = split_config(effective)
-    # Team rules alone never granted host-side execution consent in the old format.
-    local['execution'] = {'mode': legacy.get('execution', {}).get('mode', 'sandbox')}
-    approved = legacy.get('verification', {})
-    approved_broker = approved.get('broker')
-    if approved_broker != effective['verification'].get('broker'):
-        approved_broker = None
-    local['verification'] = {'broker': approved_broker,
-                             'checks': [c for c in approved.get('checks', []) if c.get('executor') == 'broker']}
-    schema_check(local, 'config/local.schema.json')
+    if repo.migration_pending.exists():
+        pending = read_json(repo.migration_pending)
+        if not isinstance(pending, dict) or set(pending) != {'policy', 'local'}:
+            raise DeliveryError('Unvollständiger Migrationsnachweis: ursprüngliche Teamdatei aus Sicherung wiederherstellen')
+        policy, local = pending['policy'], pending['local']
+        effective = migration_effective(policy, local)
+        validate(effective, repo.root)
+    else:
+        legacy = read_json(repo.legacy_config_path)
+        if not isinstance(legacy, dict):
+            raise DeliveryError('Alte Konfiguration muss ein Objekt sein')
+        defaults = read_json(SKILL / 'config/defaults.json')
+        defaults['supervisor'] = {'mode': 'attached'}
+        defaults['roles']['supervisor'] = {'candidates': [], 'fresh_context': False}
+        team = read_json(repo.config_path) if repo.config_path.exists() else {}
+        migration_shape(team)
+        effective = merge(merge(defaults, team), legacy)
+        effective['configured'] = legacy.get('configured', False)
+        migration_shape(effective)
+        previous_local = {}
+        if repo.migration_complete.exists() and repo.local_config_path.exists():
+            previous_local = read_json(repo.local_config_path)
+            schema_check(previous_local, 'config/local.schema.json')
+        for resource in effective.get('resources', []):
+            if not isinstance(resource.get('id'), str):
+                raise DeliveryError('Migrationsressource benötigt eine gültige ID')
+            resource.setdefault('availability', previous_local.get('availability', {}).get(resource.get('id'), 'unverified'))
+        broker = effective.get('verification', {}).get('broker')
+        if broker is not None and 'program' not in broker and previous_local.get('broker_program'):
+            broker['program'] = previous_local['broker_program']
+        schema_check(effective, 'config/legacy.schema.json')
+        effective = attached_config(effective)
+        validate(effective, repo.root)
+        policy, local = split_config(effective)
+        # Team rules alone never granted host-side execution consent in the old format.
+        local['execution'] = {'mode': legacy.get('execution', {}).get('mode', 'sandbox')}
+        approved = legacy.get('verification', {})
+        approved_broker = approved.get('broker')
+        if approved_broker != effective['verification'].get('broker'):
+            approved_broker = None
+        local['verification'] = {'broker': approved_broker,
+                                 'checks': [c for c in approved.get('checks', []) if c.get('executor') == 'broker']}
+        schema_check(local, 'config/local.schema.json')
     # Check every target before touching any file. Partial identical writes resume safely.
     for path, target, schema in ((repo.config_path, policy, 'project'),
                                  (repo.local_config_path, local, 'local')):
         if path.exists():
             existing = read_json(path)
             if schema == 'project':
+                migration_shape(existing)
+                # Validate the overlay after merging it with the complete target.
+                candidate = merge(effective, existing)
+                if 'supervisor' in candidate:
+                    legacy_base = copy.deepcopy(effective)
+                    legacy_base['supervisor'] = {'mode': 'attached'}
+                    legacy_base['roles']['supervisor'] = {'candidates': [], 'fresh_context': False}
+                    candidate = merge(legacy_base, existing)
+                    schema_check(candidate, 'config/legacy.schema.json')
+                else:
+                    for resource in candidate.get('resources', []):
+                        resource.setdefault('availability', 'unverified')
+                    validate(candidate, repo.root, check_brokers=False)
                 existing = attached_config(existing)
                 existing.pop('configured', None)
                 for resource in existing.get('resources', []):
@@ -303,7 +355,7 @@ def migrate(repo):
             if merge(target, existing) != target:
                 raise DeliveryError('Migrationskonflikt: ' + str(path))
     check_local_target(repo)
-    atomic_json(repo.migration_pending, {'pending': True})
+    atomic_json(repo.migration_pending, {'policy': policy, 'local': local})
     atomic_json(repo.config_path, policy)
     save_local(repo, local)
     atomic_json(repo.migration_complete, {'completed': True})

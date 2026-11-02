@@ -51,3 +51,16 @@ Die vollständige Suite bestand mit 188 Tests; nach der abschließenden Prüfung
 übertragenen Brokerzustimmung bestanden zusätzlich neun gezielte Regressionstests.
 `git diff --check` und strenge OpenSpec-Validierung waren erfolgreich. Der bekannte
 ResourceWarning zur Bereinigung eines temporären Testverzeichnisses trat weiterhin auf.
+
+## Dauerhafte Migrationsziele
+
+`DurableMigrationTests` prüft wiederholte Schreibunterbrechungen bei partieller
+Altkonfiguration: ausschließlich in der Teamdatei vorhandene Ressourcenverfügbarkeit
+und Brokerpfade bleiben in den gesicherten Zielen erhalten und werden beim erneuten
+Abschluss wiederhergestellt. Ungültige Container und Ressourcen-IDs in beiden alten
+Quellen werden ohne Dateiänderungen mit Fehlercode 2 abgelehnt.
+
+Die vollständige Suite bestand mit 190 Tests; nach der abschließenden zusätzlichen
+ID-Prüfung bestanden elf gezielte Regressionstests. Diff-Check und strenge
+OpenSpec-Validierung waren erfolgreich. Der bekannte ResourceWarning zur
+Bereinigung eines temporären Testverzeichnisses trat weiterhin auf.

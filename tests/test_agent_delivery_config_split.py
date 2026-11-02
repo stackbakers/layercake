@@ -471,3 +471,62 @@ class PartialTeamMigrationTests(unittest.TestCase):
             self.assertEqual(fixture.repo.config()[0]['resources'], fixture.config['resources'])
         finally:
             fixture.doCleanups()
+
+
+class DurableMigrationTests(unittest.TestCase):
+    def test_interruption_preserves_team_only_machine_data(self):
+        from test_agent_delivery import DeliveryTests
+        from delivery.config import atomic_json, migrate, read_json
+        from unittest.mock import patch
+        for broker in (False, True):
+            fixture = DeliveryTests(); fixture.setUp()
+            try:
+                config = fixture.broker_runner().c if broker else fixture.config
+                atomic_json(fixture.repo.config_path, config)
+                atomic_json(fixture.repo.legacy_config_path, {'configured': True})
+                original = fixture.repo.legacy_config_path.read_bytes()
+                with patch('delivery.config.save_local', side_effect=OSError('interrupted')):
+                    with self.assertRaises(OSError):
+                        migrate(fixture.repo)
+                pending_before = fixture.repo.migration_pending.read_bytes()
+                pending = read_json(fixture.repo.migration_pending)
+                self.assertEqual(pending['local']['availability']['cheap'], 'ready')
+                self.assertFalse(fixture.repo.local_config_path.exists())
+                with self.assertRaises(DeliveryError):
+                    fixture.repo.config()
+                # A second interruption must preserve the exact durable targets.
+                with patch('delivery.config.save_local', side_effect=OSError('interrupted again')):
+                    with self.assertRaises(OSError):
+                        migrate(fixture.repo)
+                self.assertEqual(pending_before, fixture.repo.migration_pending.read_bytes())
+                migrate(fixture.repo)
+                saved, _ = fixture.repo.config(require_consent=False)
+                self.assertEqual(saved['resources'], config['resources'])
+                self.assertEqual(saved['verification']['broker'], config['verification']['broker'])
+                self.assertEqual(original, fixture.repo.legacy_config_path.read_bytes())
+                self.assertFalse(fixture.repo.migration_pending.exists())
+                migrate(fixture.repo)
+            finally:
+                fixture.doCleanups()
+
+    def test_invalid_migration_containers_fail_without_writes(self):
+        from test_agent_delivery import DeliveryTests
+        from delivery.config import atomic_json
+        for source in ('legacy', 'team'):
+            for invalid in (None, [], {'resources': None}, {'resources': [None]},
+                            {'resources': [{}]}, {'resources': [{'id': []}]}, {'verification': None},
+                            {'verification': {'broker': []}}, {'supervisor': None}):
+                fixture = DeliveryTests(); fixture.setUp()
+                try:
+                    atomic_json(fixture.repo.legacy_config_path, {'configured': True})
+                    path = fixture.repo.legacy_config_path if source == 'legacy' else fixture.repo.config_path
+                    atomic_json(path, invalid)
+                    before = path.read_bytes()
+                    with self.subTest(source=source, invalid=invalid):
+                        code, _, err = fixture.cli('config', 'migrate')
+                        self.assertEqual(code, 2, err)
+                        self.assertEqual(path.read_bytes(), before)
+                        self.assertFalse(fixture.repo.local_config_path.exists())
+                        self.assertFalse(fixture.repo.migration_pending.exists())
+                finally:
+                    fixture.doCleanups()
