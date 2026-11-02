@@ -29,38 +29,13 @@ class RecoveryTests(unittest.TestCase):
 
     def test_invalid_decision_corrects_and_retains_attempt_across_resume(self):
         invalid={'action':'plan','snapshot':self.runner.s['snapshot'],'reason':'missing packages'}
-        with patch.object(self.runner,'invoke',side_effect=[invalid,self.valid]) as invoke:
-            self.runner.supervise()
-        self.assertEqual(invoke.call_count,2)
-        self.assertEqual(self.runner.s['status'],'REPAIR')
-        self.assertEqual(self.runner.journal.load()['recovery']['attempts'],1)
+        with self.assertRaises(DeliveryError):
+            self.runner.decision(invalid)
+        self.runner.decision(self.valid)
+        self.assertEqual(self.runner.s['status'], 'REPAIR')
+        self.assertEqual(self.runner.s['counters']['calls'], 0)
         self.assertTrue(list((self.runner.journal.path/'decisions').glob('rejected-*.json')))
 
-    def test_cutoff_and_transient_use_bounded_correction(self):
-        for kind in ('output-cutoff','transient-provider'):
-            with self.subTest(kind=kind):
-                with patch.object(self.runner,'invoke',side_effect=[ControlFailure(kind,'private diagnostic'),self.valid]) as invoke:
-                    self.runner.supervise()
-                self.assertEqual(invoke.call_count,2)
-                self.assertIn('correction',invoke.call_args.kwargs['context'])
-
-    def test_permanent_provider_failure_does_not_retry(self):
-        with patch.object(self.runner,'invoke',side_effect=ControlFailure('permanent-provider','authentication or unsupported protocol')) as invoke:
-            with self.assertRaises(ControlFailure): self.runner.supervise()
-        self.assertEqual(invoke.call_count,1)
-        self.assertEqual(self.runner.s['recovery']['attempts'],0)
-
-    def test_exhaustion_and_resume_preserve_limits(self):
-        with patch.object(self.runner,'invoke',side_effect=ControlFailure('output-cutoff','cutoff')) as invoke:
-            with self.assertRaisesRegex(ControlFailure,'RECOVERY_EXHAUSTED'): self.runner.supervise()
-        self.assertEqual(invoke.call_count,3)
-        saved=self.runner.journal.load()
-        self.assertEqual(saved['recovery']['attempts'],2)
-        self.runner.s.update(saved)
-        with patch.object(self.runner,'invoke',side_effect=ControlFailure('output-cutoff','cutoff')) as invoke:
-            with self.assertRaisesRegex(ControlFailure,'RECOVERY_EXHAUSTED'): self.runner.supervise()
-        self.assertEqual(invoke.call_count,0)
-        self.assertEqual(self.runner.s['recovery']['attempts'],2)
 
     def test_preserved_writer_report_repairs_without_new_code_or_repair_counter(self):
         import json
@@ -117,7 +92,7 @@ print(json.dumps({'type':'turn.completed','usage':{}}))
     def test_final_capacity_dimensions_fail_atomically(self):
         from delivery.config import validate
         config=copy.deepcopy(self.runner.c)
-        config['budget']['final_supervisor_calls']=2
+        config['review']['final_repair_max']=2
         with self.assertRaises(DeliveryError): validate(config,self.fixture.root)
         config['budget']['final_reserve_calls']=5
         config['budget']['final_check_minutes']=30
@@ -130,7 +105,7 @@ print(json.dumps({'type':'turn.completed','usage':{}}))
         self.runner.s['counters']['calls']=21
         with patch.object(self.runner.adapters,'argv',wraps=self.runner.adapters.argv):
             with self.assertRaisesRegex(DeliveryError,'BUDGET_EXHAUSTED'):
-                self.runner.invoke('supervisor',self.runner.s['task'],decision=True)
+                self.runner.invoke('reviewer',self.runner.s['task'])
         self.assertEqual(self.runner.s['counters']['calls'],21)
 
     def test_report_repair_refuses_changed_candidate_and_live_owner(self):
@@ -149,11 +124,13 @@ print(json.dumps({'type':'turn.completed','usage':{}}))
 
     def test_unknown_resource_is_corrected_before_worker_launch(self):
         invalid=dict(self.valid,resource='invented-resource')
-        with patch.object(self.runner,'invoke',side_effect=[invalid,self.valid]) as invoke:
-            self.runner.supervise()
-        self.assertEqual(invoke.call_count,2)
-        self.assertEqual(self.runner.s['status'],'REPAIR')
+        with self.assertRaises(DeliveryError):
+            self.runner.decision(invalid)
+        self.runner.decision(self.valid)
+        self.assertEqual(self.runner.s['status'], 'REPAIR')
         self.assertIsNone(self.runner.s['override']['resource'])
+        self.assertEqual(self.runner.s['counters']['calls'], 0)
+
 
     def test_reconciled_final_import_runs_required_pre_review_gate(self):
         from delivery.runner import copy_source, copy_manifest, run_guarded

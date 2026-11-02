@@ -24,6 +24,11 @@ Das System SHALL `.agent-delivery/config.local.json` für lokale Zustimmungen un
 - **WHEN** die lokale Datei ein Projektbudget oder eine Rollenbindung überschreibt
 - **THEN** meldet die Validierung den unzulässigen lokalen Schlüssel
 
+#### Scenario: Lokaler Brokerpfad
+- **WHEN** zwei Rechner denselben freigegebenen Broker an unterschiedlichen absoluten Pfaden installiert haben
+- **THEN** wird der Programmpfad jeweils lokal gespeichert, während Hash und Prüfdefinitionen geteilt bleiben
+- **AND** bindet sich die lokale Zustimmung an Pfad, Hash und Prüfdefinitionen
+
 #### Scenario: Lokale Verfügbarkeit
 - **WHEN** eine lokale Ressourcenprüfung die Verfügbarkeit aktualisiert
 - **THEN** bleibt die versionierte Ressourcendefinition unverändert

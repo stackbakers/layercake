@@ -19,7 +19,7 @@ SKILL = ROOT / '.agents/skills/delegate-change'
 sys.path.insert(0, str(SKILL / 'scripts'))
 from delivery import adapters
 from delivery.cli import main, resume
-from delivery.config import DeliveryError, Repository, atomic_json, merge, read_json, set_value, setup, validate
+from delivery.config import save_config, split_config, save_local, DeliveryError, Repository, atomic_json, merge, read_json, set_value, setup, validate
 from delivery.process import Sandbox, execute
 from delivery.runner import Runner, new_state, run_guarded, copy_source, copy_manifest, worker_prompt, INLINE_CONTEXT_CHARS
 from delivery.storage import Journal, RepoLock, files, snapshot, identity
@@ -93,7 +93,10 @@ class DeliveryTests(unittest.TestCase):
         try:
             os.chdir(self.root)
             with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
-                code = main(list(args))
+                try:
+                    code = main(list(args))
+                except SystemExit as exc:
+                    code = exc.code
             return code, out.getvalue(), err.getvalue()
         finally:
             os.chdir(old)
@@ -219,7 +222,7 @@ class DeliveryTests(unittest.TestCase):
 
     def test_merge_arrays_null_and_team_consent(self):
         self.assertEqual(merge({'a':{'x':1,'y':[1]}},{'a':{'x':None,'y':[2]}}),{'a':{'x':None,'y':[2]}})
-        atomic_json(self.root/'.agent-delivery/config.json',self.config)
+        atomic_json(self.repo.config_path,split_config(self.config)[0])
         self.assertFalse(self.repo.config()[0]['configured'])
         self.repo.config_path.parent.mkdir(parents=True,exist_ok=True)
         self.repo.config_path.write_text('{')
@@ -412,12 +415,11 @@ class DeliveryTests(unittest.TestCase):
     def test_direct_mode_requires_local_consent(self):
         (self.root / '.agent-delivery').mkdir()
         atomic_json(self.root / '.agent-delivery/config.json', {'execution': {'mode': 'direct'}})
-        self.config['execution'].pop('mode', None)
-        atomic_json(self.repo.config_path, self.config)
+        save_local(self.repo, {'configured': True, 'execution': {'mode': 'sandbox'}})
         with self.assertRaisesRegex(DeliveryError, 'lokale Zustimmung'):
             self.repo.config()
         self.config['execution']['mode'] = 'direct'
-        atomic_json(self.repo.config_path, self.config)
+        save_config(self.repo, self.config, approve=True)
         self.assertEqual(self.repo.config()[0]['execution']['mode'], 'direct')
 
     def test_direct_codex_has_real_home_and_bypass_flag(self):
@@ -551,11 +553,12 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         with self.assertRaises(DeliveryError):
             runner.checks()
         config['verification']['broker'] = self.broker_fixture()
-        atomic_json(self.root/'.agent-delivery/config.json', config)
-        atomic_json(self.repo.config_path, {'configured':True})
+        atomic_json(self.repo.config_path,split_config(config)[0])
+        save_local(self.repo, {'broker_program': config['verification']['broker']['program']})
+        save_local(self.repo, {'configured': True, 'broker_program': config['verification']['broker']['program']})
         with self.assertRaisesRegex(DeliveryError, 'lokale Zustimmung'):
             self.repo.config()
-        atomic_json(self.repo.config_path, config)
+        save_config(self.repo, config, approve=True)
         self.assertTrue(self.repo.config()[0]['configured'])
         config['verification']['broker']['program'] = str(self.root/'value.txt')
         with self.assertRaises(DeliveryError):
@@ -566,8 +569,9 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
 
     def test_cli_can_inspect_and_explicitly_approve_inherited_broker(self):
         config = self.broker_runner().c
-        atomic_json(self.root/'.agent-delivery/config.json', config)
-        atomic_json(self.repo.config_path, {'configured':True})
+        atomic_json(self.repo.config_path,split_config(config)[0])
+        save_local(self.repo, {'broker_program': config['verification']['broker']['program']})
+        save_local(self.repo, {'configured': True, 'broker_program': config['verification']['broker']['program']})
         code, output, err = self.cli('config', 'show', '--json')
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(output)['effective']['verification'], config['verification'])
@@ -584,7 +588,8 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
 
     def test_run_config_file_can_approve_inherited_broker(self):
         config = self.broker_runner().c
-        atomic_json(self.root/'.agent-delivery/config.json', config)
+        atomic_json(self.repo.config_path,split_config(config)[0])
+        save_local(self.repo, {'broker_program': config['verification']['broker']['program']})
         atomic_json(self.root/'approved.json', config)
         atomic_json(self.root/'task.json', self.task)
         def factory(repo, journal, state):
@@ -600,7 +605,8 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
     def test_cli_can_correct_unavailable_broker_without_running_it(self):
         config = self.broker_runner().c
         Path(config['verification']['broker']['program']).unlink()
-        atomic_json(self.root/'.agent-delivery/config.json', config)
+        atomic_json(self.repo.config_path,split_config(config)[0])
+        save_local(self.repo, {'broker_program': config['verification']['broker']['program']})
         self.assertEqual(self.cli('config','show','--json')[0], 0)
         with self.assertRaises(DeliveryError):
             self.repo.config()
@@ -657,24 +663,13 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         self.assertEqual(fake.calls[0][1],'reviewer')
         self.assertFalse(any(c[1]=='implementer' for c in fake.calls))
 
-    def test_plan_without_packages_saves_controlled_failure(self):
-        schema = read_json(SKILL / 'contracts/decision.schema.json')
-        for packages in ('missing', None, []):
-            with self.subTest(packages=packages):
-                runner = self.runner()
-                decision = {'action': 'plan', 'snapshot': runner.s['snapshot'], 'reason': 'Plan'}
-                if packages != 'missing':
-                    decision['packages'] = packages
-                decision = adapters.normalize_codex_optional(decision, schema)
-                runner.s['status'] = 'NEEDS_SUPERVISOR'
-                runner.s['config']['supervisor']['mode'] = 'detached'
-                with patch.object(runner, 'preflight'), patch.object(runner, 'invoke', return_value=decision):
-                    state = run_guarded(runner)
-                self.assertEqual(state['status'], 'FAILED')
-                self.assertIn('RECOVERY_EXHAUSTED', state['reason'])
-                self.assertEqual(state['recovery']['attempts'],2)
-                self.assertEqual(runner.journal.load()['status'], 'FAILED')
-                self.assertEqual(state['tasks'], [])
+    def test_invalid_plan_is_rejected_by_attached_supervisor_contract(self):
+        for packages in (None, []):
+            runner = self.runner()
+            with self.assertRaises(DeliveryError):
+                runner.decision({'action': 'plan', 'snapshot': runner.s['snapshot'],
+                                 'reason': 'Invalid plan', 'packages': packages})
+            self.assertEqual(runner.s['counters']['calls'], 0)
 
     def test_codex_decision_wire_schema_and_null_normalization(self):
         from delivery.config import schema_check
@@ -733,28 +728,18 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
                  'link.tsbuildinfo': {'kind': 'symlink'}, 'code.ts': {'kind': 'file'}}
         self.assertEqual(ignored_additions(self.root, before, after), {'new.tsbuildinfo'})
 
-    def test_autonomous_profile_is_explicit_and_preserves_checks(self):
-        atomic_json(self.repo.config_path, self.config)
-        self.assertNotEqual(self.cli('config', 'profile', 'autonomous', '--supervisor-resource', 'missing')[0], 0)
-        self.assertEqual(read_json(self.repo.config_path), self.config)
-        code, _, err = self.cli('config', 'profile', 'autonomous', '--supervisor-resource', 'cheap')
+    def test_attached_budget_profile_and_removed_supervisor_option(self):
+        save_config(self.repo, self.config, approve=True)
+        self.assertNotEqual(self.cli('config', 'profile', 'autonomous', '--supervisor-resource', 'cheap')[0], 0)
+        code, _, err = self.cli('config', 'profile', 'autonomous')
         self.assertEqual(code, 0, err)
-        config = read_json(self.repo.config_path)
-        self.assertEqual(config['supervisor']['mode'], 'detached')
-        self.assertEqual(config['roles']['supervisor']['candidates'], ['cheap'])
+        config, _ = self.repo.config()
+        self.assertNotIn('supervisor', config)
+        self.assertNotIn('final_supervisor_calls', config['budget'])
         self.assertEqual(config['budget']['max_calls'], 80)
-        self.assertGreaterEqual(config['budget']['final_reserve_calls'], 1 + 3 * config['review']['final_repair_max'])
+        self.assertGreaterEqual(config['budget']['final_reserve_calls'], 1 + 2 * config['review']['final_repair_max'])
         self.assertEqual(config['verification'], self.config['verification'])
-        self.assertEqual(config['permissions'], self.config['permissions'])
-
-    def test_autonomous_budget_profile_preserves_supervision_without_resource(self):
-        atomic_json(self.repo.config_path,self.config)
-        code,_,err=self.cli('config','profile','autonomous')
-        self.assertEqual(code,0,err)
-        config=read_json(self.repo.config_path)
-        self.assertEqual(config['supervisor'],self.config['supervisor'])
-        self.assertEqual(config['roles'],self.config['roles'])
-        self.assertEqual(config['verification'],self.config['verification'])
+        self.assertEqual(config['roles'], self.config['roles'])
 
     def test_evidence_capacity_fails_before_reserving_a_worker_call(self):
         runner=self.runner()
@@ -827,7 +812,10 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         updated['budget']['final_reserve_calls'] = 11
         updated['review']['final_repair_max'] = 5
         updated['repair']['regular_hard'] = 15
-        atomic_json(self.repo.config_path, updated)
+        save_config(self.repo, updated, approve=True)
+        # Isolate policy adoption from the separately tested source-change gate.
+        runner.s['snapshot'] = snapshot(self.root)
+        runner.save()
         with patch('delivery.cli.Runner.preflight'), patch('delivery.cli.run_guarded', side_effect=lambda r, prepare=None: (prepare() if prepare else None, r.s)[1]):
             self.cli('resume', 'test-run', '--use-current-config')
         state = runner.journal.load()
@@ -838,7 +826,7 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
 
     def test_config_change_does_not_mutate_frozen_run(self):
         runner=self.runner()
-        atomic_json(self.repo.config_path,self.config)
+        save_config(self.repo,self.config,approve=True)
         self.assertEqual(self.cli('config','set','budget.max_calls','40')[0],0)
         self.assertEqual(runner.journal.load()['config']['budget']['max_calls'],24)
 
@@ -882,6 +870,8 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         with RepoLock(self.repo,'test-run'):run_guarded(runner)
         self.assertEqual(runner.adapters.calls[0][0],'expensive')
         self.assertEqual(runner.s['counters']['premium'],1)
+        accepted = [read_json(p) for p in (runner.journal.path/'decisions').glob('accepted-*.json')]
+        self.assertTrue(any(d.get('resource') == 'expensive' and d.get('exception') == decision['exception'] for d in accepted))
         self.assertEqual(runner.adapters.calls[1][0],'cheap')
         with self.assertRaises(DeliveryError):runner.reserve('implementer',premium=True)
 

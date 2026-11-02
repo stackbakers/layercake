@@ -50,11 +50,11 @@ vorgesehene Laufzeitumgebung/Anmeldung, niemals in Konfigurationsdateien.
 
 ## Persistenz und Merge
 
-Defaults < .agent-delivery/config.json (Team) < <git-common-dir>/agent-delivery/config.json
-(lokale Zustimmung). Objekte werden rekursiv zusammengeführt, Arrays ersetzt,
+Defaults < .agent-delivery/config.json (Projektpolicy); begrenzte lokale Daten aus
+.agent-delivery/config.local.json ergänzen Zustimmung und Verfügbarkeit. Objekte werden rekursiv zusammengeführt, Arrays ersetzt,
 null bleibt explizit. Unbekannte Schlüssel/Typen werden abgelehnt. show nennt Herkunft
 je Feld. Teamdateien können configured niemals wirksam bestätigen. Klone starten
-unkonfiguriert; Worktrees teilen Zustimmung und Lock. Lokale Daten werden nicht exportiert.
+unkonfiguriert; Worktrees benötigen eigene Zustimmung und teilen den Laufzeit-Lock. Lokale Daten werden nicht exportiert.
 Schema-Version 1; unbekannte Versionen werden mit Fehler abgelehnt und müssen explizit
 migriert werden. Beschädigte Dateien werden nicht automatisch zurückgesetzt.
 
@@ -73,7 +73,7 @@ maximal 1 mit unabhängigem Re-Review. 24 Aufrufe, 120 aktive Minuten, 15 Minute
 Aufruf; Abschlussreserve 3 Aufrufe/20 Minuten. Defaults sind Heuristiken, keine Benchmarks.
 Vollständige aktuelle Werte: config show --json.
 
-Jeder Worker, Review, Spezialist und detached Supervisor verbraucht Aufrufbudget;
+Jeder Worker, Review und Spezialist verbraucht Aufrufbudget;
 nur schreibende Folgeaufträge nach Befunden verbrauchen Reparaturbudget. Finale und
 teure Reparaturen verbrauchen zusätzlich ihre eigenen Grenzen. Split/Replan/Resume
 setzen nichts zurück. Pausen zählen nicht als aktive Laufzeit. Bei abruptem Prozessverlust
@@ -211,21 +211,14 @@ bleiben aktiv. `doctor` benötigt bei lokal gewähltem Direktmodus kein Bubblewr
 ## Autonomieprofil und Abschluss
 
 `agent-delivery config profile autonomous` setzt nur das Budgetprofil und erhält
-Supervisorart und Rollen. Für interaktive Sitzungen ist `attached` bevorzugt;
-die Sitzung trifft Entscheidungen, meldet regelmäßig Fortschritt und setzt interne
-Übergaben ohne Nutzerbestätigung fort. Empfehlung: GPT-6.1 Sol Medium, manuell in
-der Oberfläche gewählt. Ohne aktive Sitzung keine autonome Chatfortsetzung.
-`--supervisor-resource ID` wählt weiterhin ausdrücklich einen registrierten,
-aktivierten Detached-Supervisor (kompatibel zu bisherigen Aufrufen). Das Profil
-setzt 80 Gesamtaufrufe einschließlich Supervisor, 48 Stunden Gesamtlaufzeit,
+Rollen. Die aktive Sitzung trifft Entscheidungen und setzt interne Übergaben
+ohne Nutzerbestätigung fort. Das Profil setzt 80 Gesamtaufrufe für Worker und Reviews, 48 Stunden Gesamtlaufzeit,
 60 Minuten pro Aufruf, 16 Abschlussaufrufe und 12 Stunden Abschlussreserve,
 15 reguläre Reparaturen und maximal 5 Abschlussreparaturen. Ressourcen, Prüfungen,
 Ausführungsmodus und Berechtigungen bleiben erhalten. Der Aufruf ersetzt diese
 Budgetwerte auch bei zuvor höheren Werten; vor Ausführung `config show` prüfen.
 Es werden keine Provideraufrufe gestartet; aktive Runs behalten ihre Konfiguration.
-Die zusätzlichen Reserveaufrufe berücksichtigen Supervisorentscheidungen zwischen
-Abschlussreparatur und unabhängigem Review. Infrastrukturblocker und wiederkehrende
-Fehler bleiben Gründe für einen Stopp, nicht für schwächere Prüfungen.
+Abschlussreserven finanzieren Reparaturen und unabhängige Reviews.
 
 Beim Workerimport werden ausschließlich neue, nach den Git-Regeln des ursprünglichen
 Checkouts ignorierte reguläre Dateien verworfen und als `ignored_worker_artifacts`
@@ -250,15 +243,10 @@ bevor der unveränderte interne Entscheidungsvertrag validiert wird. Erforderlic
 Felder und unbekannte Schlüssel bleiben streng geprüft. Andere Harnesses erhalten
 weiterhin das ursprüngliche Schema.
 
-## Dauerhafter autonomer Start
+## Attached-Lauf beobachten
 
-`supervisor.mode` bestimmt attached oder detached. Für einen konfigurierten
-detached Supervisor startet `agent-delivery run --change ID --background` genau
-einen Runner in einer eigenen Prozesssitzung. Die Rückgabe enthält die Run-ID und
-die bestätigte Prozessidentität nach Übernahme des Repository-Locks.
-`agent-delivery resume RUN --use-current-config --background` verwendet denselben
-Mechanismus. Ohne `--background` läuft der Runner im Vordergrund. Attached-Modus
-mit `--background` wird abgewiesen.
+Die aufrufende Sitzung startet den Runner im Vordergrund und übernimmt bei
+`NEEDS_SUPERVISOR` die Entscheidung über `resume --decision DATEI`.
 
 `agent-delivery status RUN` und `agent-delivery status RUN --follow` benötigen
 keinen Modellaufruf. Sie zeigen Phase, Vorbereitung/Ausführung, Rolle/Prüfung,
@@ -301,40 +289,12 @@ werden bewahrt und ausdrücklich zur Klärung blockiert.
 
 Nach einer separat beauftragten Template-Integration lokale Konfiguration sichern,
 run-spezifische Shell-Logwrapper durch deklarierte Evidenz ersetzen und den
-registrierten Detached-Supervisor bewusst wählen. Prüfphasen explizit übernehmen;
+Attached-Supervisor in der aufrufenden Sitzung verwenden. Prüfphasen explizit übernehmen;
 dieser Schritt startet keinen unterbrochenen Produkt-Change und setzt kein Budget
 zurück. Im abgeleiteten Projekt insbesondere direkte Ausführung und optionalen
 Broker in Architektur/BUILD-Dokumentation korrekt beschreiben; die ältere
 Broker-Planung wird dadurch nicht stillschweigend abgeschlossen.
 
-## Optionaler Live-Nachweis
-
-`agent-delivery smoke-autonomous --accept-cost --max-calls 12 --max-minutes 10`
-verwendet die bereits registrierten Rollen in einem winzigen temporären Repository.
-Ein Detached-Supervisor muss ausdrücklich konfiguriert sein. Der Probe injiziert
-nach dem ersten Writer-Ergebnis offengelegt genau einen falschen Kandidatenwert,
-um die Reparaturstrecke zu prüfen; die unveränderte Prüfung verlangt weiterhin
-exakt `1`. Provideraufrufe einschließlich Korrekturen zählen gegen die genannten
-Grenzen. Modus, Modellbindungen, Preis-/Kostenregeln und Berechtigungen werden
-nicht zugunsten eines grünen Ergebnisses umgangen; unbekannte Adapter blockieren.
-
-Die temporäre Quelle wird anschließend entfernt; private Evidenz bleibt unter der
-gemeldeten Probe-Run-ID im aufrufenden Repository erhalten. Ein unterbrochener Probe
-ist keine fortsetzbare Produktimplementierung. Der Live-Aufruf ist standardmäßig
-nicht Bestandteil der Tests. Synthetische Tests belegen Laufzeitverhalten; erst ein
-explizit ausgeführter Live-Probe belegt die getestete installierte Providerkombination,
-weiterhin keinen vollständigen Produkt-Release-Gate.
-
-### Evidenzkapazität und Harness-Caches
-
-Nur `homes/<invocation>/.codex/cache/remote_plugin_catalog/` ist als
-reproduzierbarer Katalogcache von der Evidenzzählung ausgenommen. Sitzungen,
-Berichte und Logs zählen weiter; es werden keine Dateien automatisch gelöscht.
-Bestehende Läufe profitieren beim Einsatz der aktualisierten Laufzeit ohne
-Manifeständerung oder Cacheverlust. Das ist keine physische Plattenplatzgrenze;
-Speicherfehler bleiben Fehler. Vor Reservierung eines Workeraufrufs prüft der
-Runner die Kapazität und meldet Belegung und Limit. Erreicht ein laufender
-Prozess erst später das Limit, bleibt sein verbrauchter Aufruf gezählt.
 
 ## Attached Telegram
 
@@ -342,3 +302,39 @@ Optionale Einrichtung und Dialogbefehle: `references/telegram.md`.
 `agent-delivery dialog --help` zeigt die Unterbefehle. Token über
 `AGENT_DELIVERY_TELEGRAM_TOKEN`; `dialog pair` koppelt den privaten Chat,
 `dialog serve` übernimmt Empfang, feste Meldungen und Tool-Berichte.
+
+## Eigenständige Premium-Ausnahmen
+
+Führe eine vollständig begründete Premium-Ausnahme innerhalb der konfigurierten
+Ressourcen-, Aufruf-, Zeit-, Schreibbereichs- und Gesamtbudgetgrenzen ohne weitere
+Nutzerfrage aus. Übermittle `resource` und `exception` über den bestehenden
+Entscheidungsvertrag; dokumentiere Blocker, versuchte Alternativen, begrenztes Ziel,
+Schreibbereich, Minutenlimit und Rückkehr zur regulären Ressourcenauswahl.
+Die Ausnahme gilt für den vorgesehenen Implementierungsaufruf. Für einen weiteren
+Premium-Aufruf ist eine neue gültige Ausnahme im verbleibenden Budget erforderlich.
+Erhöhe keine harten Grenzen eigenmächtig. Die konfigurierten Standardgrenzen bleiben
+bei einem Premium-Aufruf mit maximal zehn Minuten. Eine Premium-Ausnahme ersetzt
+keine gesondert erforderliche Freigabe für privilegierte Aktionen.
+
+## Geteilte und lokale Konfiguration
+
+`.agent-delivery/config.json` enthält versionierbare Projektregeln. Defaults werden
+zuerst gelesen, anschließend die Projektdatei. `.agent-delivery/config.local.json`
+ergänzt ausschließlich Setup-Bestätigung, konkrete Ausführungs-/Brokerzustimmungen,
+`availability` nach Ressourcen-ID und `broker_program` (absoluter lokaler Pfad).
+Broker-Hash und Prüfdefinitionen werden geteilt. Eine Änderung invalidiert die
+betroffene Zustimmung. Die lokale Datei wird vor dem Schreiben in `.gitignore`
+eingetragen; Tokens bleiben in Umgebungsvariablen. Laufdaten bleiben im Git-common-dir.
+
+Einrichtung und expliziter Import bestätigen die gezeigten Einstellungen lokal.
+`config set`, `config profile autonomous` und `config reset --yes` schreiben
+Projektregeln, erteilen jedoch keine neue Zustimmung. `doctor --live` aktualisiert
+nur lokale Verfügbarkeit. Neue Klone benötigen eine eigene Einrichtung.
+
+Alte Attached-Konfigurationen werden ausdrücklich mit `agent-delivery config migrate`
+übernommen. Der Befehl prüft beide Ziele vor dem Schreiben; widersprechende Werte
+werden gemeldet. Identische Teilziele können wiederholt übernommen werden. Das
+Original unter `<git-common-dir>/agent-delivery/config.json` bleibt als Sicherung
+liegen und wird nach vollständiger Übernahme nicht mehr geladen. Für einen Rollback
+Projektdateien und Code auf den vorherigen Stand zurücknehmen und die unveränderte
+alte Sicherung verwenden; neue Laufzustände werden nicht rückwärts konvertiert.

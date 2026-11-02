@@ -52,3 +52,16 @@ Verwende für diese Fragen keine zusätzliche blockierende Plattformabfrage, die
 Telegram nicht auflösen kann; das wartende dialog-Werkzeug ist die gemeinsame
 Abfrage. Frage/ID werden als Sitzungsupdate angezeigt, die Eingabe bleibt eine
 normale Nutzernachricht oder eine direkte Terminaleingabe.
+
+## Eigenständige Premium-Ausnahmen
+
+Führe eine vollständig begründete Premium-Ausnahme innerhalb der konfigurierten
+Ressourcen-, Aufruf-, Zeit-, Schreibbereichs- und Gesamtbudgetgrenzen ohne weitere
+Nutzerfrage aus. Übermittle `resource` und `exception` über den bestehenden
+Entscheidungsvertrag; dokumentiere Blocker, versuchte Alternativen, begrenztes Ziel,
+Schreibbereich, Minutenlimit und Rückkehr zur regulären Ressourcenauswahl.
+Die Ausnahme gilt für den vorgesehenen Implementierungsaufruf. Für einen weiteren
+Premium-Aufruf ist eine neue gültige Ausnahme im verbleibenden Budget erforderlich.
+Erhöhe keine harten Grenzen eigenmächtig. Die konfigurierten Standardgrenzen bleiben
+bei einem Premium-Aufruf mit maximal zehn Minuten. Eine Premium-Ausnahme ersetzt
+keine gesondert erforderliche Freigabe für privilegierte Aktionen.

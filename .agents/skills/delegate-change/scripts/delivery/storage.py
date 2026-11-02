@@ -66,7 +66,7 @@ def files(root):
     result = {}
     for raw in sorted(set(p.stdout.split(b'\0')) - {b''}):
         name = os.fsdecode(raw)
-        if EXCLUDED.intersection(Path(name).parts):
+        if name == '.agent-delivery/config.local.json' or EXCLUDED.intersection(Path(name).parts):
             continue
         path = root / name
         if path.is_symlink():

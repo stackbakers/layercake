@@ -2,18 +2,11 @@
   "schema_version": 1,
   "configured": false,
   "language": "de",
-  "supervisor": {
-    "mode": "attached"
-  },
   "selection": {
     "objective": "cost_first",
     "prefer_native_harness": true
   },
   "roles": {
-    "supervisor": {
-      "candidates": [],
-      "fresh_context": false
-    },
     "implementer": {
       "candidates": [],
       "fresh_context": false

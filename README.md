@@ -384,12 +384,8 @@ bestehende Konfigurationen der Standard. Einrichtung und Grenzen stehen in der
 
 ### Autonome Delegation beobachten
 
-Nach expliziter Konfiguration eines Detached-Supervisors kann der Runner mit
-`agent-delivery run --change ID --background` unabhängig vom Startterminal laufen.
-Die bestätigte Run-ID gehört zu genau einem Besitzer des Repository-Locks.
-`agent-delivery status RUN --follow` zeigt Fortschritt ohne Modellaufrufe; das
-Schließen des Beobachters beendet die Implementierung nicht. Interne Korrekturen
-bleiben budgetiert und verwenden die registrierten Rollenressourcen.
+Die aktive Sitzung koordiniert den Runner im Vordergrund.
+`agent-delivery status RUN --follow` zeigt Fortschritt ohne Modellaufrufe.
 
 Private Prüflogs und Berichte bleiben im Run-Verzeichnis erhalten. Jeder reguläre
 Halt liefert `outcome.json`; nur ein verifizierter Erfolg liefert zusätzlich
@@ -401,15 +397,12 @@ setzt eine passende Integration der Oberfläche voraus. Details stehen in der
 
 ### Interactive delegation supervision
 
-With `supervisor.mode: attached`, the calling agent session supervises delivery,
-reports progress and continues internal decision handoffs without routine user
-confirmation. Select GPT-6.1 Sol Medium in the session UI as the recommended local
-coordination profile. Continuation requires an active session. Detached execution
-remains available for explicitly configured background runs.
-`agent-delivery config profile autonomous` changes budget settings while preserving
-supervision; `--supervisor-resource ID` explicitly selects detached supervision for
-compatibility with existing commands. See the delegate-change skill for the loop
-and its stopping conditions.
+The calling agent session supervises delivery, reports progress and continues
+internal handoffs using `resume --decision FILE`. Continuation requires an active
+session. `agent-delivery config profile autonomous` adjusts budgets for that session.
+Project policy lives in tracked `.agent-delivery/config.json`; machine availability,
+broker installation paths and consent live in ignored `.agent-delivery/config.local.json`.
+Use `agent-delivery config migrate` to explicitly split an older local configuration.
 
 ### Optional Telegram for attached supervision
 
@@ -421,4 +414,3 @@ Tool reports are independently controlled by `/tools off` or `/tools 5` (minutes
 and `/verbosity kurz|normal|ausführlich`. Attached supervisors explicitly record
 sanitized tool summaries; runner phase transitions are emitted automatically when
 the token is present. See the [setup and operational limits](.agents/skills/delegate-change/references/telegram.md).
-This integration does not change detached supervision.
