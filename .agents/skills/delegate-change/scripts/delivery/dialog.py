@@ -70,12 +70,14 @@ class Mailbox:
         key = uuid.uuid4().hex
         with self.edit() as s:
             s['session'] = key
+            s['session_started_at'] = time.time()
         return key
 
     def close_session(self, session):
         with self.edit() as s:
             self.check_session(s, session)
             s.pop('session')
+            s.pop('session_started_at', None)
 
     @staticmethod
     def check_session(s, session):
@@ -237,11 +239,18 @@ def incoming(box, update):
             elif text.startswith('/answer '):
                 reply = 'ANSWER'
             elif not text.startswith('/'):
+                # Telegram dates have second precision. The opening second is
+                # ambiguous, as are missing dates and pre-upgrade registrations.
+                sent_at = message.get('date')
+                started_at = s.get('session_started_at')
+                session = (s.get('session') if type(sent_at) is int and
+                           isinstance(started_at, (int, float)) and
+                           sent_at > int(started_at) else None)
                 s.setdefault('messages', []).append({'id': uuid.uuid4().hex,
                     'text': text, 'source': 'Telegram', 'time': time.time(),
-                    'session': s.get('session')})
+                    'session': session, 'sent_at': sent_at})
                 reply = ('Für die registrierte CLI-Sitzung gespeichert; eine beendete Sitzung wird nicht geweckt.'
-                         if s.get('session') else 'Keine aktive CLI-Sitzung; Nachricht zur ausdrücklichen Übernahme gespeichert.')
+                         if session else 'Sitzungszuordnung unklar; Nachricht zur ausdrücklichen Übernahme gespeichert.')
             else:
                 reply = '/answer FRAGE-ID NUMMER [Weisung], /tools off|MINUTEN, /verbosity kurz|normal|ausführlich, /status'
         if reply == 'ANSWER':

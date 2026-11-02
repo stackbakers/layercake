@@ -115,3 +115,11 @@ fehlender Registrierung empfangene Nachrichten werden nicht automatisch zugestel
 Übernimm sie erst nach ausdrücklicher Nutzerentscheidung mit
 `dialog adopt --session SESSION NACHRICHT-ID`. Eine neue Sitzung darf alte
 Weisungen nicht als Auftrag für ihre aktuelle Aufgabe behandeln.
+
+Die Sitzungszuordnung berücksichtigt den Telegram-Sendezeitpunkt. Nachrichten von
+vor dem Sitzungsstart, aus derselben Sekunde wie der Start oder ohne verlässlichen
+Zeitstempel benötigen ausdrückliche Übernahme mit `dialog adopt`. Das gilt auch
+für verspätet zugestellte Nachrichten nach einem Empfängerausfall und für alte
+Registrierungen ohne gespeicherten Startzeitpunkt. Sie bleiben mit `dialog messages`
+sichtbar. Bei einer neuen Nachricht in der Startsekunde kann der Nutzer alternativ
+nach Ablauf dieser Sekunde erneut senden.

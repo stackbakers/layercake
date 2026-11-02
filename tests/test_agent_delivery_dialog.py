@@ -27,13 +27,14 @@ class DialogTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.box = Mailbox(Path(self.temp.name))
-        self.session = self.box.open_session()
+        with patch('delivery.dialog.time.time', return_value=time.time() - 2):
+            self.session = self.box.open_session()
         self.api = FakeAPI()
         self.update_id = 0
 
     def receive(self, text, user=7, chat=7):
         self.update_id += 1
-        incoming(self.box, {'update_id': self.update_id, 'message': {'text': text,
+        incoming(self.box, {'update_id': self.update_id, 'message': {'text': text, 'date': int(time.time()),
                  'chat': {'id': chat, 'type': 'private'}, 'from': {'id': user}}})
 
     def pair(self):
@@ -384,7 +385,7 @@ class DialogTests(unittest.TestCase):
 
     def test_free_text_replay_does_not_duplicate_or_recreate_acked_message(self):
         self.pair()
-        update = {'update_id': 55, 'message': {'text': 'Investigate BLOCKED',
+        update = {'update_id': 55, 'message': {'text': 'Investigate BLOCKED', 'date': int(time.time()),
                   'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}}
         incoming(self.box, update)
         first = self.box.receive(self.session)
@@ -467,6 +468,38 @@ class DialogTests(unittest.TestCase):
             self.assertIsNone(offline['session'])
         self.box.adopt(new, offline['id'])
         self.assertEqual(self.box.receive(new)['text'], 'Sent while offline')
+
+    def test_delayed_and_ambiguous_messages_require_adoption(self):
+        self.pair()
+        self.box.close_session(self.session)
+        with patch('delivery.dialog.time.time', return_value=2000.5):
+            session = self.box.open_session()
+        for index, date in enumerate((1999, 2000, None, '2001', True), 100):
+            message = {'text': 'Old or ambiguous instruction',
+                       'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}
+            if date is not None:
+                message['date'] = date
+            incoming(self.box, {'update_id': index, 'message': message})
+        restarted = Mailbox(Path(self.temp.name))
+        self.assertIsNone(restarted.receive(session))
+        with restarted.edit() as state:
+            self.assertEqual(len(state['messages']), 5)
+            self.assertTrue(all(m['session'] is None for m in state['messages']))
+            key = state['messages'][0]['id']
+        restarted.adopt(session, key)
+        self.assertEqual(restarted.receive(session)['id'], key)
+        restarted.acknowledge(session, key)
+        incoming(restarted, {'update_id': 105, 'message': {'date': 2001,
+                 'text': 'New instruction', 'chat': {'id': 7, 'type': 'private'},
+                 'from': {'id': 7}}})
+        self.assertEqual(restarted.receive(session)['text'], 'New instruction')
+
+    def test_legacy_registration_without_start_time_quarantines_messages(self):
+        self.pair()
+        with self.box.edit() as state:
+            state.pop('session_started_at')
+        self.receive('Instruction without a reliable session boundary')
+        self.assertIsNone(self.box.receive(self.session))
 
     def test_cli_accepts_dialog_operations(self):
         args = parser().parse_args(['dialog', 'ask', '--run-id', 'run', '--text', 'Question', '--option', 'One'])
