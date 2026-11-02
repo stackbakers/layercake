@@ -119,14 +119,6 @@ class DevContainerTests(unittest.TestCase):
         create.assert_not_called()
         mocks['run'].assert_not_called()
 
-    def test_changed_docker_access_container_reports_matching_recreate_command(self):
-        mocks, create = self.patches(self.prototype)
-        with patch.dict('os.environ', {'DOCKER_ACCESS': '1'}):
-            with self.assertRaisesRegex(ValueError, 'make stop; make DOCKER_ACCESS=1 recreate'):
-                dev.up()
-        mocks['run'].assert_not_called()
-        create.assert_not_called()
-
     def test_recreate_refuses_running_container(self):
         self.prototype['State']['Running'] = True
         mocks, create = self.patches(self.prototype)

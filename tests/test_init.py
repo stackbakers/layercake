@@ -15,7 +15,7 @@ class InitTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        for name in ('Makefile', '.env.example', 'docker-compose.yml', 'docker-compose.dev.yml',
+        for name in ('Makefile', '.env.example', 'docker-compose.yml',
                      'infra/project_config.py', 'infra/dev-container.py',
                      'infra/security/prepare.py', 'infra/security/engine-container.py',
                      '.devcontainer/devcontainer.json'):
@@ -51,22 +51,6 @@ class InitTests(unittest.TestCase):
             result = self.run_init()
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(path.read_bytes(), content)
-
-    def test_config_includes_docker_override_only_when_requested(self):
-        for access in ('0', '1'):
-            with self.subTest(access=access):
-                result = subprocess.run(
-                    ['make', 'config', f'DOCKER_CMD={self.docker}', f'DOCKER_ACCESS={access}'],
-                    cwd=self.root, capture_output=True, text=True, check=False,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                expected = ['compose', '-f', str(self.root / 'docker-compose.yml')]
-                if access == '1':
-                    expected += ['-f', str(self.root / 'docker-compose.dev.yml')]
-                self.assertEqual(
-                    (self.root / 'compose-args').read_text().splitlines(),
-                    expected + ['config', '--quiet'],
-                )
 
     def test_failed_compose_validation_preserves_invalid_configuration(self):
         content = b"COMPOSE_PROJECT_NAME=\n"

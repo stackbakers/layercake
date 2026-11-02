@@ -39,10 +39,7 @@ def docker_json(*args):
 
 
 def compose(*args, capture=False):
-    access = os.environ.get('DOCKER_ACCESS', '0')
-    if access not in ('0', '1'):
-        raise ValueError('DOCKER_ACCESS must be 0 or 1')
-    files = [argument for path in project.compose_files(ROOT, docker_access=access == '1')
+    files = [argument for path in project.compose_files(ROOT)
              for argument in ('-f', path)]
     return run(*DOCKER, 'compose', *files, *args, capture=capture)
 
@@ -194,8 +191,7 @@ def up(recreate=False):
                  and matches_policy(current) and current['Image'] == image)
         if not ready or recreate:
             if not recreate and previous is None:
-                command = ('make DOCKER_ACCESS=1 recreate'
-                           if os.environ.get('DOCKER_ACCESS') == '1' else 'make recreate')
+                command = 'make recreate'
                 raise ValueError('Container configuration/image changed. On the host: make stop; ' + command)
             if current['State']['Running']:
                 raise ValueError('Stop the development container from a host terminal with make stop first')

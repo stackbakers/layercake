@@ -1,8 +1,7 @@
 {
   "name": "Development",
   "dockerComposeFile": [
-    "../docker-compose.yml",
-    "../docker-compose.dev.yml"
+    "../docker-compose.yml"
   ],
   "service": "devenv-template",
   "runServices": [
@@ -12,7 +11,6 @@
     "make",
     "-C",
     "${localWorkspaceFolder}",
-    "DOCKER_ACCESS=1",
     "up"
   ],
   "postStartCommand": ["python3", "/opt/agent-tools/runtime-check.py"],

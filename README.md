@@ -8,10 +8,9 @@ Der Compose-Service heißt `devenv-template`. Container, Projekt-Image und Home-
 über `COMPOSE_PROJECT_NAME` getrennt. Nach `make init` in `.env` einen eindeutigen
 Projektnamen setzen und bei Bedarf `CORE_IMAGE`, Benutzer und Home-Pfad anpassen.
 
-`make up` verwendet die Basis-Konfiguration. VS Code wählt zusätzlich
-`docker-compose.dev.yml` für Docker-Zugriff über den Socket-Proxy. Auf dem Host
-aktiviert `make DOCKER_ACCESS=1 up` dieselbe Variante. Beide Varianten benötigen
-die [Host-Sandbox-Einrichtung](infra/security/README.md).
+`make up` und VS Code verwenden dieselbe Compose-Konfiguration mit Docker-Zugriff
+über den Socket-Proxy. Der Start benötigt die
+[Host-Sandbox-Einrichtung](infra/security/README.md).
 
 ## Voraussetzungen
 
@@ -55,7 +54,7 @@ Compose-Dateien.
 `make rebuild` führt für diesen Service `docker compose build --no-cache` aus.
 Es erstellt oder startet keinen Container und lädt das Basis-Image nicht automatisch
 neu. Um aktuelle `@latest`-Toolpakete zu installieren und zu verwenden, auf dem Host
-nacheinander `make stop`, `make rebuild` und `make DOCKER_ACCESS=1 recreate` ausführen. Der Build
+nacheinander `make stop`, `make rebuild` und `make recreate` ausführen. Der Build
 in `recreate` kann dabei das gerade gebaute Image aus dem Cache wiederverwenden.
 
 `make up` verwendet Compose als Projektbeschreibung. Ein gestoppter
@@ -68,16 +67,16 @@ Compose-Labels bleiben erhalten, sodass `make shell`, `make down` und VS Code
 denselben Service finden.
 
 Für VS Code das Projekt auf dem Host öffnen und **Dev Containers: Reopen in Container**
-ausführen. `initializeCommand` startet `make DOCKER_ACCESS=1 up` auf dem Host; VS Code verbindet sich
+ausführen. `initializeCommand` startet `make up` auf dem Host; VS Code verbindet sich
 mit dem laufenden Service und übernimmt Erweiterungen und Einstellungen aus
 `.devcontainer/devcontainer.json`. `postStartCommand` prüft das aktive Profil und
 beide Bubblewrap-Policies. Die automatische UID/GID-Anpassung bleibt deaktiviert.
 
 Nach Image- oder Konfigurationsänderungen im Host-Terminal `make stop` und
-`make DOCKER_ACCESS=1 recreate` ausführen, danach **Reopen in Container**. **Rebuild Container**
+`make recreate` ausführen, danach **Reopen in Container**. **Rebuild Container**
 nicht verwenden: VS Code kann den vorbereiteten Container entfernen und mit
 Docker-Defaults erstellen. Die Laufzeitprüfung meldet dies; zur Wiederherstellung
-ebenfalls `make stop; make DOCKER_ACCESS=1 recreate` ausführen. Direktes `docker compose up` ist
+ebenfalls `make stop; make recreate` ausführen. Direktes `docker compose up` ist
 kein unterstützter Sandbox-Startweg.
 
 ## Projekt erweitern
@@ -109,7 +108,7 @@ löscht auch das Home-Volume samt Daten.
 
 Nach einem Basis-Image-Update das Image im selben Docker-Daemon lokal neu bauen oder
 aus der Registry ziehen, gegebenenfalls `CORE_IMAGE` anpassen und auf dem Host
-`make stop; make DOCKER_ACCESS=1 recreate` ausführen. In VS Code anschließend **Dev Containers:
+`make stop; make recreate` ausführen. In VS Code anschließend **Dev Containers:
 Reopen in Container** verwenden.
 
 ## Template-Updates
@@ -150,14 +149,14 @@ laufendem `USER_NAME` und installiert Docker CLI, Buildx und Compose aus Dockers
 signiertem Debian-APT-Repository. Der Daemon läuft auf dem Host.
 
 `DOCKER_SOCKET_PATH` bezeichnet den Host-Socket, standardmäßig
-`/var/run/docker.sock`. Der ausdrücklich gewählte Override `docker-compose.dev.yml` mountet ihn nach `/var/run/docker-host.sock`; ein
+`/var/run/docker.sock`. `docker-compose.yml` mountet ihn nach `/var/run/docker-host.sock`; ein
 lokaler Proxy stellt `/var/run/docker.sock` für den Entwicklungsbenutzer bereit,
 ohne Host-GID oder Host-Socket-Rechte zu ändern. Der Socket muss vor dem Start
 existieren. Für einen Rootless-Daemon dessen Socket-Pfad eintragen; VM-Geräte und
 Netzwerkrechte müssen trotzdem auf dem Host verfügbar sein. Rootless Docker
 garantiert daher keine VM-Unterstützung.
 
-Nach `make DOCKER_ACCESS=1 up` oder dem Öffnen mit Dev Containers im Container prüfen:
+Nach `make up` oder dem Öffnen mit Dev Containers im Container prüfen:
 
 ```sh
 docker version
@@ -248,7 +247,7 @@ CLIs aus `PATH`. Er erzwingt keine feste Harness-Version, prüft aber benötigte
 Headless-Flags. Projekte können eigene Harnesses über `PATH` bereitstellen.
 
 `latest` wird beim Installationsschritt aufgelöst. Für Updates auf dem Host
-`make stop`, `make rebuild` und `make DOCKER_ACCESS=1 recreate` ausführen (siehe [Verwendung](#verwendung)).
+`make stop`, `make rebuild` und `make recreate` ausführen (siehe [Verwendung](#verwendung)).
 Ein normaler Build kann den bisherigen
 Installationslayer wiederverwenden; laufende Container aktualisieren Harnesses nicht
 automatisch.
@@ -291,7 +290,7 @@ Container funktioniert weiterhin, und `agent-delivery doctor` meldet für DSH
 Die optionale Einbindung mit `required: false` benötigt Compose ab Version 2.24.0.
 
 Nach dem Anlegen oder Ändern des Schlüssels auf dem Host `make stop` und
-`make DOCKER_ACCESS=1 recreate` ausführen und VS Code erneut mit dem Container verbinden.
+`make recreate` ausführen und VS Code erneut mit dem Container verbinden.
 `agent-delivery doctor` sollte dann für `deepseek-harness` `auth: present` melden;
 das bestätigt die vorhandene Variable, noch keine erfolgreiche API-Anfrage.
 Ein Image-Rebuild ist dafür nicht erforderlich.

@@ -1,8 +1,5 @@
 DOCKER_CMD      ?= docker
 export DOCKER_CMD
-# Explicit opt-in for the host Docker socket (also selected by VS Code).
-DOCKER_ACCESS   ?= 0
-export DOCKER_ACCESS
 CONTAINER_SHELL ?= zsh
 TMUX            ?= tmux
 export CONTAINER_SHELL TMUX

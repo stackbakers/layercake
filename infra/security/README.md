@@ -94,10 +94,9 @@ aus früheren Projekten oder Testläufen übernehmen.
 ### VS Code
 
 Das Projekt lokal öffnen und **Dev Containers: Reopen in Container** ausführen.
-`initializeCommand` ruft auf dem Host `make DOCKER_ACCESS=1 up` auf und wählt
-damit ausdrücklich den Docker-Socket-Override. Ein einfaches `make up` lässt
-diesen Override aus. Zum Neuerstellen der VS-Code-Variante auf dem Host
-`make stop; make DOCKER_ACCESS=1 recreate` verwenden. VS Code verbindet sich mit
+`initializeCommand` ruft auf dem Host `make up` auf. Docker-Zugriff über den
+Socket-Proxy ist standardmäßig enthalten. Zum Neuerstellen auf dem Host
+`make stop; make recreate` verwenden. VS Code verbindet sich mit
 dem laufenden Compose-Service. Erweiterungen und Einstellungen bleiben in
 `.devcontainer/devcontainer.json`. `postStartCommand` prüft die Sandbox erneut.
 Die Wiederverwendung eines bereits laufenden Services entspricht dem
