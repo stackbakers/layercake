@@ -191,5 +191,106 @@ def run():
         service.close_sync(None)
 
 
+def serve():
+    """Serve the same snapshot to an external daemon on the private bus.
+
+    Marker files let the parent hold a real GetManagedObjects reply and emit
+    hotplug bursts without blocking the fixture's GLib main loop.
+    """
+    address = os.environ['DBUS_SESSION_BUS_ADDRESS']
+    connection = Gio.DBusConnection.new_for_address_sync(
+        address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT |
+        Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+    connection.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                         'org.freedesktop.DBus', 'RequestName',
+                         GLib.Variant('(su)', (BUS_NAME, 0)), None,
+                         Gio.DBusCallFlags.NONE, 5000, None)
+    objects = snapshot()
+    types = {'Drive': 'o', 'Device': 'ay', 'DeviceNumber': 't', 'Size': 't',
+             'TimeMediaDetected': 't', 'Removable': 'b', 'MountPoints': 'aay'}
+    pending = []
+    root = os.environ['FIXTURE_CONTROL']
+    source = os.environ.get('FIXTURE_SOURCE')
+    if source:
+        objects[CARD][BLOCK]['DeviceNumber'] = os.stat(source).st_dev
+        objects[CARD][FILESYSTEM]['MountPoints'] = [os.fsencode(source) + b'\0']
+    notifications_enabled = ((source or os.environ.get('FIXTURE_NOTIFICATIONS') == '1')
+                             and os.environ.get('FIXTURE_NO_NOTIFICATIONS') != '1')
+    if notifications_enabled:
+        connection.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                             'org.freedesktop.DBus', 'RequestName',
+                             GLib.Variant('(su)', ('org.freedesktop.Notifications', 0)), None,
+                             Gio.DBusCallFlags.NONE, 5000, None)
+
+    def reply(invocation):
+        typed = {path: {iface: {key: GLib.Variant(types.get(key, 's'), value)
+                               for key, value in props.items()}
+                        for iface, props in interfaces.items()}
+                 for path, interfaces in objects.items()}
+        invocation.return_value(GLib.Variant('(a{oa{sa{sv}}})', (typed,)))
+
+    def method(_conn, _sender, _path, _interface, name, _parameters, invocation):
+        if name == 'GetManagedObjects':
+            if os.path.exists(os.path.join(root, 'block')):
+                pending.append(invocation)
+                open(os.path.join(root, 'blocked'), 'w').close()
+            else:
+                reply(invocation)
+        elif name == 'Unmount' and source:
+            import sqlite3
+            with sqlite3.connect(os.path.join(root, 'mdma', 'state.sqlite3')) as db:
+                attempt = db.execute('SELECT lifecycle,pid,boot_id,start_ticks FROM worker_attempts').fetchone()
+                intent = db.execute('SELECT status,identity FROM service_removals').fetchone()
+            from mdma.service_workers import _identity_state
+            worker_state = _identity_state(attempt[2], attempt[1], attempt[3])
+            with open(os.path.join(root, 'unmounts'), 'a') as log:
+                log.write(json.dumps([_path, _parameters.unpack(), attempt, intent, worker_state]) + '\n')
+            if os.environ.get('FIXTURE_UNMOUNT_BUSY') == '1':
+                invocation.return_dbus_error(BUS_NAME + '.Error.DeviceBusy', 'fixture busy')
+            else:
+                objects[_path][FILESYSTEM]['MountPoints'] = []
+                invocation.return_value(GLib.Variant('()', ()))
+        else:
+            invocation.return_value(GLib.Variant('()', ()))
+
+    info = Gio.DBusNodeInfo.new_for_xml(XML)
+    registrations = [connection.register_object(ROOT, info.interfaces[0], method, None, None),
+                     connection.register_object(CARD, info.interfaces[1], method, None, None)]
+    if notifications_enabled:
+        notifications = Gio.DBusNodeInfo.new_for_xml('''<node><interface name="org.freedesktop.Notifications">
+          <method name="Notify"><arg type="s" direction="in"/><arg type="u" direction="in"/>
+          <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>
+          <arg type="as" direction="in"/><arg type="a{sv}" direction="in"/><arg type="i" direction="in"/>
+          <arg type="u" direction="out"/></method></interface></node>''')
+        def notify(_conn, _sender, _path, _interface, _name, parameters, invocation):
+            args = parameters.unpack()
+            with open(os.path.join(root, 'notifications'), 'a') as log:
+                log.write(json.dumps([args[3], args[4]]) + '\n')
+            invocation.return_value(GLib.Variant('(u)', (1,)))
+        registrations.append(connection.register_object('/org/freedesktop/Notifications',
+                                                        notifications.interfaces[0], notify, None, None))
+    def control():
+        if not os.path.exists(os.path.join(root, 'block')):
+            while pending:
+                reply(pending.pop(0))
+        burst = os.path.join(root, 'burst')
+        if os.path.exists(burst):
+            os.unlink(burst)
+            if os.path.exists(os.path.join(root, 'swap')):
+                objects[READER][DRIVE]['TimeMediaDetected'] += 1
+            for _ in range(5):
+                connection.emit_signal(None, ROOT, 'org.freedesktop.DBus.ObjectManager',
+                                       'InterfacesAdded', GLib.Variant('(oa{sa{sv}})', (CARD, {})))
+        return True
+    GLib.timeout_add(10, control)
+    open(os.path.join(root, 'ready'), 'w').close()
+    try:
+        GLib.MainLoop().run()
+    finally:
+        for registration in registrations:
+            connection.unregister_object(registration)
+        connection.close_sync(None)
+
+
 if __name__ == "__main__":
-    run()
+    serve() if os.environ.get('MDMA_UDISKS_SERVE') else run()

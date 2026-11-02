@@ -5,7 +5,7 @@ from pathlib import Path
 from .config import atomic_json, DeliveryError
 
 STREAM_LIMIT = 64 * 1024 * 1024
-RUN_LIMIT = 1024 * 1024 * 1024
+RUN_LIMIT = 16 * 1024 * 1024 * 1024
 
 
 def retained_bytes(evidence_root):

@@ -77,11 +77,81 @@ class StateStoreCase(BaseCase):
         with self.assertRaisesRegex(StateError, "unsupported journal schema version 999"):
             store.connect()
 
+    def test_removal_intent_and_result_survive_reopening(self) -> None:
+        store = self.store()
+        with store.transaction() as db:
+            db.execute("INSERT INTO service_jobs(job_id,insertion_id,profile,request,device_number,claim_key,outcome,phase,current_attempt) VALUES (?,?,?,?,?,?,?,?,?)",
+                       ('job', 'insertion', 'profile', '{}', 1, 'claim', 'completed', 'completed', 'attempt'))
+        identity = ['/device', 'reader', 'serial', 1, 'uuid', ['generation', '']]
+        self.assertTrue(store.begin_removal('job', identity))
+        reopened = StateStore(store.path)
+        self.assertFalse(reopened.begin_removal('job', identity))
+        with reopened.transaction() as db:
+            self.assertEqual(db.execute('SELECT status,result FROM service_removals').fetchone(), ('intent', None))
+        self.assertTrue(reopened.finish_removal('job', identity, 'failed', {'reason': 'busy'}))
+        self.assertFalse(reopened.begin_removal('job', identity))
+        self.assertFalse(reopened.finish_removal('job', identity, 'unmounted', {}))
+        with reopened.transaction() as db:
+            self.assertEqual(db.execute('SELECT status FROM service_removals').fetchone()[0], 'failed')
+            self.assertEqual(db.execute('SELECT outcome FROM service_jobs').fetchone()[0], 'completed')
+
+    def test_v8_removal_journal_preserves_intent_and_order(self) -> None:
+        store = self.store()
+        with store.transaction() as db:
+            db.execute("INSERT INTO service_jobs(job_id,insertion_id,profile,request,device_number,claim_key,outcome,phase,current_attempt) VALUES (?,?,?,?,?,?,?,?,?)",
+                       ('job', 'insertion', 'profile', '{}', 1, 'claim', 'completed', 'completed', 'attempt'))
+            db.execute('DROP TABLE service_removals')
+            store._apply_v7(db)
+            db.execute("INSERT INTO service_removals(job_id,identity,status) VALUES ('job','old','intent')")
+            db.execute('PRAGMA user_version=8')
+        with store.transaction() as db:
+            self.assertEqual(db.execute('SELECT job_id,identity,status,result FROM service_removals').fetchone(),
+                             ('job', 'old', 'intent', None))
+        store.begin_manual_removal('manual', ['/device'])
+        store.finish_manual_removal('manual', 'unmounted', {'removal': {'ready': True}})
+        with store.transaction() as db:
+            self.assertEqual(db.execute('SELECT status FROM service_removals ORDER BY rowid').fetchall(),
+                             [('intent',), ('unmounted',)])
+
+    def test_v6_database_gains_removal_journal(self) -> None:
+        store = self.store()
+        store.connect().close()
+        self.downgrade_to(6)
+        with store.transaction() as db:
+            self.assertIsNotNone(db.execute("SELECT name FROM sqlite_master WHERE name='service_removals'").fetchone())
+
+    def test_v4_database_gains_insertion_table(self) -> None:
+        store = self.store()
+        with store.transaction() as db:
+            db.execute("INSERT INTO targets VALUES ('old', ?, 'ext4', 'now')", (b'/archive',))
+        self.downgrade_to(4)
+        with store.transaction() as db:
+            self.assertEqual(db.execute("SELECT target_uuid FROM targets").fetchone()[0], 'old')
+            self.assertIsNotNone(db.execute("SELECT name FROM sqlite_master WHERE name='service_insertions'").fetchone())
+
+    def test_v3_database_gains_service_tables_without_losing_rows(self) -> None:
+        store = self.store()
+        with store.transaction() as connection:
+            connection.execute("INSERT INTO targets VALUES ('old', ?, 'ext4', 'now')", (b'/archive',))
+        self.downgrade_to(3)
+        connection = store.connect()
+        try:
+            self.assertEqual(connection.execute("SELECT target_uuid FROM targets").fetchone()[0], 'old')
+            tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertTrue({'service_jobs', 'worker_attempts'}.issubset(tables))
+        finally:
+            connection.close()
+
     def downgrade_to(self, version: int) -> None:
         """Rewind a fully migrated store to an older schema, table by table."""
-        tables_by_version = {2: ("content_index",), 3: ("recovery_rejections",)}
+        tables_by_version = {2: ("content_index",), 3: ("recovery_rejections",),
+                             4: ("worker_attempts", "service_jobs"), 5: ("service_insertions",), 6: (),
+                             7: ("service_removals",), 8: ("service_events",), 9: ()}
         store = self.store()
         connection = sqlite3.connect(store.path)
+        if 4 <= version < 6:
+            for column in ('confirmed_job_id', 'configuration_fingerprint', 'inventory_fingerprint'):
+                connection.execute(f"ALTER TABLE service_jobs DROP COLUMN {column}")
         for schema_version in range(STATE_SCHEMA_VERSION, version, -1):
             for table in tables_by_version[schema_version]:
                 connection.execute(f"DROP TABLE IF EXISTS {table}")

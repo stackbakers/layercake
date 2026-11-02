@@ -63,6 +63,16 @@ EXIT_COVERAGE = 4
 EXIT_INTERRUPTED = 130
 
 
+def _positive_integer(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a positive integer") from None
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mdma",
@@ -73,6 +83,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"mdma {mdma.__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    cmd = sub.add_parser("daemon", help="run the opt-in user session service")
+    cmd.add_argument("--config", default=None, help="explicit configuration file path")
+    cmd.add_argument("--concurrency", type=_positive_integer, default=1,
+                     help="maximum concurrent workers (default: 1)")
 
     cmd = sub.add_parser("devices", help="list current UDisks removable/USB filesystems")
     cmd.add_argument("--json", action="store_true", help="emit versioned device observations")
@@ -673,6 +688,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "daemon":
+            from mdma.service_dbus import run_daemon
+            try:
+                return run_daemon(args.config, concurrency=args.concurrency)
+            except RuntimeError as exc:
+                print(str(exc), file=sys.stderr)
+                return EXIT_ERROR
         if args.command in ("scan", "import") and getattr(args, "device", None):
             adapter = UDisks()
             selected = adapter.select(args.device)

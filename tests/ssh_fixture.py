@@ -209,14 +209,14 @@ class SshServer(LocalRootAccess):
         libraries = os.environ.get("MDMA_TEST_SSHD_LIBS")
         if libraries:
             environment["LD_LIBRARY_PATH"] = libraries
-        log = open(self.log, "ab")
-        self.process = subprocess.Popen(
-            [self.ssh_executable, "-D", "-e", "-f", self.config, "-E", self.log],
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=log,
-            env=environment,
-        )
+        with open(self.log, "ab") as log:
+            self.process = subprocess.Popen(
+                [self.ssh_executable, "-D", "-e", "-f", self.config, "-E", self.log],
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+                env=environment,
+            )
 
     def _await_listening(self) -> None:
         deadline = time.monotonic() + STARTUP_TIMEOUT

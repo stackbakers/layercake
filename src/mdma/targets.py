@@ -21,6 +21,10 @@ class TargetError(Exception):
     """A target is unsafe or does not provide the required capabilities."""
 
 
+class TargetUnavailableError(TargetError):
+    """A configured target root is currently unavailable."""
+
+
 class TargetIntegrityError(TargetError):
     """A target file changed or could not be read consistently while verifying it."""
 
@@ -144,6 +148,8 @@ def _check_no_symlink_path(root: bytes) -> None:
         current = os.path.join(current, component)
         try:
             mode = os.lstat(current).st_mode
+        except FileNotFoundError as exc:
+            raise TargetUnavailableError("target path cannot be inspected: target root is unavailable") from exc
         except OSError as exc:
             raise TargetError(f"target path cannot be inspected: {exc}") from exc
         if stat.S_ISLNK(mode):

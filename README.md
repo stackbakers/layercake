@@ -10,6 +10,7 @@ local imports.
 - `legacy/mdma.sh` - the historical shell implementation, preserved
   byte-for-byte and never installed or invoked as a fallback.
 - `docs/profile-schema.md` - TOML profile schema, precedence and validation.
+- `docs/import-service.md` - opt-in session service installation and D-Bus API.
 - `docs/mdma-cli.md` - commands, exit codes, fallback paths, sidecar rules,
   time overrides and the documented sample plan.
 - `fixtures/` - synthetic sample plan plus fixture policy documentation.

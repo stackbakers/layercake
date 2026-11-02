@@ -1,5 +1,10 @@
 # Removable-media acceptance
 
+The user has explicitly confirmed that the previously open hardware acceptance
+prerequisite is complete for the automation assignment. This is a user
+confirmation, not a new test result; the historical observations and their
+documented limitations below remain unchanged.
+
 ## Recorded result (updated 2026-11-01)
 
 Real UDisks acceptance is **partially completed**. An operator ran the tests

@@ -22,6 +22,10 @@ class DeviceError(OSError):
         self.remote_name = remote_name
 
 
+class InvalidDeviceError(DeviceError):
+    """The caller supplied an invalid or ambiguous device selector."""
+
+
 class GioTransport:
     """Small synchronous transport, replaceable by a private test service."""
 
@@ -107,14 +111,14 @@ class UDisks:
 
     def select(self, selector: str) -> Filesystem:
         if not selector.startswith(ROOT + "/"):
-            raise DeviceError("DEVICE must be a UDisks object path returned by devices")
+            raise InvalidDeviceError("DEVICE must be a UDisks object path returned by devices")
         devices = self.devices()
         exact = [device for device in devices if device.object_path == selector]
         candidates = exact or [device for device in devices if device.reader == selector]
         if not candidates:
-            raise DeviceError("selected filesystem or medium is unavailable")
+            raise InvalidDeviceError("selected filesystem or medium is unavailable")
         if len(candidates) != 1:
-            raise DeviceError("multiple filesystems: select an explicit filesystem object path")
+            raise InvalidDeviceError("multiple filesystems: select an explicit filesystem object path")
         return candidates[0]
 
     def medium(self, selector: str) -> list[Filesystem]:
@@ -128,7 +132,7 @@ class UDisks:
             raise DeviceError("selected medium is unavailable; use an object path from devices")
         return [device for device in devices if device.reader == selected[0].reader]
 
-    def eject(self, selector: str) -> dict:
+    def eject(self, selector: str, *, expected_identity=None, claimed_check=None) -> dict:
         from mdma.source_claim import SourceBusyError, claim_device
 
         devices = self.medium(selector)
@@ -152,6 +156,8 @@ class UDisks:
                 # unmounted partitions with a still-surviving source worker.
                 for number in sorted({device.device_number for device in devices}):
                     claims.enter_context(claim_device(number))
+                if claimed_check is not None and not claimed_check():
+                    raise DeviceError("source state changed before eject")
                 expected = {device.object_path: device for device in devices}
 
                 def refreshed():
@@ -166,8 +172,18 @@ class UDisks:
                         for path, device in expected.items()
                     ):
                         raise DeviceError("medium changed during eject; refresh devices")
+                    if expected_identity is not None:
+                        from mdma.service_workers import _source_identity
+
+                        selected = current.get(selector)
+                        if (selected is None or not selected.uuid
+                                or not any(selected.media_generation[:2])
+                                or _source_identity(asdict(selected)) != expected_identity):
+                            raise DeviceError("medium identity does not match the confirmed source")
                     return current
 
+                # Validate even an already-unmounted medium before reporting success.
+                refreshed()
                 for device in devices:
                     current = refreshed()[device.object_path]
                     outcome = {"object_path": device.object_path, "status": "unmounted"}

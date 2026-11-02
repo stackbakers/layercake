@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Callable
 
 from mdma.sourceio import SourceSnapshot, hash_source
 from mdma.targets import TargetBackend, TargetError
@@ -36,20 +37,27 @@ def copy_verified_file(
     attempt_id: str,
     destination_mode: int = 0o644,
     buffer_size: int = 8 * 1024 * 1024,
+    phase_callback: Callable[[str], None] | None = None,
 ) -> VerifiedCopy:
     """Hash, copy, durably publish without replacement, and reread the final path."""
     if not 0 <= destination_mode <= 0o7777:
         raise ValueError("destination_mode must be a valid permission mode")
     source_path = os.fsencode(source_path)
+    if phase_callback:
+        phase_callback('source_hashing')
     snapshot = hash_source(source_path, buffer_size)
     staging_path = backend.create_staging(job_id, attempt_id)
     try:
+        if phase_callback:
+            phase_callback('copying')
         stream_hash, copied_size = backend.stage_from_source(
             staging_path, source_path, snapshot, destination_mode
         )
         if stream_hash != snapshot.sha256 or copied_size != snapshot.size:
             raise VerificationError("copy stream differs from the complete source hash")
 
+        if phase_callback:
+            phase_callback('target_verification')
         backend.flush(staging_path)
         staging_rel = os.path.relpath(staging_path, backend.root)
         staged_hash, staged_size, _before, _after = backend.hash(staging_rel)
@@ -78,10 +86,15 @@ def verify_existing_candidate(
     source_path: str | bytes,
     destination_path: bytes,
     buffer_size: int = 8 * 1024 * 1024,
+    phase_callback: Callable[[str], None] | None = None,
 ) -> VerifiedCopy:
     """Freshly hash and synchronize an existing target before treating it as a duplicate."""
     source_path = os.fsencode(source_path)
+    if phase_callback:
+        phase_callback('source_hashing')
     snapshot = hash_source(source_path, buffer_size)
+    if phase_callback:
+        phase_callback('target_verification')
     backend.sync_existing(destination_path)
     target_hash, target_size, _before, _after = backend.hash(destination_path)
     if target_hash != snapshot.sha256 or target_size != snapshot.size:
@@ -91,6 +104,8 @@ def verify_existing_candidate(
 
     # A second source stat check closes the window in which the target was
     # being synchronized and hashed.
+    if phase_callback:
+        phase_callback('source_hashing')
     current = hash_source(source_path, buffer_size)
     if current != snapshot:
         raise VerificationError("source changed while verifying an existing destination")

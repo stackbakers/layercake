@@ -140,3 +140,19 @@ only the final extension; `ext` is lowercase.
 | Key | Type | Default |
 | --- | --- | --- |
 | `automation` | bool | `false` — reserved for later device automation |
+| `filesystem_uuid` | string | empty — explicit filesystem identifier for an automatic profile |
+| `reader_serial` | string | empty — optional reader serial restriction |
+| `auto_import` | bool | `false` — opt in this profile to automatic import |
+| `auto_unmount` | bool | `false` — opt in to regular unmount after successful import |
+
+Automatic selection requires `auto_import` and a nonempty `filesystem_uuid` in
+the profile's own `device` table; global values do not authorize automatic
+imports. Multiple matching automatic profiles are ambiguous and do not start
+an import. These settings do not themselves start the daemon.
+
+The optional session service is started with `mdma daemon`. The template
+`packaging/systemd/user/mdma.service.in` can be rendered with the absolute
+path of the installed `mdma` executable and installed as `mdma.service` in
+the user's systemd unit directory. Installing the unit does not enable or
+start it. Enable and start it explicitly only when automatic operation is
+desired; automatic imports still require an opted-in matching profile.

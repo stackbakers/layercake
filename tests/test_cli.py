@@ -12,6 +12,44 @@ from tests.helpers import BaseCase
 
 
 class CliCase(BaseCase):
+    def test_daemon_concurrency_reaches_service_config(self):
+        import sys
+        from types import ModuleType, SimpleNamespace
+        from unittest.mock import MagicMock
+
+        gi = ModuleType('gi')
+        gi.require_version = lambda *_: None
+        repository = ModuleType('gi.repository')
+        bus = MagicMock()
+        bus.call_sync.return_value.unpack.return_value = (1,)
+        repository.Gio = SimpleNamespace(bus_get_sync=lambda *_: bus,
+            BusType=SimpleNamespace(SESSION=1), DBusCallFlags=SimpleNamespace(NONE=0))
+        repository.GLib = SimpleNamespace(Variant=lambda *args: args,
+            VariantType=SimpleNamespace(new=lambda x: x))
+        class StopAfterConfig(Exception):
+            pass
+        with (patch.dict(sys.modules, {'gi': gi, 'gi.repository': repository}),
+              patch('mdma.removable.UDisks'), patch('mdma.state.StateStore'),
+              patch('mdma.service_controller.ServiceController', side_effect=StopAfterConfig) as controller):
+            for arguments, expected in ((('daemon',), 1),
+                                        (('daemon', '--config', '/tmp/profile', '--concurrency', '2'), 2)):
+                with self.subTest(arguments=arguments), self.assertRaises(StopAfterConfig):
+                    self.run_cli(*arguments)
+                config = controller.call_args.args[0]
+                self.assertEqual(config.concurrency, expected)
+                self.assertEqual(config.config_path, '/tmp/profile' if expected == 2 else None)
+
+    def test_daemon_rejects_invalid_concurrency_before_startup(self):
+        from mdma.service_dbus import run_daemon
+        for value in ('0', '-1', 'abc'):
+            with self.subTest(value=value), patch('mdma.service_dbus.run_daemon') as daemon:
+                code, _, _ = self.run_cli('daemon', '--concurrency', value)
+                self.assertEqual(code, 2)
+                daemon.assert_not_called()
+        for value in (0, -1, '2', True):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                run_daemon(concurrency=value)
+
     def source(self) -> str:
         return self.make_source(
             {

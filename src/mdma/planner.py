@@ -159,7 +159,7 @@ def _destination_symlink_component(target_root: bytes, dest_rel: bytes) -> bool:
     return False
 
 
-def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
+def plan_import(source_root: bytes, cfg: EffectiveConfig, phase_callback=None) -> ImportPlan:
     """Produce a complete read-only plan. Raises ValueError on unsafe inputs."""
     source_resolved = os.path.realpath(os.fsdecode(source_root)).encode(
         "utf-8", "surrogateescape"
@@ -316,6 +316,8 @@ def plan_import(source_root: bytes, cfg: EffectiveConfig) -> ImportPlan:
 
     member_hashes: dict[bytes, str | None] = {}
     entries_by_rel = {e.rel_path: e for e in inv.entries}
+    if phase_callback:
+        phase_callback('source_hashing')
     for rel in sorted(selected_rels):
         try:
             digest = hash_file(full_of[rel])

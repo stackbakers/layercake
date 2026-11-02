@@ -56,6 +56,10 @@ _SPEC: dict[str, dict[str, type | tuple]] = {
     },
     "device": {
         "automation": bool,
+        "filesystem_uuid": str,
+        "reader_serial": str,
+        "auto_import": bool,
+        "auto_unmount": bool,
     },
 }
 
@@ -81,7 +85,13 @@ _DEFAULTS: dict[str, dict[str, object]] = {
     },
     "rules": {"exclude_globs": []},
     "transfer": {"batch_files": 200, "timeout_seconds": 30.0},
-    "device": {"automation": False},
+    "device": {
+        "automation": False,
+        "filesystem_uuid": "",
+        "reader_serial": "",
+        "auto_import": False,
+        "auto_unmount": False,
+    },
 }
 
 
@@ -404,6 +414,62 @@ def default_config_path() -> Path:
     if xdg:
         return Path(xdg) / "mdma" / "config.toml"
     return Path.home() / ".config" / "mdma" / "config.toml"
+
+
+@dataclass(frozen=True)
+class AutomationProfile:
+    name: str
+    filesystem_uuid: str
+    reader_serial: str
+    auto_unmount: bool
+
+    def matches(self, device) -> bool:
+        return bool(device.uuid) and device.uuid == self.filesystem_uuid and (
+            not self.reader_serial or device.reader_serial == self.reader_serial
+        )
+
+
+def load_configured_device_profiles(config_path: str | Path | None = None, *, automation_only=False) -> list[AutomationProfile]:
+    """Load explicitly source-bound profiles, optionally restricting automatic starts."""
+    path = Path(config_path) if config_path is not None else default_config_path()
+    if not path.exists():
+        if config_path is not None:
+            raise ConfigError(f"configuration file not found: {path}")
+        return []
+    global_data, profiles = _load_table(path.read_bytes(), str(path))
+    result = []
+    for name, data in profiles.items():
+        device = data.get("device", {})
+        if automation_only and not device.get("auto_import", False):
+            continue
+        filesystem_uuid = device.get("filesystem_uuid", "")
+        if not filesystem_uuid and not device.get("auto_import", False):
+            continue
+        if not filesystem_uuid or filesystem_uuid != filesystem_uuid.strip():
+            raise ConfigError(f"profiles.{name}.device.filesystem_uuid: required for auto_import")
+        _effective(name, global_data, data, {})
+        result.append(
+            AutomationProfile(
+                name, filesystem_uuid, device.get("reader_serial", ""),
+                device.get("auto_unmount", False),
+            )
+        )
+    return result
+
+
+def load_automation_profiles(config_path: str | Path | None = None) -> list[AutomationProfile]:
+    """Return explicitly opted-in profiles; global defaults never authorize a source."""
+    return load_configured_device_profiles(config_path, automation_only=True)
+
+
+def matching_automation_profile(
+    device, profiles: list[AutomationProfile]
+) -> AutomationProfile | None:
+    """Reject ambiguous matches, including an unrestricted and a reader-specific profile."""
+    matches = [profile for profile in profiles if profile.matches(device)]
+    if len(matches) > 1:
+        raise ConfigError("ambiguous automatic profiles: " + ", ".join(p.name for p in matches))
+    return matches[0] if matches else None
 
 
 def load_config(

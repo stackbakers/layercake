@@ -49,6 +49,14 @@ class JobRecoveryCase(BaseCase):
         self.plan = plan
         self.job_id = create_job(self.store, self.backend, self.plan)
 
+    def assert_backend_failure(self, result, code, operation, outcome="failed"):
+        matches = [error for error in result.backend_errors
+                   if (error["code"], error["operation"], error["outcome"])
+                   == (code, operation, outcome)]
+        self.assertTrue(matches, result.backend_errors)
+        self.assertTrue(any(error["message"] in issue
+                            for error in matches for issue in result.issues))
+
     def test_saved_plan_import_confirms_selected_group_and_status_is_historical(self) -> None:
         result = resume_job(self.store, self.backend, self.job_id)
 
@@ -60,6 +68,77 @@ class JobRecoveryCase(BaseCase):
         status = job_status(self.store, self.job_id)
         self.assertTrue(status["historical"])
         self.assertEqual(status["last_verified_at"], result.last_verified_at)
+
+    def test_progress_callback_receives_events_during_import(self) -> None:
+        events = []
+        statuses = []
+
+        def observe(event):
+            events.append({**event, "issues": list(event["issues"])})
+            statuses.append(job_status(self.store, self.job_id)["status"])
+            event["issues"].append("consumer mutation")
+
+        result = resume_job(self.store, self.backend, self.job_id, progress=observe)
+
+        self.assertEqual(events, result.progress_events)
+        self.assertEqual(events[0]["phase"], "reconciling")
+        self.assertEqual(events[-1]["outcome"], "completed")
+        self.assertIn("running", statuses[:-1])
+        self.assertTrue(all("consumer mutation" not in e["issues"]
+                            for e in result.progress_events))
+
+    def test_phase_observations_precede_verification_and_durable_receipts(self) -> None:
+        events = []
+        hash_phases = []
+        original_hash = self.backend.hash
+        def hash_target(*args, **kwargs):
+            if events:
+                hash_phases.append((events[-1]['phase'],
+                                    any(event['phase'] == 'group-confirmed' for event in events)))
+            return original_hash(*args, **kwargs)
+        from mdma.jobs import confirm_group
+        def confirm(*args, **kwargs):
+            self.assertEqual(events[-1]['phase'], 'finalizing')
+            self.assertIsNone(events[-1]['outcome'])
+            return confirm_group(*args, **kwargs)
+        with patch.object(self.backend, 'hash', side_effect=hash_target), \
+             patch('mdma.jobs.confirm_group', side_effect=confirm):
+            result = resume_job(self.store, self.backend, self.job_id, progress=events.append)
+        self.assertEqual(result.status, 'completed')
+        self.assertTrue(any(phase == 'target_verification' for phase, _ in hash_phases))
+        final_hash_phases = [phase for phase, confirmed in hash_phases if confirmed]
+        self.assertTrue(final_hash_phases)
+        self.assertTrue(all(phase == 'target_verification' for phase in final_hash_phases), final_hash_phases)
+        confirmed_index = next(i for i, event in enumerate(events) if event['phase'] == 'group-confirmed')
+        self.assertIn('source_hashing', [event['phase'] for event in events[confirmed_index + 1:]])
+        self.assertIn('target_verification', [event['phase'] for event in events[confirmed_index + 1:]])
+        verification = next(event for event in events if event['phase'] == 'target_verification')
+        self.assertIsNone(verification['phase_bytes_completed'])
+        self.assertIsNone(verification['phase_bytes_total'])
+        self.assertIn('source_hashing', [event['phase'] for event in events])
+        self.assertIn('copying', [event['phase'] for event in events])
+
+    def test_cooperative_cancellation_after_copy_resumes_without_false_confirmation(self) -> None:
+        class Cancelled(Exception):
+            pass
+
+        requested = False
+
+        def copy_then_request(*args, **kwargs):
+            nonlocal requested
+            result = copy_verified_file(*args, **kwargs)
+            requested = True
+            return result
+
+        def check_cancel():
+            if requested:
+                raise Cancelled()
+
+        with patch('mdma.jobs.copy_verified_file', side_effect=copy_then_request):
+            with self.assertRaises(Cancelled):
+                resume_job(self.store, self.backend, self.job_id, cancellation_check=check_cancel)
+        self.assertNotEqual(job_status(self.store, self.job_id)['status'], 'completed')
+        self.assertEqual(resume_job(self.store, self.backend, self.job_id).status, 'completed')
 
     def test_resume_after_publication_before_local_file_confirmation(self) -> None:
         crashed = False
@@ -236,9 +315,7 @@ class JobRecoveryCase(BaseCase):
         ):
             failed = resume_job(self.store, self.backend, self.job_id)
         self.assertEqual(failed.status, "incomplete")
-        self.assertTrue(
-            any("receipt directory fsync failed" in issue for issue in failed.issues)
-        )
+        self.assert_backend_failure(failed, "backend_error", "receipt")
 
     def test_resume_allocates_and_persists_suffix_for_late_collision(self) -> None:
         connection = self.store.connect()
@@ -363,9 +440,7 @@ class JobRecoveryCase(BaseCase):
 
         self.assertEqual(result.status, "incomplete")
         self.assertEqual(result.confirmed_groups, 0)
-        self.assertTrue(
-            any("injected integrity failure" in issue for issue in result.issues)
-        )
+        self.assert_backend_failure(result, "integrity_error", "transfer")
         connection = self.store.connect()
         try:
             rows = {
@@ -416,9 +491,7 @@ class JobRecoveryCase(BaseCase):
         self.assertEqual(result.confirmed_groups, 0)
         # The integrity failure was recorded and never repeated automatically.
         self.assertEqual(len(injections), 1)
-        self.assertTrue(
-            any("source changed while verifying" in issue for issue in result.issues)
-        )
+        self.assert_backend_failure(result, "source_changed", "candidate")
         connection = self.store.connect()
         try:
             rows = {
@@ -474,9 +547,7 @@ class JobRecoveryCase(BaseCase):
         self.assertEqual(result.status, "incomplete")
         self.assertEqual(result.confirmed_groups, 0)
         self.assertTrue(any("changed while it was being hashed" in issue for issue in failures))
-        self.assertTrue(
-            any("changed while it was being hashed" in issue for issue in result.issues)
-        )
+        self.assert_backend_failure(result, "integrity_error", "candidate")
         connection = self.store.connect()
         try:
             states = {
@@ -515,7 +586,7 @@ class JobRecoveryCase(BaseCase):
         self.assertEqual(target_syncs, 1)
         self.assertEqual(result.status, "incomplete")
         self.assertEqual(result.confirmed_groups, 0)
-        self.assertTrue(any("target file fsync failed" in issue for issue in result.issues))
+        self.assert_backend_failure(result, "backend_error", "candidate")
         connection = self.store.connect()
         try:
             states = {
@@ -562,7 +633,7 @@ class JobRecoveryCase(BaseCase):
                 self.assertEqual(result.status, expected_status)
                 self.assertEqual(calls, expected_calls)
                 if expected_status == "incomplete":
-                    self.assertTrue(any(str(error) in issue for issue in result.issues))
+                    self.assert_backend_failure(result, "backend_error", "candidate")
 
     def _independent_job(self, name: str) -> tuple[str, str]:
         source_root = self.path(name)
@@ -647,9 +718,7 @@ class JobRecoveryCase(BaseCase):
             result = resume_job(self.store, self.backend, independent_job)
 
         self.assertEqual(result.status, "incomplete")
-        self.assertTrue(
-            any("reserved by another group" in issue for issue in result.issues)
-        )
+        self.assert_backend_failure(result, "integrity_error", "collision")
         connection = self.store.connect()
         try:
             rows = {
@@ -709,6 +778,54 @@ class JobRecoveryCase(BaseCase):
         self.assertIn("retrying", states)
         self.assertIn("verified", states)
 
+    def test_exhausted_transient_failure_is_structured_and_secret_free(self) -> None:
+        secret = "secret-marker-from-backend"
+        events = []
+        with (patch("mdma.jobs.copy_verified_file", side_effect=OSError(errno.EAGAIN, secret)) as copy,
+              patch("mdma.jobs.time.sleep") as sleep):
+            result = resume_job(self.store, self.backend, self.job_id, progress=events.append)
+        self.assertEqual(copy.call_count, 8)  # four attempts for each selected file
+        self.assertEqual(sleep.call_count, 6)
+        self.assertTrue(result.backend_errors)
+        self.assertTrue(all(error["code"] == "backend_unavailable" and error["outcome"] == "waiting"
+                            for error in result.backend_errors))
+        self.assertNotIn(secret, json.dumps(result.to_json()))
+        self.assertNotIn(secret, json.dumps(events))
+
+    def test_cleanup_transient_failure_is_structured_and_secret_free(self) -> None:
+        with patch.object(self.backend, 'cleanup_job_staging', side_effect=OSError(errno.EAGAIN, 'private detail')):
+            result = resume_job(self.store, self.backend, self.job_id)
+        self.assertEqual(result.status, 'incomplete')
+        self.assert_backend_failure(result, 'backend_unavailable', 'cleanup', 'waiting')
+        self.assertNotIn('private detail', json.dumps(result.to_json()))
+
+    def test_missing_target_root_is_waiting_but_symlink_is_failed(self) -> None:
+        from mdma.backend_errors import classify_backend_error
+        from mdma.targets import TargetError, TargetUnavailableError
+        missing = LocalTargetBackend(self.path('missing'))
+        with self.assertRaises(TargetUnavailableError) as caught:
+            missing.validate()
+        self.assertEqual(classify_backend_error(caught.exception)['outcome'], 'waiting')
+        link = self.path('link')
+        os.symlink(self.target, link)
+        with self.assertRaises(TargetError) as caught:
+            LocalTargetBackend(link).validate()
+        self.assertEqual(classify_backend_error(caught.exception)['outcome'], 'failed')
+
+    def test_pending_receipt_propagates_for_claim_ownership(self) -> None:
+        from mdma.nfs_worker import NfsWorkerPendingError
+        from mdma.jobs import _resume_job
+        from mdma.source_claim import SourceBusyError
+        with claim_source(self.source_root):
+            with patch("mdma.jobs.confirm_group", side_effect=NfsWorkerPendingError("still running", 1, "receipt")):
+                with self.assertRaises(NfsWorkerPendingError):
+                    _resume_job(self.store, self.backend, self.job_id)
+            with self.assertRaises(SourceBusyError):
+                with claim_source(self.source_root):
+                    self.fail("claim was released while handling pending work")
+        with claim_source(self.source_root):
+            pass
+
     def test_integrity_failures_are_visible_and_not_retried(self) -> None:
         with patch(
             "mdma.jobs.copy_verified_file",
@@ -718,7 +835,7 @@ class JobRecoveryCase(BaseCase):
 
         self.assertEqual(result.status, "incomplete")
         self.assertEqual(copy_mock.call_count, 2)
-        self.assertTrue(any("published destination differs" in issue for issue in result.issues))
+        self.assert_backend_failure(result, "integrity_error", "transfer")
 
     def test_independent_group_continues_after_another_group_fails(self) -> None:
         source_root = self.path("independent-source")
@@ -743,9 +860,7 @@ class JobRecoveryCase(BaseCase):
         self.assertEqual(result.status, "incomplete")
         self.assertEqual(result.confirmed_groups, 1)
         self.assertEqual(result.total_groups, 2)
-        self.assertTrue(
-            any("injected independent-group failure" in issue for issue in result.issues)
-        )
+        self.assert_backend_failure(result, "integrity_error", "transfer")
 
     def _kill_child_at(self, boundary: str, exit_code: int) -> str:
         runtime = self.path(f"runtime-{boundary}")
@@ -969,7 +1084,11 @@ elif {boundary!r} == "commit":
         self.assertEqual(result["selected_media"]["confirmed"], 0)
         self.assertEqual(result["groups"]["confirmed"], 0)
         self.assertFalse(result["whole_card_covered"])
-        self.assertTrue(any("source medium unavailable" in issue for issue in result["issues"]))
+        self.assertTrue(any(error["code"] == "source_changed"
+                            and error["operation"] == "source"
+                            and error["outcome"] == "failed"
+                            and error["message"] in result["issues"]
+                            for error in result["backend_errors"]))
         status = job_status(self.store, result["job_id"])
         self.assertEqual(status["status"], "interrupted")
         self.assertEqual(status["groups"], {"incomplete": 1})

@@ -211,6 +211,33 @@ class DiscoveryCase(BaseCase):
         self.assertFalse(result["removal"]["ready"])
         transport.unmount.assert_not_called()
 
+    def test_eject_expected_identity_rejects_replacement_before_unmount(self):
+        from dataclasses import asdict
+        from unittest.mock import Mock
+        from mdma.service_workers import _source_identity
+
+        transport = FakeTransport()
+        adapter = UDisks(transport)
+        identity = _source_identity(asdict(adapter.select(CARD)))
+        transport.objects[READER][DRIVE]["TimeMediaDetected"] += 1
+        transport.unmount = Mock()
+        result = adapter.eject(CARD, expected_identity=identity)
+        self.assertFalse(result["removal"]["ready"])
+        transport.unmount.assert_not_called()
+
+    def test_eject_expected_identity_allows_matching_medium(self):
+        from dataclasses import asdict
+        from unittest.mock import Mock
+        from mdma.service_workers import _source_identity
+
+        transport = FakeTransport()
+        adapter = UDisks(transport)
+        identity = _source_identity(asdict(adapter.select(CARD)))
+        transport.unmount = Mock(side_effect=lambda path:
+            transport.objects[path][FILESYSTEM].update(MountPoints=[]))
+        self.assertTrue(adapter.eject(CARD, expected_identity=identity)["removal"]["ready"])
+        transport.unmount.assert_called_once_with(CARD)
+
     def test_eject_does_not_touch_other_slot(self):
         from copy import deepcopy
         from unittest.mock import Mock

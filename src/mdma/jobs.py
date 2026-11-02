@@ -9,10 +9,12 @@ import os
 import stat
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from mdma import barriers
+from mdma.backend_errors import classify_backend_error
 from mdma.config import EffectiveConfig, Target
 from mdma.grouping import classify_files
 from mdma.inventory import scan_tree
@@ -137,6 +139,7 @@ class JobResult:
     last_verified_at: str | None
     issues: list[str] = field(default_factory=list)
     progress_events: list[dict] = field(default_factory=list)
+    backend_errors: list[dict] = field(default_factory=list)
 
     def to_json(self) -> dict:
         return {
@@ -161,6 +164,7 @@ class JobResult:
             "last_verified_at": self.last_verified_at,
             "issues": list(self.issues),
             "progress_events": list(self.progress_events),
+            "backend_errors": list(self.backend_errors),
         }
 
 
@@ -564,6 +568,8 @@ def resume_job(
     job_id: str,
     *,
     source_claim: SourceClaim | None = None,
+    progress: Callable[[dict], None] | None = None,
+    cancellation_check: Callable[[], None] | None = None,
 ) -> JobResult:
     """Claim source ownership for CLI and direct core/service clients alike."""
     connection = store.connect()
@@ -578,22 +584,22 @@ def resume_job(
         existing_claim=source_claim,
     ) as claim:
         try:
-            return _resume_observed_job(store, backend, job_id, row, observation)
+            return _resume_observed_job(store, backend, job_id, row, observation, progress, cancellation_check)
         except NfsWorkerPendingError:
             claim.detach()
             raise
 
 
-def _resume_observed_job(store, backend, job_id, row, observation) -> JobResult:
+def _resume_observed_job(store, backend, job_id, row, observation, progress=None, cancellation_check=None) -> JobResult:
     """Apply persistent device observations to all source access and confirmation."""
     if observation is None:
-        return _resume_job(store, backend, job_id)
+        return _resume_job(store, backend, job_id, progress, cancellation_check)
     from mdma.removable import UDisks
 
     try:
         with guarded_source(UDisks().guard(observation)):
             try:
-                result = _resume_job(store, backend, job_id)
+                result = _resume_job(store, backend, job_id, progress, cancellation_check)
             except (OSError, ValueError):
                 # Inventory/path operations can fail before a guarded file
                 # read when the mount vanishes. Re-resolve the medium so the
@@ -611,15 +617,20 @@ def _resume_observed_job(store, backend, job_id, row, observation) -> JobResult:
                                "WHERE job_id=?", (job_id,))
             connection.execute("UPDATE inventory_entries SET state='failed', verified_at=NULL, "
                                "issue=? WHERE job_id=? AND group_id IS NOT NULL",
-                               (str(exc), job_id))
+                               ("The source changed during import.", job_id))
         plan = ImportPlan.from_json(json.loads(row[0]))
         return JobResult(job_id, "interrupted", 0, len(plan.mappings), 0,
                          len({_group_id(mapping) for mapping in plan.mappings}), False,
-                         None, [str(exc)])
+                         None, ["The source changed during import."],
+                         backend_errors=[classify_backend_error(exc, operation="source")])
 
 
-def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobResult:
+def _resume_job(store: StateStore, backend: TargetBackend, job_id: str,
+                progress: Callable[[dict], None] | None = None,
+                cancellation_check: Callable[[], None] | None = None) -> JobResult:
     """Resume from the saved plan after freshly reconciling source and target bytes."""
+    check_cancel = cancellation_check or (lambda: None)
+    check_cancel()
     plan, target_uuid, _target_root = _load_job(store, backend, job_id)
     _challenge_target_route(backend, target_uuid)
     source_root = plan.source.root
@@ -634,6 +645,29 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
         new_selected or missing_selected or not inventory_complete or not plan.complete
     )
     issues: list[str] = []
+    backend_errors: list[dict] = []
+    backend_kind = plan.effective_configuration.get("target", {}).get("kind", "unknown")
+
+    def record_error(exc, operation):
+        error = classify_backend_error(exc, backend_kind, operation)
+        backend_errors.append(error)
+        return error["message"]
+
+    def cleanup_staging(group_key):
+        nonlocal cleanup_failed
+        try:
+            cleanup_issues = backend.cleanup_job_staging(job_id)
+        except NfsWorkerPendingError:
+            raise
+        except Exception as exc:
+            cleanup_failed = True
+            issues.append(f"group {group_key}: {record_error(exc, 'cleanup')}")
+            return
+        for _ in cleanup_issues:
+            cleanup_failed = True
+            message = record_error(TargetError('staging cleanup requires attention'), 'cleanup')
+            issues.append(f"group {group_key}: {message}")
+
     if new_selected:
         issues.append(
             "selected source inventory changed; new selected files require a new plan"
@@ -703,27 +737,36 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
         event_issues: list[str] | None = None,
     ) -> None:
         nonlocal sequence
-        progress_events.append(
-            {
-                "schema": "mdma.progress-event",
-                "version": 1,
-                "job_id": job_id,
-                "sequence": sequence,
-                "phase": phase,
-                "files_completed": files_completed,
-                "files_total": len(plan.mappings),
-                "transferred_bytes": transferred_bytes,
-                "verified_bytes": verified_bytes,
-                "total_bytes": total_bytes,
-                "issues": list(event_issues or []),
-                "outcome": outcome,
-            }
-        )
+        event = {
+            "schema": "mdma.progress-event",
+            "version": 1,
+            "job_id": job_id,
+            "sequence": sequence,
+            "phase": phase,
+            "files_completed": files_completed,
+            "files_total": len(plan.mappings),
+            "transferred_bytes": transferred_bytes,
+            "verified_bytes": verified_bytes,
+            "total_bytes": total_bytes,
+            "issues": list(event_issues or []),
+            "backend_errors": list(backend_errors),
+            "outcome": outcome,
+        }
+        if phase == 'target_verification':
+            # Backends do not report incremental hash progress. These are
+            # phase-local counters; aggregate verified bytes remain distinct.
+            event['phase_bytes_completed'] = None
+            event['phase_bytes_total'] = None
+        progress_events.append(event)
+        if progress is not None:
+            # Consumers must not be able to mutate the historical result.
+            progress({**event, "issues": list(event["issues"])})
         sequence += 1
 
     emit_progress("reconciling")
 
     for group_key, mappings in sorted(mappings_by_group.items()):
+        check_cancel()
         collision_error: str | None = None
         # Members already verified in the current group attempt. A collision
         # discovered mid-transfer reallocates the whole group, so verified
@@ -741,6 +784,7 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
             while True:
                 collision_source: bytes | None = None
                 for mapping in sorted(mappings, key=lambda value: value.source_rel):
+                    check_cancel()
                     if mapping.dest_rel is None or mapping.status == "error":
                         continue
                     if mapping.source_rel in failed_members:
@@ -757,6 +801,7 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
                             backend,
                             os.path.join(source_root, mapping.source_rel),
                             mapping.dest_rel,
+                            **({'phase_callback': emit_progress} if progress else {}),
                         )
                     except DestinationConflictError:
                         collision_source = mapping.source_rel
@@ -772,7 +817,7 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
                         # for this run, including integrity and persistence errors.
                         if _is_retryable(exc):
                             continue
-                        message = str(exc)
+                        message = record_error(exc, "candidate")
                         issues.append(f"{mapping.source_rel!r}: {message}")
                         _record_file_state(
                             store, job_id, mapping, group_key, "failed", issue=message
@@ -784,8 +829,10 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
                     break
                 try:
                     _reallocate_conflicted_group(store, plan, job_id, group_key)
+                except NfsWorkerPendingError:
+                    raise
                 except (OSError, TargetError, ValueError) as exc:
-                    collision_error = str(exc)
+                    collision_error = record_error(exc, "collision")
                     break
                 verified_candidates.clear()
                 emit_progress(
@@ -799,6 +846,7 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
                 break
 
             for mapping in sorted(mappings, key=lambda value: value.source_rel):
+                check_cancel()
                 if mapping.dest_rel is None or mapping.status == "error":
                     message = "saved plan has no valid destination"
                     issues.append(f"{mapping.source_rel!r}: {message}")
@@ -817,6 +865,7 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
                 copied = False
                 last_error: Exception | None = None
                 for retry_number in range(len(_RETRY_DELAYS) + 1):
+                    check_cancel()
                     attempt_id = str(uuid.uuid4())
                     transfer_id = str(uuid.uuid4())
                     with store.transaction() as connection:
@@ -855,7 +904,8 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
                             verified = verified_candidates.pop(mapping.source_rel, None)
                             if verified is None:
                                 verified = verify_existing_candidate(
-                                    backend, source_path, mapping.dest_rel
+                                    backend, source_path, mapping.dest_rel,
+                                    **({'phase_callback': emit_progress} if progress else {}),
                                 )
                         else:
                             copied = False
@@ -875,12 +925,15 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
                             ):
                                 try:
                                     verified = verify_existing_candidate(
-                                        backend, source_path, candidate
+                                        backend, source_path, candidate,
+                                        **({'phase_callback': emit_progress} if progress else {}),
                                     )
                                 except DestinationConflictError:
                                     continue
+                                except NfsWorkerPendingError:
+                                    raise
                                 except (OSError, TargetError):
-                                    continue
+                                    raise
                                 break
                             if verified is not None:
                                 _adopt_index_candidate(
@@ -909,11 +962,13 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
                                         mapping.dest_rel,
                                         job_id,
                                         attempt_id,
+                                        **({'phase_callback': emit_progress} if progress else {}),
                                     )
                                 except FileExistsError:
                                     copied = False
                                     verified = verify_existing_candidate(
-                                        backend, source_path, mapping.dest_rel
+                                        backend, source_path, mapping.dest_rel,
+                                        **({'phase_callback': emit_progress} if progress else {}),
                                     )
                         last_error = None
                         break
@@ -925,8 +980,10 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
                         # destinations instead of leaving the group incomplete.
                         try:
                             _reallocate_conflicted_group(store, plan, job_id, group_key)
+                        except NfsWorkerPendingError:
+                            raise
                         except (OSError, TargetError, ValueError) as exc:
-                            collision_error = str(exc)
+                            collision_error = record_error(exc, "collision")
                         else:
                             restart_group = True
                             emit_progress(
@@ -957,12 +1014,14 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
                         emit_progress(
                             "retrying",
                             "retrying",
-                            [f"attempt failed transiently; retry in {delay}s: {exc}"],
+                            [f"attempt failed transiently; retry in {delay}s"],
                         )
                         time.sleep(delay)
 
                 if restart_group or collision_error is not None:
                     break
+
+                check_cancel()
 
                 if verified is not None and attempt_id is not None:
                     last_verified_at = verified.verified_at
@@ -988,7 +1047,8 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
                     # this group exists yet.
                     barriers.reach(barriers.PUBLICATION)
                 else:
-                    message = str(last_error or "transfer did not produce verified content")
+                    message = (record_error(last_error, "transfer") if last_error is not None
+                               else "transfer did not produce verified content")
                     issues.append(f"{mapping.source_rel!r}: {message}")
                     _record_file_state(
                         store,
@@ -1021,12 +1081,7 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
                     store, job_id, mapping, group_key, "failed", issue=message
                 )
             emit_progress("group-incomplete", "incomplete", [message])
-            for cleanup_issue in backend.cleanup_job_staging(job_id):
-                cleanup_failed = True
-                issues.append(
-                    f"group {group_key}: staging cleanup left data untouched: "
-                    f"{cleanup_issue}"
-                )
+            cleanup_staging(group_key)
             continue
 
         connection = store.connect()
@@ -1041,27 +1096,30 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
         finally:
             connection.close()
         if not failed:
+            check_cancel()
             try:
                 check_source_guard()
+                if progress:
+                    emit_progress('finalizing')
                 confirm_group(store, backend, job_id, group_key, str(uuid.uuid4()))
                 emit_progress("group-confirmed")
                 # Test-only synchronization point: the local journal commit of
                 # this group is durable and the job is not finalized yet.
                 barriers.reach(barriers.LOCAL_COMMIT)
+            except NfsWorkerPendingError:
+                raise
             except Exception as exc:
-                issues.append(f"group {group_key}: {exc}")
-                emit_progress("group-incomplete", "incomplete", [str(exc)])
+                message = record_error(exc, "receipt")
+                issues.append(f"group {group_key}: {message}")
+                emit_progress("group-incomplete", "incomplete", [message])
                 with store.transaction() as connection:
                     connection.execute(
                         "UPDATE groups SET state='incomplete' WHERE job_id=? AND group_id=?",
                         (job_id, group_key),
                     )
-        for cleanup_issue in backend.cleanup_job_staging(job_id):
-            cleanup_failed = True
-            issues.append(
-                f"group {group_key}: staging cleanup left data untouched: {cleanup_issue}"
-            )
+        cleanup_staging(group_key)
 
+    check_cancel()
     final_selected, _final_paths, final_inventory_complete, final_unresolved = _current_inventory(
         source_root, exclude_globs
     )
@@ -1091,7 +1149,9 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
     invalid_groups: set[str] = set()
     for source_rel, destination_rel, group_key, expected_digest, expected_size in confirmed_rows:
         try:
+            emit_progress('source_hashing')
             source_snapshot = hash_source(os.path.join(source_root, bytes(source_rel)))
+            emit_progress('target_verification')
             target_hash, target_size, _before, _after = backend.hash(bytes(destination_rel))
             if (
                 source_snapshot.sha256 != expected_digest
@@ -1100,9 +1160,12 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
                 or target_size != expected_size
             ):
                 raise VerificationError("source or destination changed before job completion")
+        except NfsWorkerPendingError:
+            raise
         except Exception as exc:
             invalid_groups.add(group_key)
-            issues.append(f"{bytes(source_rel)!r}: final verification failed: {exc}")
+            message = record_error(exc, "final_verification")
+            issues.append(f"{bytes(source_rel)!r}: final verification failed: {message}")
 
     if invalid_groups:
         with store.transaction() as connection:
@@ -1169,6 +1232,7 @@ def _resume_job(store: StateStore, backend: TargetBackend, job_id: str) -> JobRe
         last_verified_at=last_verified_at,
         issues=issues,
         progress_events=progress_events,
+        backend_errors=backend_errors,
     )
 
 
