@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 import unittest
 
+from infra.project_config import read_devcontainer
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -26,7 +28,7 @@ class TemplateComposeTests(unittest.TestCase):
             return json.loads(result.stdout)
 
     def test_project_names_isolate_images_containers_and_home_volumes(self):
-        devcontainer = json.loads((ROOT / '.devcontainer/devcontainer.json').read_text())
+        devcontainer = read_devcontainer(ROOT)
         service = devcontainer['service']
         self.assertIn(service, devcontainer['runServices'])
         for project in ('example-one', 'example-two'):
