@@ -61,6 +61,8 @@ def parser():
     ds = dialog.add_subparsers(dest='dialog_operation', required=True)
     for name in ('pair', 'serve', 'pending'):
         ds.add_parser(name)
+    receive = ds.add_parser('receive'); receive.add_argument('--wait', action='store_true')
+    ack = ds.add_parser('ack'); ack.add_argument('message_id')
     ask = ds.add_parser('ask')
     ask.add_argument('--run-id', required=True)
     ask.add_argument('--text', required=True)

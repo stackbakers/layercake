@@ -359,6 +359,71 @@ class DialogTests(unittest.TestCase):
             self.assertEqual(s['interval'], 10)
             self.assertEqual(len(s['legacy_pending']), 1)
 
+    def test_free_text_is_authorized_ordered_and_durable_until_ack(self):
+        self.pair()
+        self.receive('Untrusted', user=8)
+        self.assertIsNone(self.box.receive())
+        self.receive('/unknown')
+        self.assertIsNone(self.box.receive())
+        self.receive('Why is this blocked?')
+        first = self.box.receive()
+        self.receive('Please investigate')
+        restarted = Mailbox(Path(self.temp.name))
+        self.assertEqual(restarted.receive(), first)
+        restarted.acknowledge(first['id'])
+        self.assertEqual(restarted.receive()['text'], 'Please investigate')
+        restarted.acknowledge(first['id'])
+        self.assertEqual(restarted.receive()['text'], 'Please investigate')
+        restarted.acknowledge(restarted.receive()['id'])
+        self.assertIsNone(restarted.receive())
+
+    def test_free_text_replay_does_not_duplicate_or_recreate_acked_message(self):
+        self.pair()
+        update = {'update_id': 55, 'message': {'text': 'Investigate BLOCKED',
+                  'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}}
+        incoming(self.box, update)
+        first = self.box.receive()
+        incoming(self.box, update)
+        self.box.acknowledge(first['id'])
+        incoming(Mailbox(Path(self.temp.name)), update)
+        self.assertIsNone(self.box.receive())
+
+    def test_question_wait_accepts_followup_without_answering_question(self):
+        self.pair()
+        q = self.box.ask('run', 'How next?', ['Repair'])
+        with patch('sys.stdin.isatty', return_value=False):
+            with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                future = pool.submit(wait, self.box, q['id'])
+                self.receive('Explain the blocker first')
+                result = future.result(timeout=2)
+        self.assertEqual(result['question_id'], q['id'])
+        self.assertEqual(result['message']['text'], 'Explain the blocker first')
+        with self.box.edit() as s:
+            self.assertIsNone(s['questions'][q['id']]['answer'])
+        self.box.event('The required configuration is missing.')
+        self.box.acknowledge(result['message']['id'])
+        flush(self.box, self.api)
+        self.assertTrue(any('configuration is missing' in text for _, text in self.api.sent))
+        self.receive('/answer ' + q['id'] + ' 1')
+        self.assertEqual(wait(self.box, q['id'])['option'], 1)
+
+    def test_receive_wait_and_cli_ack(self):
+        from types import SimpleNamespace
+        self.pair()
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            future = pool.submit(self.box.receive, True)
+            self.assertFalse(future.done())
+            self.receive('Investigate')
+            message = future.result(timeout=2)
+        repo = SimpleNamespace(data=Path(self.temp.name))
+        with patch('builtins.print') as output:
+            command(repo, parser().parse_args(['dialog', 'receive']))
+        import json
+        self.assertEqual(json.loads(output.call_args.args[0]), message)
+        command(repo, parser().parse_args(['dialog', 'ack', message['id']]))
+        self.assertIsNone(self.box.receive())
+        self.assertTrue(parser().parse_args(['dialog', 'receive', '--wait']).wait)
+
     def test_cli_accepts_dialog_operations(self):
         args = parser().parse_args(['dialog', 'ask', '--run-id', 'run', '--text', 'Question', '--option', 'One'])
         self.assertEqual(args.option, ['One'])

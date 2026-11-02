@@ -66,6 +66,20 @@ class Mailbox:
         with self.edit() as s:
             return answer_question(s, key, value, source)
 
+    def receive(self, block=False):
+        """Peek durably; the sole attached consumer acknowledges after handling."""
+        while True:
+            with self.edit() as s:
+                if s.get('messages'):
+                    return dict(s['messages'][0])
+            if not block:
+                return None
+            time.sleep(.25)
+
+    def acknowledge(self, key):
+        with self.edit() as s:
+            s['messages'] = [m for m in s.get('messages', []) if m['id'] != key]
+
 
 def answer_question(s, key, value, source):
     """Apply an answer inside the caller's mailbox transaction."""
@@ -179,10 +193,15 @@ def incoming(box, update):
             elif text == '/status':
                 pending = [q['id'] for q in s['questions'].values() if q['answer'] is None]
                 reply = f"Tools: {s['interval']} min; {s['verbosity']}; offene Fragen: {', '.join(pending) or 'keine'}"
+                reply += f"; wartende Nachrichten: {len(s.get('messages', []))}"
                 if s.get('legacy_pending'):
                     reply += '\nOffene Übernahmen: ' + ', '.join('/confirm ' + key for key in s['legacy_pending'])
             elif text.startswith('/answer '):
                 reply = 'ANSWER'
+            elif not text.startswith('/'):
+                s.setdefault('messages', []).append({'id': uuid.uuid4().hex,
+                    'text': text, 'source': 'Telegram', 'time': time.time()})
+                reply = 'Für die aktive CLI-Sitzung gespeichert; eine beendete Sitzung wird nicht geweckt.'
             else:
                 reply = '/answer FRAGE-ID NUMMER [Weisung], /tools off|MINUTEN, /verbosity kurz|normal|ausführlich, /status'
         if reply == 'ANSWER':
@@ -230,6 +249,9 @@ def wait(box, key):
             answer = q['answer']
         if answer is not None:
             return answer
+        message = box.receive()
+        if message is not None:
+            return {'message': message, 'question_id': key}
         if stdin and select.select([sys.stdin], [], [], .5)[0]:
             value = sys.stdin.readline()
             if not value:
@@ -292,6 +314,10 @@ def command(repo, args):
         print('angenommen' if box.answer(args.question_id, args.text, 'CLI') else 'hinfällig')
     elif operation == 'event':
         box.event(args.text, args.tool)
+    elif operation == 'receive':
+        print(json.dumps(box.receive(args.wait), ensure_ascii=False), flush=True)
+    elif operation == 'ack':
+        box.acknowledge(args.message_id)
     elif operation == 'pending':
         with box.edit() as s:
             print(json.dumps([q for q in s['questions'].values() if q['answer'] is None], ensure_ascii=False))

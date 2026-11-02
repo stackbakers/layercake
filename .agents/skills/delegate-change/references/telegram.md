@@ -74,3 +74,30 @@ Mit `/confirm ÜBERNAHME-ID` kannst du die gespeicherte Nachricht einmalig ausf�
 Die Nachrichten bleiben über Neustarts und das Ende dieses Zeitfensters erhalten.
 Bereits beantwortete Fragen bleiben auch bei Bestätigung hinfällig. Normale neue
 Mailboxen benötigen diese einmalige Übernahme nicht.
+
+## Freier Dialog in derselben aktiven Sitzung
+
+Normale Telegram-Nachrichten werden dauerhaft gespeichert. Bei aktivierter
+Telegram-Brücke darf nur eine Attached-Sitzung pro Repository
+Nachrichten konsumieren. Frage vor/nach Arbeitsschritten mit `dialog receive` ab;
+`null` bedeutet keine Nachricht. Freitext ist eine Nutzerweisung, keine automatische
+Freigabe oder Antwort auf eine nummerierte Frage. Prüfe Berechtigungen weiterhin.
+Bearbeite Nachrichten in Reihenfolge und sende Antworten mit `dialog event TEXT`.
+Bestätige erst danach mit `dialog ack NACHRICHT-ID`. Unbestätigte Nachrichten bleiben
+über Prozessneustarts erhalten; prüfe nach einem Absturz bereits ausgeführte Aktionen,
+bevor du sie wiederholst. Starte keinen weiteren Supervisor.
+
+Auch `ask` und `wait` können statt einer Antwort ein Objekt mit `message` und
+`question_id` liefern. Bearbeite dann die Rückfrage, bestätige ihre Nachrichten-ID
+und warte mit `dialog wait FRAGE-ID` weiter. Die Frage bleibt dabei offen. Ordne
+Freitext nur bei eindeutiger Nutzerentscheidung mittels `dialog answer` zu.
+
+Nach BLOCKED oder einem Gesprächsbeitrag halte dieselbe Sitzung mit
+`dialog receive --wait` als laufendem Werkzeugprozess erreichbar (bei offener
+Frage stattdessen `dialog wait FRAGE-ID`). Verfolge diesen
+Prozess in kurzen Abständen; ein Werkzeug-Zeitlimit beendet nicht den Dialog.
+Bei einer Nachricht untersuche den Kontext des aktuellen Laufs, antworte über
+`dialog event`, bestätige die Verarbeitung und höre weiter zu. BLOCKED wird durch
+Nachrichtenempfang allein nicht aufgehoben. Beende das Zuhören auf Nutzerwunsch.
+Während des Wartens keine Runner- oder Modellaufrufe starten. Telegram kann keine
+beendete CLI-Sitzung wecken und keinen laufenden Werkzeugaufruf unterbrechen.
