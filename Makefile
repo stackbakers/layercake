@@ -6,10 +6,11 @@ export DOCKER_ACCESS
 CONTAINER_SHELL ?= zsh
 TMUX            ?= tmux
 export CONTAINER_SHELL TMUX
+export TZ TERM VTE_VERSION DISPLAY
+
 PYTHON          ?= $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; else echo python3; fi)
 DESKTOP_PYTHON  ?= $(shell if [ -x .venv-desktop/bin/python ]; then echo .venv-desktop/bin/python; else echo python3; fi)
 SUITE           ?= core
-MDMA_VM_STATE   ?= .run/vm
 
 .DEFAULT_GOAL := build
 

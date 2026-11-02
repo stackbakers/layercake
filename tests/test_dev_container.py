@@ -20,6 +20,29 @@ runtime_spec.loader.exec_module(runtime)
 
 
 class DevContainerTests(unittest.TestCase):
+    def test_interactive_commands_forward_host_environment(self):
+        environment = {'TZ': 'UTC', 'TERM': 'xterm-256color',
+                       'VTE_VERSION': '7800', 'DISPLAY': ':1', 'COLORTERM': 'other',
+                       'CONTAINER_SHELL': 'bash -l', 'TMUX': 'tmux -u'}
+        for action, command in (('shell', ['bash', '-l']),
+                                ('tmux', ['tmux', '-u', 'new-session', '-A', '-s', 'docker'])):
+            for values in (environment, {}, {'TZ': ''}):
+                with self.subTest(action=action, environment=values), \
+                        patch.dict(dev.os.environ, values, clear=True), \
+                        patch('sys.argv', ['dev-container.py', action]), \
+                        patch.object(dev.project, 'read_devcontainer', return_value={'service': 'dev'}), \
+                        patch.object(dev, 'compose') as compose:
+                    dev.main()
+                    expected_command = command if 'CONTAINER_SHELL' in values else (
+                        ['zsh'] if action == 'shell' else ['tmux', 'new-session', '-A', '-s', 'docker'])
+                    expected_timezone = ['-e', 'TZ=' + values['TZ']] if values.get('TZ') else []
+                    compose.assert_called_once_with(
+                        'exec', *expected_timezone,
+                        '-e', 'TERM=' + values.get('TERM', ''),
+                        '-e', 'VTE_VERSION=' + values.get('VTE_VERSION', ''),
+                        '-e', 'DISPLAY=' + values.get('DISPLAY', ''),
+                        '-e', 'COLORTERM=truecolor', 'dev', *expected_command)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

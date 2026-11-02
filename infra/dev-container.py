@@ -280,7 +280,10 @@ def main():
             else:
                 command = (shlex.split(os.environ.get('CONTAINER_SHELL', 'zsh')) if args.action == 'shell'
                            else [*shlex.split(os.environ.get('TMUX', 'tmux')), 'new-session', '-A', '-s', 'docker'])
-                compose('exec', '-e', 'TERM=' + os.environ.get('TERM', ''), service, *command)
+                environment = [argument for name in ('TZ', 'TERM', 'VTE_VERSION', 'DISPLAY')
+                               if name != 'TZ' or os.environ.get('TZ')
+                               for argument in ('-e', name + '=' + os.environ.get(name, ''))]
+                compose('exec', *environment, '-e', 'COLORTERM=truecolor', service, *command)
             return
         if Path('/.dockerenv').exists():
             raise ValueError('Run make up/recreate on the Docker host; workspace bind sources are host paths')
