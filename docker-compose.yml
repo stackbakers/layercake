@@ -11,12 +11,22 @@ services:
     volumes:
       - .:/workspace
       - home:${USER_HOME:-/home/vscode}
+      - ${SSH_AUTH_SOCK}:/run/host-ssh-agent:ro
+      - type: bind
+        source: .
+        target: /workspace
+      - type: bind
+        source: ${DOCKER_SOCKET_PATH:-/var/run/docker.sock}
+        target: /var/run/docker-host.sock
+        bind:
+          create_host_path: false
     # Optional DSH credentials from the host; see README for setup.
     env_file:
       - path: ${HOME}/.config/dsh/key.env
         required: false
     environment:
       TZ: ${TZ:-Europe/Berlin}
+      SSH_AUTH_SOCK: /run/host-ssh-agent
       COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:?Run make init to set a project name}
     working_dir: /workspace
     init: true
