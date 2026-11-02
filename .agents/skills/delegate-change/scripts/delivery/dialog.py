@@ -66,19 +66,57 @@ class Mailbox:
         with self.edit() as s:
             return answer_question(s, key, value, source)
 
-    def receive(self, block=False):
-        """Peek durably; the sole attached consumer acknowledges after handling."""
+    def open_session(self):
+        key = uuid.uuid4().hex
+        with self.edit() as s:
+            s['session'] = key
+        return key
+
+    def close_session(self, session):
+        with self.edit() as s:
+            self.check_session(s, session)
+            s.pop('session')
+
+    @staticmethod
+    def check_session(s, session):
+        if not session or s.get('session') != session:
+            raise DeliveryError('Keine passende aktive Dialogsitzung')
+
+    def receive(self, session, block=False):
+        """Claim once; nested waits skip messages already being handled."""
         while True:
             with self.edit() as s:
-                if s.get('messages'):
-                    return dict(s['messages'][0])
+                self.check_session(s, session)
+                for message in s.get('messages', []):
+                    if message.get('session') == session and not message.get('claimed'):
+                        message['claimed'] = True
+                        return dict(message)
             if not block:
                 return None
             time.sleep(.25)
 
-    def acknowledge(self, key):
+    def recover(self, session):
         with self.edit() as s:
-            s['messages'] = [m for m in s.get('messages', []) if m['id'] != key]
+            self.check_session(s, session)
+            for message in s.get('messages', []):
+                if message.get('session') == session:
+                    message.pop('claimed', None)
+
+    def adopt(self, session, key):
+        with self.edit() as s:
+            self.check_session(s, session)
+            for message in s.get('messages', []):
+                if message['id'] == key:
+                    message['session'] = session
+                    message.pop('claimed', None)
+                    return
+            raise DeliveryError('Unbekannte Nachricht')
+
+    def acknowledge(self, session, key):
+        with self.edit() as s:
+            self.check_session(s, session)
+            s['messages'] = [m for m in s.get('messages', [])
+                             if not (m['id'] == key and m.get('session') == session)]
 
 
 def answer_question(s, key, value, source):
@@ -200,8 +238,10 @@ def incoming(box, update):
                 reply = 'ANSWER'
             elif not text.startswith('/'):
                 s.setdefault('messages', []).append({'id': uuid.uuid4().hex,
-                    'text': text, 'source': 'Telegram', 'time': time.time()})
-                reply = 'Für die aktive CLI-Sitzung gespeichert; eine beendete Sitzung wird nicht geweckt.'
+                    'text': text, 'source': 'Telegram', 'time': time.time(),
+                    'session': s.get('session')})
+                reply = ('Für die registrierte CLI-Sitzung gespeichert; eine beendete Sitzung wird nicht geweckt.'
+                         if s.get('session') else 'Keine aktive CLI-Sitzung; Nachricht zur ausdrücklichen Übernahme gespeichert.')
             else:
                 reply = '/answer FRAGE-ID NUMMER [Weisung], /tools off|MINUTEN, /verbosity kurz|normal|ausführlich, /status'
         if reply == 'ANSWER':
@@ -238,7 +278,7 @@ def flush(box, api, now=None):
             s['outbox'] = [e for e in s['outbox'] if e['id'] != event['id']]
 
 
-def wait(box, key):
+def wait(box, key, session=None):
     """No deadline, including with closed stdin; another CLI or Telegram can reply."""
     stdin = sys.stdin.isatty()
     while True:
@@ -249,7 +289,7 @@ def wait(box, key):
             answer = q['answer']
         if answer is not None:
             return answer
-        message = box.receive()
+        message = box.receive(session) if session else None
         if message is not None:
             return {'message': message, 'question_id': key}
         if stdin and select.select([sys.stdin], [], [], .5)[0]:
@@ -307,17 +347,28 @@ def command(repo, args):
     elif operation == 'ask':
         q = box.ask(args.run_id, args.text, args.option)
         print(render(q), flush=True)
-        print(json.dumps(wait(box, q['id']), ensure_ascii=False))
+        print(json.dumps(wait(box, q['id'], args.session), ensure_ascii=False))
     elif operation == 'wait':
-        print(json.dumps(wait(box, args.question_id), ensure_ascii=False))
+        print(json.dumps(wait(box, args.question_id, args.session), ensure_ascii=False))
     elif operation == 'answer':
         print('angenommen' if box.answer(args.question_id, args.text, 'CLI') else 'hinfällig')
     elif operation == 'event':
         box.event(args.text, args.tool)
     elif operation == 'receive':
-        print(json.dumps(box.receive(args.wait), ensure_ascii=False), flush=True)
+        print(json.dumps(box.receive(args.session, args.wait), ensure_ascii=False), flush=True)
     elif operation == 'ack':
-        box.acknowledge(args.message_id)
+        box.acknowledge(args.session, args.message_id)
+    elif operation == 'open':
+        print(box.open_session())
+    elif operation == 'close':
+        box.close_session(args.session)
+    elif operation == 'recover':
+        box.recover(args.session)
+    elif operation == 'adopt':
+        box.adopt(args.session, args.message_id)
+    elif operation == 'messages':
+        with box.edit() as s:
+            print(json.dumps(s.get('messages', []), ensure_ascii=False))
     elif operation == 'pending':
         with box.edit() as s:
             print(json.dumps([q for q in s['questions'].values() if q['answer'] is None], ensure_ascii=False))

@@ -59,15 +59,23 @@ def parser():
     cancel = commands.add_parser('cancel'); cancel.add_argument('run_id')
     dialog = commands.add_parser('dialog', help='Attached CLI/Telegram dialog')
     ds = dialog.add_subparsers(dest='dialog_operation', required=True)
-    for name in ('pair', 'serve', 'pending'):
+    for name in ('pair', 'serve', 'pending', 'open', 'messages'):
         ds.add_parser(name)
     receive = ds.add_parser('receive'); receive.add_argument('--wait', action='store_true')
     ack = ds.add_parser('ack'); ack.add_argument('message_id')
+    for name in ('close', 'recover', 'adopt'):
+        operation = ds.add_parser(name)
+        operation.add_argument('--session', required=True)
+        if name == 'adopt':
+            operation.add_argument('message_id')
+    receive.add_argument('--session', required=True)
+    ack.add_argument('--session', required=True)
     ask = ds.add_parser('ask')
+    ask.add_argument('--session')
     ask.add_argument('--run-id', required=True)
     ask.add_argument('--text', required=True)
     ask.add_argument('--option', action='append', required=True)
-    wait = ds.add_parser('wait'); wait.add_argument('question_id')
+    wait = ds.add_parser('wait'); wait.add_argument('question_id'); wait.add_argument('--session')
     answer = ds.add_parser('answer'); answer.add_argument('question_id'); answer.add_argument('text')
     event = ds.add_parser('event'); event.add_argument('text'); event.add_argument('--tool', action='store_true')
     return p

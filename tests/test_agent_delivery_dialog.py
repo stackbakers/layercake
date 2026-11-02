@@ -27,6 +27,7 @@ class DialogTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.box = Mailbox(Path(self.temp.name))
+        self.session = self.box.open_session()
         self.api = FakeAPI()
         self.update_id = 0
 
@@ -362,38 +363,42 @@ class DialogTests(unittest.TestCase):
     def test_free_text_is_authorized_ordered_and_durable_until_ack(self):
         self.pair()
         self.receive('Untrusted', user=8)
-        self.assertIsNone(self.box.receive())
+        self.assertIsNone(self.box.receive(self.session))
         self.receive('/unknown')
-        self.assertIsNone(self.box.receive())
+        self.assertIsNone(self.box.receive(self.session))
         self.receive('Why is this blocked?')
-        first = self.box.receive()
+        first = self.box.receive(self.session)
         self.receive('Please investigate')
         restarted = Mailbox(Path(self.temp.name))
-        self.assertEqual(restarted.receive(), first)
-        restarted.acknowledge(first['id'])
-        self.assertEqual(restarted.receive()['text'], 'Please investigate')
-        restarted.acknowledge(first['id'])
-        self.assertEqual(restarted.receive()['text'], 'Please investigate')
-        restarted.acknowledge(restarted.receive()['id'])
-        self.assertIsNone(restarted.receive())
+        self.assertEqual(restarted.receive(self.session)['text'], 'Please investigate')
+        self.assertIsNone(restarted.receive(self.session))
+        restarted.recover(self.session)
+        self.assertEqual(restarted.receive(self.session), first)
+        restarted.acknowledge(self.session, first['id'])
+        second = restarted.receive(self.session)
+        self.assertEqual(second['text'], 'Please investigate')
+        restarted.acknowledge(self.session, first['id'])
+        self.assertIsNone(restarted.receive(self.session))
+        restarted.acknowledge(self.session, second['id'])
+        self.assertIsNone(restarted.receive(self.session))
 
     def test_free_text_replay_does_not_duplicate_or_recreate_acked_message(self):
         self.pair()
         update = {'update_id': 55, 'message': {'text': 'Investigate BLOCKED',
                   'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}}
         incoming(self.box, update)
-        first = self.box.receive()
+        first = self.box.receive(self.session)
         incoming(self.box, update)
-        self.box.acknowledge(first['id'])
+        self.box.acknowledge(self.session, first['id'])
         incoming(Mailbox(Path(self.temp.name)), update)
-        self.assertIsNone(self.box.receive())
+        self.assertIsNone(self.box.receive(self.session))
 
     def test_question_wait_accepts_followup_without_answering_question(self):
         self.pair()
         q = self.box.ask('run', 'How next?', ['Repair'])
         with patch('sys.stdin.isatty', return_value=False):
             with concurrent.futures.ThreadPoolExecutor(1) as pool:
-                future = pool.submit(wait, self.box, q['id'])
+                future = pool.submit(wait, self.box, q['id'], self.session)
                 self.receive('Explain the blocker first')
                 result = future.result(timeout=2)
         self.assertEqual(result['question_id'], q['id'])
@@ -401,7 +406,7 @@ class DialogTests(unittest.TestCase):
         with self.box.edit() as s:
             self.assertIsNone(s['questions'][q['id']]['answer'])
         self.box.event('The required configuration is missing.')
-        self.box.acknowledge(result['message']['id'])
+        self.box.acknowledge(self.session, result['message']['id'])
         flush(self.box, self.api)
         self.assertTrue(any('configuration is missing' in text for _, text in self.api.sent))
         self.receive('/answer ' + q['id'] + ' 1')
@@ -411,18 +416,57 @@ class DialogTests(unittest.TestCase):
         from types import SimpleNamespace
         self.pair()
         with concurrent.futures.ThreadPoolExecutor(1) as pool:
-            future = pool.submit(self.box.receive, True)
+            future = pool.submit(self.box.receive, self.session, True)
             self.assertFalse(future.done())
             self.receive('Investigate')
             message = future.result(timeout=2)
         repo = SimpleNamespace(data=Path(self.temp.name))
         with patch('builtins.print') as output:
-            command(repo, parser().parse_args(['dialog', 'receive']))
+            self.box.recover(self.session)
+            command(repo, parser().parse_args(['dialog', 'receive', '--session', self.session]))
         import json
         self.assertEqual(json.loads(output.call_args.args[0]), message)
-        command(repo, parser().parse_args(['dialog', 'ack', message['id']]))
-        self.assertIsNone(self.box.receive())
-        self.assertTrue(parser().parse_args(['dialog', 'receive', '--wait']).wait)
+        command(repo, parser().parse_args(['dialog', 'ack', message['id'], '--session', self.session]))
+        self.assertIsNone(self.box.receive(self.session))
+        self.assertTrue(parser().parse_args(['dialog', 'receive', '--wait', '--session', self.session]).wait)
+
+    def test_nested_question_wait_skips_claimed_instruction(self):
+        self.pair()
+        self.receive('Investigate and fix')
+        instruction = self.box.receive(self.session)
+        q = self.box.ask('run', 'Approve required action?', ['Approve'])
+        with patch('sys.stdin.isatty', return_value=False):
+            with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                future = pool.submit(wait, self.box, q['id'], self.session)
+                time.sleep(.05)
+                self.assertFalse(future.done())
+                self.receive('What action is required?')
+                result = future.result(timeout=2)
+        self.assertNotEqual(result['message']['id'], instruction['id'])
+        self.box.acknowledge(self.session, result['message']['id'])
+        self.box.acknowledge(self.session, instruction['id'])
+
+    def test_new_session_requires_explicit_adoption_of_old_and_offline_messages(self):
+        self.pair()
+        self.receive('Continue old task')
+        old = self.box.receive(self.session)
+        self.box.close_session(self.session)
+        self.receive('Sent while offline')
+        new = self.box.open_session()
+        self.assertIsNone(self.box.receive(new))
+        with self.assertRaises(DeliveryError):
+            self.box.receive(self.session)
+        self.box.recover(new)
+        self.assertIsNone(self.box.receive(new))
+        self.box.adopt(new, old['id'])
+        self.assertEqual(self.box.receive(new)['text'], 'Continue old task')
+        self.box.acknowledge(new, old['id'])
+        self.assertIsNone(self.box.receive(new))
+        with self.box.edit() as state:
+            offline = state['messages'][0]
+            self.assertIsNone(offline['session'])
+        self.box.adopt(new, offline['id'])
+        self.assertEqual(self.box.receive(new)['text'], 'Sent while offline')
 
     def test_cli_accepts_dialog_operations(self):
         args = parser().parse_args(['dialog', 'ask', '--run-id', 'run', '--text', 'Question', '--option', 'One'])

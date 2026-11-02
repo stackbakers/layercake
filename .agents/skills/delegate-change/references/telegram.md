@@ -77,27 +77,41 @@ Mailboxen benötigen diese einmalige Übernahme nicht.
 
 ## Freier Dialog in derselben aktiven Sitzung
 
-Normale Telegram-Nachrichten werden dauerhaft gespeichert. Bei aktivierter
-Telegram-Brücke darf nur eine Attached-Sitzung pro Repository
-Nachrichten konsumieren. Frage vor/nach Arbeitsschritten mit `dialog receive` ab;
-`null` bedeutet keine Nachricht. Freitext ist eine Nutzerweisung, keine automatische
-Freigabe oder Antwort auf eine nummerierte Frage. Prüfe Berechtigungen weiterhin.
-Bearbeite Nachrichten in Reihenfolge und sende Antworten mit `dialog event TEXT`.
-Bestätige erst danach mit `dialog ack NACHRICHT-ID`. Unbestätigte Nachrichten bleiben
-über Prozessneustarts erhalten; prüfe nach einem Absturz bereits ausgeführte Aktionen,
-bevor du sie wiederholst. Starte keinen weiteren Supervisor.
+Registriere die aktive Attached-Sitzung einmal mit `dialog open` und bewahre die
+zurückgegebene SESSION-ID im Sitzungskontext auf. Verwende dieselbe ID bei allen
+Dialogaufrufen dieser Sitzung. Nur eine Sitzung pro Repository darf aktiv sein;
+`open` ersetzt die vorherige Registrierung, übernimmt aber keine alten Nachrichten.
+Bei Beendigung verwende `dialog close --session SESSION`.
 
-Auch `ask` und `wait` können statt einer Antwort ein Objekt mit `message` und
-`question_id` liefern. Bearbeite dann die Rückfrage, bestätige ihre Nachrichten-ID
-und warte mit `dialog wait FRAGE-ID` weiter. Die Frage bleibt dabei offen. Ordne
-Freitext nur bei eindeutiger Nutzerentscheidung mittels `dialog answer` zu.
+Frage vor/nach Arbeitsschritten mit `dialog receive --session SESSION` ab;
+`null` bedeutet keine neue Nachricht. Der Empfang markiert die Nachricht dauerhaft
+als in Bearbeitung. Weitere Empfangs- und Frageaufrufe überspringen sie, damit du
+während der Bearbeitung Rückfragen stellen und neue Antworten empfangen kannst.
+Freitext ist eine Nutzerweisung; prüfe Berechtigungen weiterhin. Sende Antworten
+mit `dialog event TEXT` und bestätige erledigte Nachrichten erst danach mit
+`dialog ack --session SESSION NACHRICHT-ID`.
+
+Verwende bei `dialog ask` und `dialog wait FRAGE-ID` ebenfalls `--session SESSION`.
+Sie können statt einer nummerierten Antwort ein Objekt mit `message` und
+`question_id` liefern. Bearbeite diese Rückfrage, bestätige ihre Nachrichten-ID
+und warte auf die weiterhin offene Frage. Ordne Freitext nur bei eindeutiger
+Nutzerentscheidung mittels `dialog answer` einer Option zu.
 
 Nach BLOCKED oder einem Gesprächsbeitrag halte dieselbe Sitzung mit
-`dialog receive --wait` als laufendem Werkzeugprozess erreichbar (bei offener
-Frage stattdessen `dialog wait FRAGE-ID`). Verfolge diesen
-Prozess in kurzen Abständen; ein Werkzeug-Zeitlimit beendet nicht den Dialog.
-Bei einer Nachricht untersuche den Kontext des aktuellen Laufs, antworte über
-`dialog event`, bestätige die Verarbeitung und höre weiter zu. BLOCKED wird durch
-Nachrichtenempfang allein nicht aufgehoben. Beende das Zuhören auf Nutzerwunsch.
+`dialog receive --session SESSION --wait` als laufendem Werkzeugprozess erreichbar
+(bei offener Frage stattdessen `dialog wait FRAGE-ID --session SESSION`). Verfolge
+den Prozess in kurzen Abständen; ein Werkzeug-Zeitlimit beendet nicht den Dialog.
+Untersuche bei Nachrichten den aktuellen Lauf, antworte und höre weiter zu.
+BLOCKED wird durch Empfang allein nicht aufgehoben. Beende auf Nutzerwunsch.
 Während des Wartens keine Runner- oder Modellaufrufe starten. Telegram kann keine
 beendete CLI-Sitzung wecken und keinen laufenden Werkzeugaufruf unterbrechen.
+
+Nach einem Prozessverlust zeigt `dialog messages` alle unbestätigten Nachrichten
+mit Sitzungszuordnung und Bearbeitungsstatus. Prüfe bereits ausgeführte Aktionen,
+bevor du mit `dialog recover --session SESSION` die in dieser Sitzung beanspruchten
+Nachrichten erneut freigibst. Verwende recover niemals während laufender Bearbeitung.
+Nachrichten alter Sitzungen, ältere Nachrichten ohne Sitzungszuordnung und während
+fehlender Registrierung empfangene Nachrichten werden nicht automatisch zugestellt.
+Übernimm sie erst nach ausdrücklicher Nutzerentscheidung mit
+`dialog adopt --session SESSION NACHRICHT-ID`. Eine neue Sitzung darf alte
+Weisungen nicht als Auftrag für ihre aktuelle Aufgabe behandeln.
