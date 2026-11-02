@@ -10,6 +10,7 @@ services:
         USER_NAME: ${USER_NAME:-vscode}
     volumes:
       - home:${USER_HOME:-/home/vscode}
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
       - ${SSH_AUTH_SOCK}:/run/host-ssh-agent:ro
       - type: bind
         source: .
