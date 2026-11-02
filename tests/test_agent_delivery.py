@@ -969,6 +969,16 @@ r={'version':1,'request_id':request['request_id'],'snapshot':request['snapshot']
         self.assertEqual(code,4,err)
         self.assertEqual(json.loads(out)['sandbox_diagnostics'],details)
 
+    def test_sandbox_only_doctor_ignores_project_configuration_and_providers(self):
+        for available in (True, False):
+            with self.subTest(available=available), \
+                    patch('delivery.cli.Repository', side_effect=AssertionError('must not load project config')), \
+                    patch('delivery.cli.adapters.probe', side_effect=AssertionError('must not probe providers')), \
+                    patch('delivery.cli.Sandbox.diagnose', return_value={'available': available}):
+                code, out, err = self.cli('doctor', '--sandbox-only')
+                self.assertEqual(code, 0 if available else 4, err)
+                self.assertEqual(json.loads(out)['filesystem_sandbox'], available)
+
     def test_missing_sandbox_fails_closed(self):
         runner=self.runner()
         runner.sandbox.probe=lambda:False

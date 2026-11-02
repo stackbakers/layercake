@@ -299,9 +299,10 @@ class RuntimeCheckTests(unittest.TestCase):
     def test_provider_auth_is_not_required_for_local_sandbox_verification(self):
         report = '{"filesystem_sandbox":true,"harnesses":{"claude-code":{"auth":"missing"}}}'
         with patch.object(runtime.Path, 'read_text', return_value=dev.policy.NAME + ' (enforce)'), \
-                patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(stdout=report)), \
+                patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(stdout=report)) as doctor, \
                 patch('builtins.print') as output:
             runtime.main()
+            self.assertEqual(doctor.call_args.args[0], ['agent-delivery', 'doctor', '--sandbox-only'])
             self.assertTrue(json.loads(output.call_args.args[0])['filesystem_sandbox'])
 
 

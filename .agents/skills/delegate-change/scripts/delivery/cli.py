@@ -46,6 +46,7 @@ def parser():
     profile.add_argument('name', choices=['autonomous'])
     reset = sub.add_parser('reset'); reset.add_argument('--yes', action='store_true')
     doctor = commands.add_parser('doctor'); doctor.add_argument('--live', action='store_true')
+    doctor.add_argument('--sandbox-only', action='store_true', help='Check filesystem isolation independently of project configuration and providers')
     doctor.add_argument('--accept-cost', action='store_true'); doctor.add_argument('--resource')
     run = commands.add_parser('run')
     source = run.add_mutually_exclusive_group(required=True)
@@ -330,6 +331,12 @@ def main(argv=None):
             print((SKILL / 'references/help.md').read_text())
             return 0
         if args.command == 'doctor':
+            if args.sandbox_only:
+                if args.live:
+                    raise DeliveryError('--sandbox-only kann nicht mit --live kombiniert werden')
+                sandbox = Sandbox().diagnose()
+                emit({'filesystem_sandbox': sandbox['available'], 'sandbox_diagnostics': sandbox})
+                return 0 if sandbox['available'] else 4
             probes = {h: adapters.probe(h) for h in adapters.HARNESS_BINARIES}
             try:
                 direct = Repository().config()[0]['execution'].get('mode', 'sandbox') == 'direct'
