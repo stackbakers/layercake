@@ -4,7 +4,7 @@ Generische Entwicklungsumgebung mit Docker, VS Code Dev Containers, Coding-Agent
 OpenSpec und optionalen VM-Werkzeugen. Anwendungscode, fachliche Spezifikationen,
 Testdaten und projektspezifische Testumgebungen werden im abgeleiteten Projekt ergänzt.
 
-Der Compose-Service heißt `dev`. Container, Projekt-Image und Home-Volume werden
+Der Compose-Service heißt `devenv-template`. Container, Projekt-Image und Home-Volume werden
 über `COMPOSE_PROJECT_NAME` getrennt. Nach `make init` in `.env` einen eindeutigen
 Projektnamen setzen und bei Bedarf `CORE_IMAGE`, Benutzer und Home-Pfad anpassen.
 

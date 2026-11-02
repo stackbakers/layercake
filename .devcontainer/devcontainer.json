@@ -4,9 +4,9 @@
     "../docker-compose.yml",
     "../docker-compose.dev.yml"
   ],
-  "service": "dev",
+  "service": "devenv-template",
   "runServices": [
-    "dev"
+    "devenv-template"
   ],
   "initializeCommand": [
     "make",

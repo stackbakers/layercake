@@ -44,7 +44,7 @@ class TemplateComposeTests(unittest.TestCase):
         for access in (False, True):
             with self.subTest(docker_access=access):
                 config = self.config('example', access)
-                mounts = config['services']['dev']['volumes']
+                mounts = config['services'][read_devcontainer(ROOT)['service']]['volumes']
                 self.assertEqual(sum(m['target'] == '/workspace' for m in mounts), 1)
                 sockets = [m for m in mounts if m['target'] == '/var/run/docker-host.sock']
                 self.assertEqual(len(sockets), int(access))

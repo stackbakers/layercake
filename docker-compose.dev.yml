@@ -1,7 +1,7 @@
 # Explicit Docker access for interactive development (without KVM).
-# docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d dev
+# docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d devenv-template
 services:
-  dev:
+  devenv-template:
     volumes:
       - type: bind
         source: ${DOCKER_SOCKET_PATH:-/var/run/docker.sock}

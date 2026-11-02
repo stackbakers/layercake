@@ -1,5 +1,5 @@
 services:
-  dev:
+  devenv-template:
     image: ${COMPOSE_PROJECT_NAME:?Run make init to set a project name}:latest
     container_name: ${COMPOSE_PROJECT_NAME:?Run make init to set a project name}
     build:
