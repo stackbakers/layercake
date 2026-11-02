@@ -5,9 +5,7 @@ description: Entwicklungsaufgaben oder OpenSpec-Changes rollenbasiert delegieren
 
 # Delegate Change
 
-Lies den freigegebenen Konfigurationsstand: `supervisor.mode` entscheidet zwischen
-`attached` und `detached`. Übernimm nur im ausdrücklich konfigurierten
-Attached-Modus die Supervisorrolle in der aktuellen Sitzung. Verwende
+Die aufrufende Sitzung übernimmt die Supervisorrolle. Verwende
 `agent-delivery`, lokal alternativ `scripts/agent-delivery` relativ zu diesem Skill.
 Rollen sind keine Modellnamen: Nur bestätigte Ressourcen aus dem lokalen Register
 wählen. Der Runner erzwingt Aufruf-/Zeitgrenzen, Schreibbereiche und Snapshot-Gates.
@@ -21,10 +19,9 @@ Empfohlene Sitzungswahl: **GPT-6.1 Sol Medium** für mehrstufige Koordination.
 Dies ist eine lokale Einsatzempfehlung, keine Leistungs- oder Preisgarantie.
 Der Nutzer wählt das Sitzungsmodell in der Oberfläche; der Skill wechselt es nicht.
 Eine abweichende Modellwahl ist kein Grund, einen zweiten Supervisor zu starten.
-Bestehende detached Konfigurationen ausdrücklich umstellen, nicht still ändern.
 
 Lies im Attached-Modus den Supervisorprompt, Originalauftrag und Laufzustand.
-Starte `run`/`resume` ohne `--background`; verfolge laufende Werkzeugprozesse über
+Starte `run`/`resume` im Vordergrund; verfolge laufende Werkzeugprozesse über
 deren Sitzung mit Warteintervallen unter 60 Sekunden. Bei `NEEDS_SUPERVISOR` lies
 Feedback und Evidenz und übermittle selbst eine validierte Entscheidung über
 `resume --decision DATEI`. Setze die Schleife im selben Turn fort, ohne ein „go“
@@ -39,7 +36,6 @@ Beende den Turn erst bei geprüftem Abschluss, expliziter Unterbrechung oder
 notwendigem Nutzereingriff; niemals bloß an einer internen Supervisorübergabe.
 Attached-Fortsetzung benötigt eine aktive Sitzung. Nach Sitzungsende gibt es ohne
 Plattformunterstützung keine selbsttätige Fortsetzung oder Chatbenachrichtigung.
-Detached bleibt die ausdrücklich wählbare Alternative für Hintergrundläufe.
 Die externe Supervisornutzung bleibt außerhalb der vollständigen Runner-Messung.
 
 ## Einstieg
@@ -62,33 +58,19 @@ Providerkosten und umfasst höchstens einen zeitbegrenzten Aufruf.
 
 ## Autonomes Profil und Übergabe
 
-Für einen ausdrücklich gewünschten autonomen Lauf kann nach der Ressourcenkonfiguration
-`agent-delivery config profile autonomous --supervisor-resource ID` verwendet werden.
-Die Ressource muss bereits für die Supervisorrolle registriert und aktiviert sein.
-Profilwerte und Auswirkungen stehen in [Hilfe und Konfiguration](references/help.md).
-Ein detached Supervisor benötigt zusätzliche budgetierte Provideraufrufe; die lokale
-Registrierung ersetzt keinen Nachweis der Providerverfügbarkeit.
+`agent-delivery config profile autonomous` setzt größere Budgets für die aktive
+Attached-Sitzung. Profilwerte stehen in [Hilfe und Konfiguration](references/help.md).
 
 Nach `PASSED` den privaten `completion.json`-Nachweis lesen und Ergebnis, genaue
 Snapshotbindung, Prüfungen, Budgets und Messlücken übergeben. Verbleibende
 Spezifikationssynchronisierung/Archivierung ausdrücklich nennen; ohne entsprechenden
 Auftrag weder archivieren noch committen. Der Runner verändert hierfür keine Projektdateien.
 
-Bei einem autonomen Auftrag mit konfiguriertem Detached-Supervisor `run` oder
-`resume` mit `--background` starten. Die bestätigte Run-ID und
-`agent-delivery status RUN --follow` übergeben. Der Runner führt normale Übergänge
-und erlaubte Korrekturen selbst aus. Keine zusätzliche Modellschleife zum Polling,
-keine Ersatzentscheidungen aus der äußeren Sitzung und kein stiller Modus- oder
-Modellwechsel. Bei einem tatsächlichen Halt `outcome.json` und referenzierte
-private Evidenz auswerten; ohne entsprechenden Auftrag nicht neu starten.
-Eine Chat-Benachrichtigung nur zusagen, wenn die Oberfläche einen Callback bietet.
-
 ## Adaptive Steuerung
 
 Lies [Supervisorprompt](prompts/supervisor.md) und bei Übergaben das
 [Entscheidungsformat](contracts/decision.schema.json). `NEEDS_SUPERVISOR` ist im Attached-Modus eine
-normale Übergabe; im Detached-Modus entscheidet die konfigurierte Ressource
-budgetiert und der Runner setzt selbst fort. Ein angehaltener Attached-Erstlauf erzeugt `plan.proposal.json` im gemeldeten privaten
+normale Übergabe an die aufrufende Sitzung. Ein angehaltener Attached-Erstlauf erzeugt `plan.proposal.json` im gemeldeten privaten
 Run-Verzeichnis unter `<git-common-dir>/agent-delivery/runs/RUN/`. Prüfe den Vorschlag,
 zerlege bei Bedarf in zusammenhängende Pakete und bestätige mit `resume --decision`.
 Jedes Paket nennt Kriterien, Abhängigkeiten, Kontext, Schreibbereich, Nichtziele,
@@ -142,3 +124,24 @@ Zähler niemals zurücksetzen. Eine technische Schemaobergrenze ist bei einer
 explizit beauftragten Erweiterung anzupassen und zu prüfen, kein Anlass für eine
 erneute Freigabe derselben Zahl. Nach einem Konfigurationsfehler keine abhängigen
 Resume- oder Modellaufrufe starten.
+
+## Optionale Telegram-Kommunikation (nur Attached)
+
+Für Einrichtung, Befehle und Grenzen siehe [Telegram](references/telegram.md).
+Bei gesetztem `AGENT_DELIVERY_TELEGRAM_TOKEN` nutze die Dialog-Brücke aus dem
+Supervisorprompt für Updates, Tool-Ereignisse und echte Nutzerfragen. Halte den
+Empfänger parallel zur aktiven Sitzung am Leben. Telegram ersetzt keine
+Plattformfreigaben. Detached wird durch diese Integration nicht verändert.
+
+## Eigenständige Premium-Ausnahmen
+
+Führe eine vollständig begründete Premium-Ausnahme innerhalb der konfigurierten
+Ressourcen-, Aufruf-, Zeit-, Schreibbereichs- und Gesamtbudgetgrenzen ohne weitere
+Nutzerfrage aus. Übermittle `resource` und `exception` über den bestehenden
+Entscheidungsvertrag; dokumentiere Blocker, versuchte Alternativen, begrenztes Ziel,
+Schreibbereich, Minutenlimit und Rückkehr zur regulären Ressourcenauswahl.
+Die Ausnahme gilt für den vorgesehenen Implementierungsaufruf. Für einen weiteren
+Premium-Aufruf ist eine neue gültige Ausnahme im verbleibenden Budget erforderlich.
+Erhöhe keine harten Grenzen eigenmächtig. Die konfigurierten Standardgrenzen bleiben
+bei einem Premium-Aufruf mit maximal zehn Minuten. Eine Premium-Ausnahme ersetzt
+keine gesondert erforderliche Freigabe für privilegierte Aktionen.

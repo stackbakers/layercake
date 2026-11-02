@@ -12,7 +12,6 @@
     },
     "role": {
       "enum": [
-        "supervisor",
         "implementer",
         "reviewer",
         "specialist",
