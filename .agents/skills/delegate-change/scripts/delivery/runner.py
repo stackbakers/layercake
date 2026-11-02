@@ -184,11 +184,14 @@ class Runner:
         self.s['reason'] = reason
         self.save()
         self.journal.event('state', status=status, diagnostic_path='state.json', snapshot=self.s['snapshot'])
+        if os.environ.get('AGENT_DELIVERY_TELEGRAM_TOKEN'):
+            from .dialog import Mailbox
+            Mailbox(self.repo.data).event(f"[{self.s['run_id']}] Phase: {status}")
         if status in STOPS:
             self.s.update(active_role=None,active_check=None,subphase='stopped')
         if status != 'PASSED':
             invalidate_completion(self.journal)
-        if status in STOPS or (status=='NEEDS_SUPERVISOR' and self.c['supervisor']['mode']=='attached'):
+        if status in STOPS or status=='NEEDS_SUPERVISOR':
             publish_outcome(self.journal,self.s)
             self.save()
         if status == 'PASSED' and self.s.get('final_snapshot') == self.s['snapshot']:
@@ -203,6 +206,8 @@ class Runner:
             })
 
     def choose(self, role, explicit=None, premium=False):
+        if role not in self.c['roles']:
+            raise DeliveryError('Supervisor-Providerrolle wird nicht unterstützt')
         resources = {r['id']: r for r in self.c['resources']}
         ids = self.c['roles'][role]['candidates']
         if explicit:
@@ -249,8 +254,6 @@ class Runner:
             raise DeliveryError('RESOURCE_UNAVAILABLE: Bubblewrap/Namespace-Isolation nicht nutzbar; kein unsicherer Fallback', 4)
         for role in ('implementer', 'reviewer', 'final_reviewer'):
             self.choose(role)
-        if self.c['supervisor']['mode'] == 'detached':
-            self.choose('supervisor')
         self.save()
 
     def reserve(self, role, repair=False, final=False, premium=False, minutes=None):
@@ -872,56 +875,6 @@ class Runner:
             except ControlFailure as exc:
                 if exc.kind!='invalid-writer-report': raise
 
-    def supervise(self):
-        policy = self.c.get('recovery', {'per_boundary':2,'max_total':8,'backoff_seconds':1})
-        boundary = '|'.join((self.s['next_phase'],self.current_task()['task_id'],self.s['snapshot']))
-        recovery = self.s.setdefault('recovery', {'attempts':0,'boundaries':{}})
-        if boundary in recovery.get('exhausted_boundaries',[]):
-            raise ControlFailure('recovery-exhausted','RECOVERY_EXHAUSTED: inspect private evidence')
-        correction = None
-        while True:
-            try:
-                context = {'reason':self.s['reason'],'feedback':self.s['feedback']}
-                if correction:
-                    context['correction'] = correction
-                decision = self.invoke('supervisor',self.current_task(),decision=True,
-                                       final=self.s.get('final_context',False),context=context)
-                try:
-                    self.decision(decision)
-                except DeliveryError as exc:
-                    if exc.code != 2:
-                        raise
-                    raise ControlFailure('invalid-decision',str(exc)) from exc
-                return
-            except ControlFailure as exc:
-                if exc.kind not in RETRYABLE:
-                    raise
-                recovery = self.s.setdefault('recovery', {'attempts':0,'boundaries':{}})
-                count = recovery['boundaries'].get(boundary,0)
-                if count >= policy['per_boundary'] or recovery['attempts'] >= policy['max_total']:
-                    recovery.setdefault('exhausted_boundaries',[]).append(boundary)
-                    self.save()
-                    raise ControlFailure('recovery-exhausted','RECOVERY_EXHAUSTED: inspect private evidence') from exc
-                recovery['attempts'] += 1
-                recovery['boundaries'][boundary] = count+1
-                action = {'invalid-decision':'correct invalid fields using compact contract',
-                          'output-cutoff':'fresh context; return only a minimal compact decision',
-                          'transient-provider':'bounded transport backoff'}[exc.kind]
-                if count and exc.kind != 'transient-provider':
-                    action = 'single cohesive package with all remaining obligations; minimal schema-only response'
-                correction = {'kind':exc.kind,'diagnostic':str(exc),'action':action,
-                              'attempt':count+1,'boundary':boundary}
-                atomic_json(self.journal.path/'recovery'/('attempt-'+str(recovery['attempts'])+'.json'),correction)
-                self.s['sessions'] = {}
-                self.save()
-                if exc.kind == 'transient-provider':
-                    remaining=self.c['budget']['max_wall_minutes']*60-self.s['seconds']
-                    delay=min(policy['backoff_seconds']*(2**count),remaining)
-                    if remaining <= 0:
-                        raise DeliveryError('BUDGET_EXHAUSTED: recovery deadline',6)
-                    time.sleep(delay)
-                    self.save()
-
     def drive(self):
         baseline = self.journal.path / 'baseline'
         if not baseline.exists():
@@ -931,10 +884,7 @@ class Runner:
         while self.s['status'] not in TERMINAL | {'BLOCKED', 'FAILED', 'BUDGET_EXHAUSTED', 'INTERRUPTED'}:
             phase = self.s['status']
             if phase == 'NEEDS_SUPERVISOR':
-                if self.c['supervisor']['mode'] == 'attached':
-                    return
-                self.supervise()
-                continue
+                return
             if phase in ('PREFLIGHT', 'PLAN'):
                 self.handoff('Arbeitspakete planen; vorhandene Aufgabe kann als ein Paket bestätigt werden', 'IMPLEMENT')
             elif phase in ('IMPLEMENT', 'REPAIR', 'FINAL_REPAIR'):
@@ -1035,7 +985,7 @@ def new_state(repo, config, task, run_id):
             'counters': {'calls': 0, 'repairs': 0, 'regular': 0, 'escalated': 0, 'premium': 0, 'final_repairs': 0},
             'soft': {k: config['repair'][k + '_soft'] for k in ('regular', 'escalated')},
             'seconds': 0, 'known_cost': 0, 'unknown_cost_calls': 0,
-            'cost_gap': 'attached supervisor usage outside CLI is unmeasured' if config['supervisor']['mode'] == 'attached' else None,
+            'cost_gap': 'attached supervisor usage outside CLI is unmeasured',
             'active_process': None, 'inflight_phase': None, 'sessions': {}, 'versions': {}, 'checks': [],
             'review_snapshot': None, 'final_snapshot': None, 'feedback': {}, 'observations': [],
             'prompts': {r: (SKILL / 'prompts' / (r.replace('_', '-') + '.md')).read_text() for r in config['roles']}}

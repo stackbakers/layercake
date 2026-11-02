@@ -1,6 +1,6 @@
 """Version negotiation without changing persisted authorization or accounting."""
 import copy
-from .config import DeliveryError, schema_check
+from .config import DeliveryError, schema_check, attached_config
 
 STATE_VERSION = 2
 CONTEXT_VERSION = 2
@@ -20,6 +20,9 @@ def normalize_state(value):
     version(value, 'state_version', (1, STATE_VERSION))
     result = copy.deepcopy(value)
     result['state_version'] = STATE_VERSION
+    if 'supervisor' in result.get('config', {}):
+        result['config'] = attached_config(result['config'])
+        result.get('prompts', {}).pop('supervisor', None)
     return result
 
 

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / '.agents/skills/delegate-change/scripts'))
-from delivery.config import DeliveryError
+from delivery.config import DeliveryError, save_config
 from delivery.contracts import normalize_state, normalize_decision, validate_context
 
 
@@ -19,7 +19,9 @@ class ContractTests(unittest.TestCase):
         normalized = normalize_state(state)
         self.assertEqual(state, original)
         self.assertEqual(normalized.pop('state_version'), 2)
-        self.assertEqual(normalized, original)
+        expected = copy.deepcopy(original)
+        expected['config'].pop('supervisor')
+        self.assertEqual(normalized, expected)
         self.assertEqual(normalize_state(normalize_state(state)), normalize_state(state))
 
     def test_future_and_invalid_versions_fail_closed(self):
@@ -165,7 +167,7 @@ class ContextTests(unittest.TestCase):
                 self.assertEqual(context['assignment']['task']['write_scope'],['.'])
                 self.assertEqual(context['remaining']['remaining_calls'],24)
                 self.assertTrue(context['resources'])
-                self.assertIn('supervisor',context['resources'][0]['roles'])
+                self.assertIn('implementer',context['resources'][0]['roles'])
                 expected=str(home) if direct else '/tmp/delivery-home'
                 self.assertEqual(context['assignment']['complete_source'],expected+'/original-assignment.json')
                 self.assertEqual(json.loads((home/'original-assignment.json').read_text())['task'],self.runner.s['task'])
@@ -201,7 +203,7 @@ class MigrationTests(unittest.TestCase):
     def test_legacy_state_backup_is_exact_idempotent_and_preserves_seven_calls(self):
         from tests import test_agent_delivery as fixtures
         from delivery.storage import Journal
-        from delivery.config import atomic_json,read_json
+        from delivery.config import atomic_json,read_json,save_config
         fixture=fixtures.DeliveryTests();fixture.setUp()
         try:
             runner=fixture.runner()
@@ -267,7 +269,7 @@ class ResumeConfigurationTests(unittest.TestCase):
                 runner.s.update(status='INTERRUPTED',next_phase='IMPLEMENT')
                 runner.save()
                 config=copy.deepcopy(fixture.config);config['execution']['mode']=next_mode
-                atomic_json(fixture.repo.config_path,config)
+                save_config(fixture.repo,config,approve=True)
                 observed=[]
                 def capture(actual,prepare=None):
                     prepare()
@@ -305,7 +307,7 @@ class PromptAdoptionTests(unittest.TestCase):
             runner=fixture.runner(); runner.s.update(status='INTERRUPTED')
             runner.s['prompts']['implementer']='legacy prompt'
             runner.s['counters']['calls']=14;runner.save()
-            atomic_json(fixture.repo.config_path,fixture.config)
+            save_config(fixture.repo,fixture.config,approve=True)
             def capture(actual,prepare=None):
                 prepare();return actual.s
             with patch('delivery.cli.Runner.preflight'),patch('delivery.cli.run_guarded',side_effect=capture):
@@ -328,7 +330,7 @@ class PromptAdoptionTests(unittest.TestCase):
                             next_phase='PRE_FINAL_CHECK')
             runner.s['prompts']['implementer']='legacy prompt'
             runner.save()
-            atomic_json(fixture.repo.config_path,fixture.config)
+            save_config(fixture.repo,fixture.config,approve=True)
             def capture(actual,prepare=None):
                 prepare();return actual.s
             with patch('delivery.cli.Runner.preflight'),patch('delivery.cli.run_guarded',side_effect=capture):

@@ -15,21 +15,6 @@
         "en"
       ]
     },
-    "supervisor": {
-      "type": "object",
-      "properties": {
-        "mode": {
-          "enum": [
-            "attached",
-            "detached"
-          ]
-        }
-      },
-      "required": [
-        "mode"
-      ],
-      "additionalProperties": false
-    },
     "selection": {
       "type": "object",
       "properties": {
@@ -53,26 +38,6 @@
     "roles": {
       "type": "object",
       "properties": {
-        "supervisor": {
-          "type": "object",
-          "properties": {
-            "candidates": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "minLength": 1
-              }
-            },
-            "fresh_context": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "candidates",
-            "fresh_context"
-          ],
-          "additionalProperties": false
-        },
         "implementer": {
           "type": "object",
           "properties": {
@@ -155,7 +120,6 @@
         }
       },
       "required": [
-        "supervisor",
         "implementer",
         "reviewer",
         "specialist",
@@ -216,7 +180,6 @@
             "type": "array",
             "items": {
               "enum": [
-                "supervisor",
                 "implementer",
                 "reviewer",
                 "specialist",
@@ -470,10 +433,6 @@
             "EUR"
           ]
         },
-        "final_supervisor_calls": {
-          "type": "integer",
-          "minimum": 0
-        },
         "final_check_minutes": {
           "type": "number",
           "minimum": 0
@@ -577,7 +536,10 @@
           ],
           "properties": {
             "program": {
-              "type": "string",
+              "type": [
+                "string",
+                "null"
+              ],
               "minLength": 1
             },
             "sha256": {
@@ -672,7 +634,6 @@
     "schema_version",
     "configured",
     "language",
-    "supervisor",
     "selection",
     "roles",
     "resources",

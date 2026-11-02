@@ -9,8 +9,7 @@ import sys
 import time
 import uuid
 from . import adapters
-from .background import acknowledge, launch
-from .config import DeliveryError, Repository, SKILL, atomic_json, read_json, setup, set_value, validate, merge, within
+from .config import DeliveryError, Repository, SKILL, atomic_json, read_json, setup, set_value, validate, merge, within, save_config, save_local, migrate
 from .process import Sandbox
 from .runner import Runner, new_state, run_guarded
 from .storage import Journal, RepoLock, alive, snapshot, files
@@ -42,33 +41,40 @@ def parser():
     show = sub.add_parser('show'); show.add_argument('--json', action='store_true')
     set_p = sub.add_parser('set'); set_p.add_argument('key'); set_p.add_argument('value')
     sub.add_parser('validate')
+    sub.add_parser('migrate')
     profile = sub.add_parser('profile')
     profile.add_argument('name', choices=['autonomous'])
-    profile.add_argument('--supervisor-resource', help='Explicitly select detached supervision (legacy compatible)')
     reset = sub.add_parser('reset'); reset.add_argument('--yes', action='store_true')
     doctor = commands.add_parser('doctor'); doctor.add_argument('--live', action='store_true')
     doctor.add_argument('--accept-cost', action='store_true'); doctor.add_argument('--resource')
-    smoke = commands.add_parser('smoke-autonomous')
-    smoke.add_argument('--accept-cost',action='store_true')
-    smoke.add_argument('--max-calls',type=int,required=True)
-    smoke.add_argument('--max-minutes',type=int,required=True)
     run = commands.add_parser('run')
     source = run.add_mutually_exclusive_group(required=True)
     source.add_argument('--change'); source.add_argument('--task-file')
-    run.add_argument('--background',action='store_true')
-    run.add_argument('--_ready-file',help=argparse.SUPPRESS)
     run.add_argument('--config-file'); run.add_argument('--accept-defaults', action='store_true')
     status = commands.add_parser('status'); status.add_argument('run_id', nargs='?')
     status.add_argument('--follow',action='store_true')
     resume = commands.add_parser('resume'); resume.add_argument('run_id')
-    resume.add_argument('--background',action='store_true')
-    resume.add_argument('--_ready-file',help=argparse.SUPPRESS)
     resume.add_argument('--decision'); resume.add_argument('--use-current-config', action='store_true')
     cancel = commands.add_parser('cancel'); cancel.add_argument('run_id')
+    dialog = commands.add_parser('dialog', help='Attached CLI/Telegram dialog')
+    ds = dialog.add_subparsers(dest='dialog_operation', required=True)
+    for name in ('pair', 'serve', 'pending'):
+        ds.add_parser(name)
+    ask = ds.add_parser('ask')
+    ask.add_argument('--run-id', required=True)
+    ask.add_argument('--text', required=True)
+    ask.add_argument('--option', action='append', required=True)
+    wait = ds.add_parser('wait'); wait.add_argument('question_id')
+    answer = ds.add_parser('answer'); answer.add_argument('question_id'); answer.add_argument('text')
+    event = ds.add_parser('event'); event.add_argument('text'); event.add_argument('--tool', action='store_true')
     return p
 
 
 def configure(repo, args):
+    if args.operation == 'migrate':
+        migrate(repo)
+        print('Konfiguration übernommen; Original im Git-Verzeichnis bleibt als Sicherung erhalten.')
+        return
     config, sources = repo.config(require_consent=False)
     if args.operation == 'show':
         # All schema fields are nonsecret; unknown fields are rejected before printing.
@@ -92,6 +98,11 @@ def configure(repo, args):
                         node = node[part]
                     else:
                         provenance[key] = source
+        if 'local' in sources:
+            provenance['configured'] = 'local'
+            provenance['resources.availability'] = 'local'
+            if config['verification'].get('broker') is not None:
+                provenance['verification.broker.program'] = 'local'
         emit({'effective': config, 'sources': sources, 'provenance': provenance})
     elif args.operation == 'validate':
         repo.config()
@@ -101,41 +112,54 @@ def configure(repo, args):
         repo.config()
         updated = set_value(config, args.key, json.loads(args.value))
         if args.key == 'review.final_repair_max':
-            reserve = 1 + 2 * updated['review']['final_repair_max'] + updated['budget'].get('final_supervisor_calls',0)
+            reserve = 1 + 2 * updated['review']['final_repair_max']
             updated['budget']['final_reserve_calls'] = max(
                 updated['budget']['final_reserve_calls'], reserve)
         validate(updated, repo.root)
-        atomic_json(repo.config_path, updated)
+        save_config(repo, updated)
         print('Konfiguration atomar aktualisiert; aktive Runs behalten ihren Snapshot.')
     elif args.operation == 'profile':
         repo.config()
-        if args.supervisor_resource:
-            resource = next((r for r in config['resources'] if r['id'] == args.supervisor_resource), None)
-            if not resource or not resource['enabled'] or 'supervisor' not in resource['supported_roles']:
-                raise DeliveryError('Autonomieprofil benötigt eine aktivierte Supervisor-Ressource')
-            config['supervisor']['mode'] = 'detached'
-            config['roles']['supervisor']['candidates'] = [resource['id']]
         config['budget'].update(max_calls=80, max_wall_minutes=2880, max_call_minutes=60,
-                                final_reserve_calls=16, final_reserve_minutes=720,final_supervisor_calls=2,
+                                final_reserve_calls=16, final_reserve_minutes=720,
                                 final_check_minutes=sum(c['timeout_minutes'] for c in config['verification']['checks'] if c['required']))
         config['repair'].update(regular_soft=15, regular_hard=15, max_total=15)
         config['review']['final_repair_max'] = 5
         validate(config, repo.root)
-        atomic_json(repo.config_path, config)
-        print('Autonomieprofil lokal gespeichert; bestehende Runs unverändert.')
+        save_config(repo, config)
+        print('Autonomieprofil in Projektkonfiguration gespeichert; bestehende Runs unverändert.')
     elif args.operation == 'reset':
-        if not args.yes and (not sys.stdin.isatty() or input('Lokale Konfiguration zurücksetzen? [ja/NEIN] ').strip().lower() != 'ja'):
+        if not args.yes and (not sys.stdin.isatty() or input('Projektkonfiguration zurücksetzen? [ja/NEIN] ').strip().lower() != 'ja'):
             raise DeliveryError('Reset benötigt ausdrückliche Bestätigung')
-        atomic_json(repo.config_path, read_json(SKILL / 'config/defaults.json'))
+        save_config(repo, read_json(SKILL / 'config/defaults.json'))
         print('Konfiguration zurückgesetzt; Laufdaten erhalten.')
     elif args.file:
         if not args.accept_defaults:
             raise DeliveryError('--file benötigt --accept-defaults als ausdrückliche Annahme')
-        proposed = merge(config, read_json(args.file))
+        imported = read_json(args.file)
+        if not isinstance(imported, dict):
+            raise DeliveryError('Importkonfiguration muss ein Objekt sein')
+        proposed = merge(config, imported)
+        if not isinstance(proposed['resources'], list):
+            raise DeliveryError('Ressourcen müssen eine Liste sein')
+        for resource in proposed['resources']:
+            if not isinstance(resource, dict):
+                raise DeliveryError('Ressource muss ein Objekt sein')
+            resource.setdefault('availability', 'unverified')
+        if not isinstance(proposed['verification'], dict):
+            raise DeliveryError('Prüfkonfiguration muss ein Objekt sein')
+        broker = proposed['verification'].get('broker')
+        if broker is not None and not isinstance(broker, dict):
+            raise DeliveryError('Prüf-Broker muss ein Objekt sein')
+        if broker is not None and 'program' not in broker:
+            local = read_json(repo.local_config_path) if repo.local_config_path.exists() else {}
+            if not local.get('broker_program'):
+                raise DeliveryError('Prüf-Broker benötigt lokalen broker_program-Pfad')
+            broker['program'] = local['broker_program']
         proposed['configured'] = True
         validate(proposed, repo.root)
-        atomic_json(repo.config_path, proposed)
-        print('Explizite Konfiguration lokal übernommen.')
+        save_config(repo, proposed, approve=True)
+        print('Projektkonfiguration gespeichert und lokal bestätigt.')
     elif not sys.stdin.isatty():
         raise DeliveryError('CONFIG_REQUIRED: TTY oder config --file DATEI --accept-defaults erforderlich', 3)
     else:
@@ -184,7 +208,6 @@ def start(repo, args):
         journal = Journal(repo, run_id)
         s = new_state(repo, config, task, run_id)
         journal.save(s)
-        acknowledge(journal,s,args)
         state = run_guarded(Runner(repo, journal, s))
         if state['status'] == 'NEEDS_SUPERVISOR' and not state['tasks']:
             proposal = {'action': 'plan', 'snapshot': state['snapshot'],
@@ -211,7 +234,7 @@ def resume(repo, args):
         previous_status=s['status']
         def prepare():
             owner=previous_owner
-            if owner and not alive(owner) and previous_status not in ('PASSED','FAILED','BLOCKED','BUDGET_EXHAUSTED','CANCELLED','INTERRUPTED') and not (previous_status=='NEEDS_SUPERVISOR' and s['config']['supervisor']['mode']=='attached'):
+            if owner and not alive(owner) and previous_status not in ('PASSED','FAILED','BLOCKED','BUDGET_EXHAUSTED','CANCELLED','INTERRUPTED') and not (previous_status=='NEEDS_SUPERVISOR'):
                 runner.transition('INTERRUPTED','Lost runner ownership; checkpoint retained for reconciliation')
             runner.reconcile_import()
             if s.get('reserved_seconds'):
@@ -231,8 +254,7 @@ def resume(repo, args):
                     value.pop('budget', None)
                     value.pop('repair', None)
                     value.get('review', {}).pop('final_repair_max', None)
-                if previous_config.get('supervisor',{}).get('mode') == 'attached':
-                    s['cost_gap'] = s.get('cost_gap') or 'earlier attached supervisor usage is unmeasured'
+                s['cost_gap'] = s.get('cost_gap') or 'earlier attached supervisor usage is unmeasured'
                 prompts={role:(SKILL/'prompts'/(role.replace('_','-')+'.md')).read_text() for role in c['roles']}
                 if prompts!=s['prompts']:
                     backup='prompt-backups/'+uuid.uuid4().hex+'.json'
@@ -261,7 +283,6 @@ def resume(repo, args):
             runner.preflight()
             if args.decision:
                 runner.decision(read_json(args.decision))
-        acknowledge(journal,s,args)
         state = run_guarded(runner,prepare=prepare)
         emit(public_state(state))
         return exit_status(state)
@@ -322,12 +343,10 @@ def main(argv=None):
                 return live_probe(Repository(), args)
             return 0 if sandbox['available'] and all(p['capabilities'] for p in probes.values()) else 4
         repo = Repository()
-        if args.command in ('run','resume') and getattr(args,'background',False):
-            emit(launch(repo,args,argv)); return 0
-        if args.command == 'smoke-autonomous':
-            from .smoke import run as run_smoke
-            result=run_smoke(repo,args)
-            emit(result); return 0 if result['status']=='PASSED' else 7
+        if args.command == 'dialog':
+            from .dialog import command
+            command(repo, args)
+            return 0
         if args.command == 'config':
             configure(repo, args); return 0
         if args.command == 'run':
@@ -353,7 +372,7 @@ def main(argv=None):
                 progress=journal.path/'progress.json'
                 if progress.exists(): public['progress']=read_json(progress)
                 public['outcome_available']=(journal.path/'outcome.json').exists()
-                if owner and not alive(owner) and state['status'] not in ('PASSED','FAILED','BLOCKED','BUDGET_EXHAUSTED','CANCELLED','INTERRUPTED') and not (state['status']=='NEEDS_SUPERVISOR' and state['config']['supervisor']['mode']=='attached'):
+                if owner and not alive(owner) and state['status'] not in ('PASSED','FAILED','BLOCKED','BUDGET_EXHAUSTED','CANCELLED','INTERRUPTED') and not (state['status']=='NEEDS_SUPERVISOR'):
                     public['ownership']='LOST'
                 emit(public)
                 if not args.follow or not alive(owner): return 0
@@ -398,9 +417,7 @@ def live_probe(repo, args):
         runner.transition('PASSED' if ok else 'FAILED', 'Live-Smoke, keine Qualitätsfreigabe eines Changes')
         emit({'run_id': run_id, 'report': report, 'model': resource['model_id'], 'usage': state['known_cost'], 'cost_unknown': state['unknown_cost_calls']})
         if ok:
-            original, _ = repo.config()
-            for r in original['resources']:
-                if r['id'] == args.resource:
-                    r['availability'] = 'ready'
-            atomic_json(repo.config_path, original)
+            local = read_json(repo.local_config_path) if repo.local_config_path.exists() else {}
+            local.setdefault('availability', {})[args.resource] = 'ready'
+            save_local(repo, local)
         return 0 if ok else 7
