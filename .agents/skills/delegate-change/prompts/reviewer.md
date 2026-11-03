@@ -9,3 +9,8 @@ Repository erneut zu lesen. Verweise im Bericht auf genau den geprüften Snapsho
 Lies die eingefrorenen Originalanforderungen unter `evidence.original_assignment`.
 Aktuelle Checkboxen oder Änderungen an Spezifikationen sind keine Freigabe.
 Prüfe gegen den ursprünglichen Auftrag und die gebundene Prüfevidenz.
+
+Im optimierten Profil findet Kandidatenreview vor dem Release-Gate statt.
+Bewerte Quellcode und fokussierte Evidenz; verbleibende Gatepflichten sind keine
+bereits ausgeführten Prüfungen. Nur der Runner bindet erfolgreiche Ausführung.
+Modellurteile können weder Receipt-Misses noch Freshnesspflichten aufheben.

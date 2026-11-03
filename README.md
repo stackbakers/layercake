@@ -347,6 +347,12 @@ Project policy lives in tracked `.agent-delivery/config.json`; machine availabil
 broker installation paths and consent live in ignored `.agent-delivery/config.local.json`.
 Use `agent-delivery config migrate` to explicitly split an older local configuration.
 
+New runs use private SQLite metadata with immutable backend markers; existing JSON
+runs keep their backend and schedule. Diagnostic JSON exports cannot restore a
+SQLite run. See [storage, backup and recovery](.agents/skills/delegate-change/references/help.md#new-run-sqlite-persistence)
+for local filesystem assumptions, conservative crash accounting and older-binary
+restrictions.
+
 ### Optional Telegram for attached supervision
 
 Attached sessions can use a private Telegram bot for updates and numbered questions.
@@ -357,3 +363,17 @@ Tool reports are independently controlled by `/tools off` or `/tools 5` (minutes
 and `/verbosity kurz|normal|ausführlich`. Attached supervisors explicitly record
 sanitized tool summaries; runner phase transitions are emitted automatically when
 the token is present. See the [setup and operational limits](.agents/skills/delegate-change/references/telegram.md).
+
+For delegate-change verification, `verification.schedule: "optimized"` moves
+checks without explicit phases to the final release phase after independent
+candidate review. Existing configurations retain `legacy`; explicit phases and
+freshness obligations are preserved. Same-run SQLite receipt reuse is separately
+opt-in and requires a complete measured input/toolchain/environment boundary,
+exact coverage and intact evidence. Unknown or external inputs always execute.
+Explicit evidence age limits are checked again at completion for both first
+executions and reused checks, including time spent in subsequent checks.
+See [verification schedules and receipts](.agents/skills/delegate-change/references/help.md#verification-schedules-and-same-run-receipts)
+for policy fields and metadata-only completion rules.
+The [integration evidence report](.agents/skills/delegate-change/references/acceptance-verification-retention.md)
+maps fixture scenarios to observed results and exact gate counts, and distinguishes
+local checks from the runner's regression and independent review evidence.

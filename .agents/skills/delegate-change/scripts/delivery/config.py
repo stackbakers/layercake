@@ -385,6 +385,8 @@ def set_value(config, key, value):
 def setup(repo, config, ask=input):
     """Four groups; each complete JSON value editable, final explicit confirmation."""
     draft = copy.deepcopy(config)
+    if not draft['configured']:
+        draft['verification']['schedule'] = 'optimized'
     groups = [('Ressourcen/Rollen', ['resources', 'roles', 'selection']),
               ('Autonomie/Reviews', ['execution', 'repair', 'premium_implementation', 'review', 'permissions', 'learning', 'language']),
               ('Budgets', ['budget']), ('Projektprüfungen', ['verification'])]

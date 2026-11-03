@@ -257,6 +257,89 @@ print(json.dumps({'type':'turn.completed','usage':{}}))
         finally:fixture.doCleanups()
 
 class ResumeConfigurationTests(unittest.TestCase):
+    def assert_limit_adoption(self, backend, schedule, policy_change=None):
+        from tests import test_agent_delivery as fixtures
+        from unittest.mock import patch
+        from delivery.runner import Runner, new_state
+        from delivery.storage import Journal, snapshot
+        fixture = fixtures.DeliveryTests()
+        fixture.setUp()
+        try:
+            config = copy.deepcopy(fixture.config)
+            if schedule is None:
+                config['verification'].pop('schedule', None)
+            else:
+                config['verification']['schedule'] = schedule
+            state = new_state(fixture.repo, config, copy.deepcopy(fixture.task), 'reload-run')
+            journal = (Journal.create(fixture.repo, state) if backend == 'sqlite'
+                       else Journal(fixture.repo, state['run_id']))
+            runner = Runner(fixture.repo, journal, state, fixtures.FakeSandbox(), fixtures.FakeAdapters())
+            fixture.plan(runner)
+            repair_task = copy.deepcopy(fixture.task)
+            repair_task['goal'] = 'Retain the approved final repair'
+            state.update(status='NEEDS_SUPERVISOR', next_phase='FINAL_REPAIR', final_context=True,
+                         final_repair_task=repair_task, seconds=12.5, known_cost=0.5,
+                         unknown_cost_calls=1)
+            state['counters'].update(calls=7, final_repairs=1)
+            updated = copy.deepcopy(config)
+            updated['budget'].update(max_calls=50, final_reserve_calls=11)
+            updated['review']['final_repair_max'] = 5
+            updated['repair']['regular_hard'] = 15
+            if policy_change:
+                section, key, value = policy_change
+                updated[section][key] = value
+            save_config(fixture.repo, updated, approve=True)
+            adopted, _ = fixture.repo.config()
+            # Config files are source inputs; isolate adoption from source invalidation.
+            state['snapshot'] = snapshot(fixture.root)
+            runner.save()
+            before = copy.deepcopy(state)
+            observed = []
+            def capture(actual, prepare=None):
+                prepare()
+                observed.append(actual.c)
+                return actual.s
+            with patch('delivery.cli.Runner.preflight'), \
+                    patch('delivery.cli.run_guarded', side_effect=capture):
+                code, _, error = fixture.cli('resume', state['run_id'], '--use-current-config')
+            self.assertEqual((code, error), (5, ''))
+            self.assertEqual(observed, [adopted])
+            loaded = journal.load()
+            self.assertEqual(loaded['config'], adopted)
+            self.assertEqual(loaded['counters'], before['counters'])
+            self.assertGreaterEqual(loaded['seconds'], before['seconds'])
+            self.assertEqual(loaded['known_cost'], before['known_cost'])
+            self.assertEqual(loaded['unknown_cost_calls'], before['unknown_cost_calls'])
+            self.assertEqual(journal.backend, backend)
+            preserve = backend == 'json' and schedule != 'optimized' and not policy_change
+            if preserve:
+                for key in ('status', 'next_phase', 'tasks', 'task_index', 'final_repair_task'):
+                    self.assertEqual(loaded[key], before[key], key)
+            else:
+                self.assertEqual(loaded['next_phase'], 'CHECK')
+                self.assertEqual(loaded['after_check'], 'PRE_FINAL_CHECK')
+                self.assertEqual(loaded['tasks'], [])
+                self.assertIsNone(loaded['final_repair_task'])
+        finally:
+            fixture.doCleanups()
+
+    def test_legacy_json_limit_adoption_preserves_approved_final_repair(self):
+        for schedule in (None, 'legacy'):
+            with self.subTest(schedule=schedule):
+                self.assert_limit_adoption('json', schedule)
+
+    def test_sqlite_and_optimized_limit_adoption_still_requires_replanning(self):
+        for backend, schedule in (('sqlite', 'legacy'), ('sqlite', 'optimized'), ('json', 'optimized')):
+            with self.subTest(backend=backend, schedule=schedule):
+                self.assert_limit_adoption(backend, schedule)
+
+    def test_legacy_json_limit_adoption_does_not_mask_policy_changes(self):
+        for change in (('verification', 'schedule', 'optimized'),
+                       ('execution', 'mode', 'direct'),
+                       ('review', 'prefer_other_provider', False)):
+            with self.subTest(change=change):
+                self.assert_limit_adoption('json', 'legacy', change)
+
     def test_explicit_mode_adoption_updates_execution_both_directions(self):
         from tests import test_agent_delivery as fixtures
         from unittest.mock import patch

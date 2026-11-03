@@ -13,7 +13,7 @@ import tempfile
 import time
 import uuid
 
-from . import adapters
+from . import adapters, verification
 from .contracts import normalize_state, STATE_VERSION, expand_decision
 from .obligations import build_index, sources_changed
 from .context import supervisor_context, materialize_evidence
@@ -71,8 +71,14 @@ def copy_source(root, target, manifest):
         dest.parent.mkdir(parents=True, exist_ok=True)
         if entry['kind'] == 'symlink':
             dest.symlink_to(entry['value'])
+        elif entry['kind'] == 'directory':
+            dest.mkdir(exist_ok=True)
         else:
             shutil.copy2(root / name, dest)
+    # Preserve declared directory permissions after copying their children.
+    for name, entry in reversed(list(manifest.items())):
+        if entry['kind'] == 'directory':
+            (target / name).chmod(entry['mode'])
 
 
 def copy_manifest(root):
@@ -124,6 +130,8 @@ class Runner:
         self.sandbox = sandbox or Sandbox()
         self.adapters = adapter_module or adapters
         self.tick = time.monotonic()
+        from .retention import CleanupBoundary
+        self.cleanup = CleanupBoundary(repo, state['run_id'])
         if 'obligation_index' not in self.s:
             baseline=self.journal.path/'baseline'
             origin=baseline if baseline.is_dir() else self.repo.root
@@ -155,6 +163,18 @@ class Runner:
             if 'node_modules' in dirs:
                 original = Path(directory) / 'node_modules'
                 target = source / original.relative_to(self.repo.root)
+                # Declared ignored inputs may already have copied this tree.
+                # Replace it rather than merging and retaining stale entries.
+                if target.is_symlink() or target.is_file():
+                    target.unlink()
+                elif target.exists():
+                    # Only the disposable private copy may be made writable.
+                    # copy_source preserves declared read-only directory modes;
+                    # deleting their children otherwise fails before execution.
+                    for copied_dir, _, _ in os.walk(target, followlinks=False):
+                        private = Path(copied_dir)
+                        private.chmod(stat.S_IMODE(private.stat().st_mode) | 0o700)
+                    shutil.rmtree(target)
                 shutil.copytree(original, target, symlinks=True)
                 for dependency_dir, dependency_dirs, dependency_files in os.walk(target):
                     for name in dependency_dirs + dependency_files:
@@ -171,18 +191,62 @@ class Runner:
             dirs[:] = [d for d in dirs if d not in EXCLUDED and not (Path(directory) / d).is_symlink()]
 
 
-    def save(self):
+    def save(self, publish=False):
         now = time.monotonic()
         self.s['seconds'] += now - self.tick
         self.tick = now
-        self.journal.save(self.s)
+        self.journal.save(self.s, publish=publish)
+
+    def storage_boundary(self, allocate=False):
+        # Legacy execution keeps its original storage semantics.
+        if self.journal.backend != 'sqlite':
+            return
+        from .retention import CleanupBoundary, ensure_reserve
+        if allocate:
+            try:
+                self.s['storage_reserve'] = ensure_reserve(self.repo, self.journal.path, self.s['run_id'],
+                                                          cleanup=self.cleanup)
+            except DeliveryError as exc:
+                if str(exc).startswith('DISK_PRESSURE:'):
+                    self.s['disk_pressure'] = str(exc)
+                    self.save()
+                raise
+            self.s.pop('disk_pressure', None)
+            # Only a successful allocation boundary permits a new sweep batch.
+            self.cleanup = CleanupBoundary(self.repo, self.s['run_id'])
+        elif not self.s.get('disk_pressure'):
+            # A failed reserve check already swept. Its BLOCKED transition must
+            # not reclaim another batch; explicit allocation rechecks the reserve.
+            self.cleanup.sweep()
+
+    def fail(self, exc):
+        """Publish queued attempt failures with the corresponding error transition."""
+        self.s['reason_code'] = getattr(exc, 'kind', 'DELIVERY_ERROR')
+        self.s['exit_code'] = exc.code
+        if str(exc).startswith('NEEDS_SUPERVISOR'):
+            self.handoff(str(exc), self.s.get('inflight_phase') or self.s['status'])
+        else:
+            self.transition({4: 'BLOCKED', 5: 'BLOCKED', 6: 'BUDGET_EXHAUSTED', 7: 'FAILED'}.get(exc.code, 'FAILED'), str(exc))
 
     def transition(self, status, reason=None):
         self.s['status'] = status
         if status in ('IMPLEMENT', 'REPAIR', 'FINAL_REPAIR', 'CHECK', 'REVIEW', 'FINAL_REVIEW', 'FINAL_VERIFY', 'PRE_FINAL_CHECK'):
             self.s['next_phase'] = status
         self.s['reason'] = reason
-        self.save()
+        if status == 'PASSED':
+            self.s['outstanding_checks'] = []
+        elif status in ('CHECK', 'REVIEW', 'PRE_FINAL_CHECK', 'FINAL_REVIEW', 'FINAL_VERIFY'):
+            self.s['outstanding_checks'] = [c['id'] for c in self.c['verification']['checks']
+                                             if c['required'] and 'final_verify' in self.check_phases(c)]
+        if self.journal.backend == 'sqlite':
+            if status in STOPS:
+                self.s.update(active_role=None, active_check=None, subphase='stopped')
+            if status in STOPS or status == 'NEEDS_SUPERVISOR':
+                publish_outcome(self.journal, self.s)
+            self.s['reserved_seconds'] = 0
+            self.save(publish=True)
+        else:
+            self.save()
         self.journal.event('state', status=status, diagnostic_path='state.json', snapshot=self.s['snapshot'])
         if os.environ.get('AGENT_DELIVERY_TELEGRAM_TOKEN'):
             from .dialog import Mailbox
@@ -191,7 +255,7 @@ class Runner:
             self.s.update(active_role=None,active_check=None,subphase='stopped')
         if status != 'PASSED':
             invalidate_completion(self.journal)
-        if status in STOPS or status=='NEEDS_SUPERVISOR':
+        if self.journal.backend == 'json' and (status in STOPS or status=='NEEDS_SUPERVISOR'):
             publish_outcome(self.journal,self.s)
             self.save()
         if status == 'PASSED' and self.s.get('final_snapshot') == self.s['snapshot']:
@@ -204,6 +268,13 @@ class Runner:
                 'final_review': self.s['feedback'].get('report'),
                 'remaining_lifecycle': ['Sync delta specs and archive if applicable; requires user instruction'],
             })
+            if self.journal.backend == 'sqlite':
+                from .retention import owned, protection
+                stopped = {**self.s, 'runner_process':None}
+                if not protection(stopped, self.journal.store.attempts(self.s['run_id'])):
+                    self.s['retention_finalized'] = {'at':time.time(), 'identity':owned(self.repo, self.s['run_id'])}
+                    self.save()
+        self.storage_boundary()
 
     def choose(self, role, explicit=None, premium=False):
         if role not in self.c['roles']:
@@ -256,7 +327,7 @@ class Runner:
             self.choose(role)
         self.save()
 
-    def reserve(self, role, repair=False, final=False, premium=False, minutes=None):
+    def reserve(self, role, repair=False, final=False, premium=False, minutes=None, attempt_id=None):
         b, counters = self.c['budget'], self.s['counters']
         elapsed = self.s['seconds'] + time.monotonic() - self.tick
         call_limit = b['max_calls'] - (0 if final else b['final_reserve_calls'])
@@ -287,7 +358,13 @@ class Runner:
             counters[category] += 1
             counters['final_repairs'] += int(final)
         counters['premium'] += int(premium)
-        self.save()  # Repository flock is held across reservation, spawn and settlement.
+        timeout = max(.01, min(minutes or b['max_call_minutes'], b['max_call_minutes'], time_limit - elapsed / 60) * 60)
+        if self.journal.backend == 'sqlite' and attempt_id:
+            self.s['unknown_cost_calls'] += 1
+            self.s['reserved_seconds'] = timeout
+            self.journal.reserve_attempt(self.s, attempt_id, timeout, role)
+        else:
+            self.save()  # Repository flock is held across reservation, spawn and settlement.
         self.journal.event('reserved', role=role, counters=copy.deepcopy(counters))
         return max(.01, min(minutes or b['max_call_minutes'], b['max_call_minutes'], time_limit - elapsed / 60) * 60)
 
@@ -342,6 +419,7 @@ class Runner:
         if digest(before) != self.s['snapshot']:
             raise DeliveryError('NEEDS_SUPERVISOR: externer Snapshotwechsel', 5)
         invocation = str(uuid.uuid4())
+        self.storage_boundary(allocate=True)
         work = self.journal.path / 'work' / invocation
         source = work / 'source'
         source.mkdir(parents=True, mode=0o700)
@@ -397,12 +475,13 @@ class Runner:
         if not self.direct:
             command = self.sandbox.command(command, self.repo.root, source, home, scopes)
         ensure_capacity(self.journal.path/'evidence')
-        timeout = self.reserve(role, repair, final, premium, minutes)
+        timeout = self.reserve(role, repair, final, premium, minutes, attempt_id=invocation)
         if role=='implementer' and not report_only:
             self.s['writer_candidate']={'source':source.relative_to(self.journal.path).as_posix(),
                 'snapshot':self.s['snapshot'],'manifest':invocation_baseline,'task':original_task,'invocation':invocation,'settled':False}
-        self.s['unknown_cost_calls'] += 1
-        self.s['reserved_seconds'] = timeout
+        if self.journal.backend == 'json':
+            self.s['unknown_cost_calls'] += 1
+            self.s['reserved_seconds'] = timeout
         self.save()
         try:
             env = dict(os.environ) if self.direct else self.adapters.environment()
@@ -424,134 +503,190 @@ class Runner:
             self.s['active_process'] = None
             self.s['reserved_seconds'] = 0
             self.save()
-        outcome = self.adapters.parse(resource['harness'], native['stdout'])
-        usage = outcome['usage']
-        cost = usage.get('cost')
-        if cost is None and resource['pricing']['currency'] == self.c['budget']['currency']:
-            price = resource['pricing']
-            i, o, cached = (usage.get(k) for k in ('input_tokens', 'output_tokens', 'cached_input_tokens'))
-            if all(isinstance(x, (int, float)) for x in (i, o, cached, price['input_per_million'], price['output_per_million'], price['cached_input_per_million'])):
-                cost = (max(0, i - cached) * price['input_per_million'] + cached * price['cached_input_per_million'] + o * price['output_per_million']) / 1e6
-                usage.update(cost=cost, currency=price['currency'], source='estimated')
-        if cost is not None and usage.get('currency') == self.c['budget']['currency']:
-            self.s['unknown_cost_calls'] -= 1
-            self.s['known_cost'] += cost
         metadata = {'invocation': invocation, 'role': role, 'resource': resource['id'], 'harness': resource['harness'],
                     'version': self.s['versions'][resource['harness']], 'exit_code': native['exit_code'],
-                    'status': native['status'], 'seconds': native['seconds'], 'usage': usage}
-        self.journal.event('outcome', **metadata)
-        self.save()
-        if native['status'] != 'completed' or native['exit_code'] != 0 or outcome['native_error']:
-            diagnostic = home / 'native-failure.json'
-            atomic_json(diagnostic, {'stdout': native['stdout'], 'stderr': native['stderr']})
-            # Native output may contain credentials or repository content. Keep it
-            # in the private home; public events and errors expose only its path.
-            relative = diagnostic.relative_to(self.journal.path).as_posix()
-            self.s['feedback']['native_failure']={'evidence_path':'evidence/'+invocation}
-            self.save()
-            kind = (native['status'] if native['status'].startswith('evidence-') else
-                    'output-cutoff' if native['status'] == 'output-limit' else outcome.get('failure_kind','permanent-provider'))
-            raise ControlFailure(kind,f'EXECUTION_FAILED: private Diagnose: {relative}')
-        report = outcome['report']
-        atomic_json(home/'parsed-result.json', {'report':report,'native_error':outcome['native_error']})
-        if decision and resource['harness'] == 'codex':
-            report = adapters.normalize_codex_optional(report, schema)
+                    'status': native['status'], 'seconds': native['seconds']}
         try:
-            schema_check(report, 'contracts/decision-v2.schema.json' if decision else 'contracts/report.schema.json')
-        except DeliveryError as exc:
-            atomic_json(home/'validation-error.json',{'error':str(exc)})
+            outcome = self.adapters.parse(resource['harness'], native['stdout'])
+            usage = outcome['usage']
+            cost = usage.get('cost')
+            if cost is None and resource['pricing']['currency'] == self.c['budget']['currency']:
+                price = resource['pricing']
+                i, o, cached = (usage.get(k) for k in ('input_tokens', 'output_tokens', 'cached_input_tokens'))
+                if all(isinstance(x, (int, float)) for x in (i, o, cached, price['input_per_million'], price['output_per_million'], price['cached_input_per_million'])):
+                    cost = (max(0, i - cached) * price['input_per_million'] + cached * price['cached_input_per_million'] + o * price['output_per_million']) / 1e6
+                    usage.update(cost=cost, currency=price['currency'], source='estimated')
+            if cost is not None and usage.get('currency') == self.c['budget']['currency']:
+                self.s['unknown_cost_calls'] -= 1
+                self.s['known_cost'] += cost
+            metadata['usage'] = usage
+            self.journal.event('outcome', **metadata)
+            self.save()
+            if native['status'] != 'completed' or native['exit_code'] != 0 or outcome['native_error']:
+                diagnostic = home / 'native-failure.json'
+                atomic_json(diagnostic, {'stdout': native['stdout'], 'stderr': native['stderr']})
+                # Native output may contain credentials or repository content. Keep it
+                # in the private home; public events and errors expose only its path.
+                relative = diagnostic.relative_to(self.journal.path).as_posix()
+                self.s['feedback']['native_failure']={'evidence_path':'evidence/'+invocation}
+                self.save()
+                kind = (native['status'] if native['status'].startswith('evidence-') else
+                        'output-cutoff' if native['status'] == 'output-limit' else outcome.get('failure_kind','permanent-provider'))
+                raise ControlFailure(kind,f'EXECUTION_FAILED: private Diagnose: {relative}')
+            report = outcome['report']
+            atomic_json(home/'parsed-result.json', {'report':report,'native_error':outcome['native_error']})
+            if decision and resource['harness'] == 'codex':
+                report = adapters.normalize_codex_optional(report, schema)
+            try:
+                schema_check(report, 'contracts/decision-v2.schema.json' if decision else 'contracts/report.schema.json')
+            except DeliveryError as exc:
+                atomic_json(home/'validation-error.json',{'error':str(exc)})
+                if decision:
+                    raise ControlFailure('invalid-decision','EXECUTION_FAILED: invalid decision: '+str(exc)) from exc
+                raise ControlFailure('invalid-writer-report' if role=='implementer' else 'invalid-report','EXECUTION_FAILED: invalid-report') from exc
             if decision:
-                raise ControlFailure('invalid-decision','EXECUTION_FAILED: invalid decision: '+str(exc)) from exc
-            raise ControlFailure('invalid-writer-report' if role=='implementer' else 'invalid-report','EXECUTION_FAILED: invalid-report') from exc
-        if decision:
-            if changed(before, copy_manifest(source)):
-                raise DeliveryError('EXECUTION_FAILED: lesender Supervisor hat Dateien verändert', 7)
-            atomic_json(home / 'decision.json', report)
+                if changed(before, copy_manifest(source)):
+                    raise DeliveryError('EXECUTION_FAILED: lesender Supervisor hat Dateien verändert', 7)
+                atomic_json(home / 'decision.json', report)
+                shutil.rmtree(work)
+                return report
+            if report['run_id'] != self.s['run_id'] or report['task_id'] != task['task_id'] or report['snapshot'] != task['base_snapshot']:
+                raise ControlFailure('invalid-writer-report' if role=='implementer' else 'invalid-report','EXECUTION_FAILED: Bericht gehört nicht zu Auftrag/Snapshot')
+            for finding in report['findings']:
+                if finding['status'] != 'open' and not finding['resolution_evidence']:
+                    raise DeliveryError('EXECUTION_FAILED: Befundauflösung ohne Evidenz', 7)
+            after = copy_manifest(source)
+            if report_only and after != invocation_baseline:
+                raise DeliveryError('BLOCKED: report repair modified preserved candidate',5)
+            modified = changed(before, after)
+            ignored = ignored_additions(self.repo.root, before, after) if role == 'implementer' else set()
+            if ignored:
+                self.journal.event('ignored_worker_artifacts', invocation=invocation, files=sorted(ignored))
+            modified = [n for n in modified if n not in ignored]
+            report_mismatch=sorted(set(report['changed_files']) - ignored) != modified
+            if role != 'implementer' and modified:
+                raise DeliveryError('EXECUTION_FAILED: lesende Rolle hat Dateien verändert', 7)
+            for name in modified:
+                if not in_scope(name, import_scopes) or PROTECTED.intersection(Path(name).parts) or EXCLUDED.intersection(Path(name).parts):
+                    raise DeliveryError('EXECUTION_FAILED: Änderung außerhalb des freigegebenen Bereichs', 7)
+                within(self.repo.root, name)
+                if after.get(name, {}).get('kind') == 'symlink' or before.get(name, {}).get('kind') == 'symlink':
+                    raise DeliveryError('BLOCKED: Symlinkänderung benötigt separate Prüfung', 5)
+            if snapshot(self.repo.root) != self.s['snapshot']:
+                raise DeliveryError('NEEDS_SUPERVISOR: Original während Agentenlauf verändert; Arbeitskopie erhalten', 5)
+            if role == 'implementer':
+                if sources_changed(source,self.s['obligation_index']):
+                    raise DeliveryError('BLOCKED: worker changed authoritative requirements; candidate retained',5)
+            if report_mismatch:
+                atomic_json(home/'validation-error.json',{'kind':'changed-files-mismatch','actual':modified,'reported':report['changed_files']})
+                raise ControlFailure('invalid-writer-report' if role=='implementer' else 'invalid-report','EXECUTION_FAILED: changed_files stimmt nicht mit Arbeitskopie überein')
+            after={name:entry for name,entry in after.items() if name not in ignored}
+            if role == 'implementer':
+                atomic_json(self.journal.path/'reports'/(invocation+'.json'),report)
+                # Save import intent; a crash midway never replays a writing invocation.
+                self.s['pending_import'] = {'invocation': invocation, 'files': modified,
+                    'source':source.relative_to(self.journal.path).as_posix(),'before':before,'after':after}
+                self.save()
+                for name in modified:
+                    target = self.repo.root / name
+                    if name not in after:
+                        target.unlink()
+                    else:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        fd, tmp = tempfile.mkstemp(dir=target.parent, prefix='.delivery-')
+                        os.close(fd)
+                        try:
+                            shutil.copy2(source / name, tmp)
+                            os.replace(tmp, target)
+                        finally:
+                            if os.path.exists(tmp):
+                                os.unlink(tmp)
+                self.s['pending_import'] = None
+                self.s['writer_candidate'] = None
+                self.s['snapshot'] = snapshot(self.repo.root)
+                self.s['last_writer_harness'] = resource['harness']
+                self.s['checks'] = []
+                self.s['review_snapshot'] = None
+                self.s['final_snapshot'] = None
+            if reusable and outcome['session_id']:
+                self.s['sessions'][key] = outcome['session_id']
+            atomic_json(self.journal.path / 'reports' / (invocation + '.json'), report)
+            if self.c['learning']['enabled']:
+                observation = {**metadata, 'task_kind': role, 'repairs': self.s['counters']['repairs'],
+                               'result': report['status'], 'provisional': True, 'snapshot': self.s['snapshot']}
+                self.s['observations'] = (self.s['observations'] + [observation])[-self.c['learning']['max_observations']:]
+            self.journal.queue_attempt(invocation, {**metadata, 'report': report},
+                ['evidence/'+invocation, 'reports/'+invocation+'.json'])
+            self.save()
             shutil.rmtree(work)
             return report
-        if report['run_id'] != self.s['run_id'] or report['task_id'] != task['task_id'] or report['snapshot'] != task['base_snapshot']:
-            raise ControlFailure('invalid-writer-report' if role=='implementer' else 'invalid-report','EXECUTION_FAILED: Bericht gehört nicht zu Auftrag/Snapshot')
-        for finding in report['findings']:
-            if finding['status'] != 'open' and not finding['resolution_evidence']:
-                raise DeliveryError('EXECUTION_FAILED: Befundauflösung ohne Evidenz', 7)
-        after = copy_manifest(source)
-        if report_only and after != invocation_baseline:
-            raise DeliveryError('BLOCKED: report repair modified preserved candidate',5)
-        modified = changed(before, after)
-        ignored = ignored_additions(self.repo.root, before, after) if role == 'implementer' else set()
-        if ignored:
-            self.journal.event('ignored_worker_artifacts', invocation=invocation, files=sorted(ignored))
-        modified = [n for n in modified if n not in ignored]
-        report_mismatch=sorted(set(report['changed_files']) - ignored) != modified
-        if role != 'implementer' and modified:
-            raise DeliveryError('EXECUTION_FAILED: lesende Rolle hat Dateien verändert', 7)
-        for name in modified:
-            if not in_scope(name, import_scopes) or PROTECTED.intersection(Path(name).parts) or EXCLUDED.intersection(Path(name).parts):
-                raise DeliveryError('EXECUTION_FAILED: Änderung außerhalb des freigegebenen Bereichs', 7)
-            within(self.repo.root, name)
-            if after.get(name, {}).get('kind') == 'symlink' or before.get(name, {}).get('kind') == 'symlink':
-                raise DeliveryError('BLOCKED: Symlinkänderung benötigt separate Prüfung', 5)
-        if snapshot(self.repo.root) != self.s['snapshot']:
-            raise DeliveryError('NEEDS_SUPERVISOR: Original während Agentenlauf verändert; Arbeitskopie erhalten', 5)
-        if role == 'implementer':
-            if sources_changed(source,self.s['obligation_index']):
-                raise DeliveryError('BLOCKED: worker changed authoritative requirements; candidate retained',5)
-        if report_mismatch:
-            atomic_json(home/'validation-error.json',{'kind':'changed-files-mismatch','actual':modified,'reported':report['changed_files']})
-            raise ControlFailure('invalid-writer-report' if role=='implementer' else 'invalid-report','EXECUTION_FAILED: changed_files stimmt nicht mit Arbeitskopie überein')
-        after={name:entry for name,entry in after.items() if name not in ignored}
-        if role == 'implementer':
-            atomic_json(self.journal.path/'reports'/(invocation+'.json'),report)
-            # Save import intent; a crash midway never replays a writing invocation.
-            self.s['pending_import'] = {'invocation': invocation, 'files': modified,
-                'source':source.relative_to(self.journal.path).as_posix(),'before':before,'after':after}
-            self.save()
-            for name in modified:
-                target = self.repo.root / name
-                if name not in after:
-                    target.unlink()
-                else:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix='.delivery-')
-                    os.close(fd)
-                    try:
-                        shutil.copy2(source / name, tmp)
-                        os.replace(tmp, target)
-                    finally:
-                        if os.path.exists(tmp):
-                            os.unlink(tmp)
-            self.s['pending_import'] = None
-            self.s['writer_candidate'] = None
-            self.s['snapshot'] = snapshot(self.repo.root)
-            self.s['last_writer_harness'] = resource['harness']
-            self.s['checks'] = []
-            self.s['review_snapshot'] = None
-            self.s['final_snapshot'] = None
-        if reusable and outcome['session_id']:
-            self.s['sessions'][key] = outcome['session_id']
-        atomic_json(self.journal.path / 'reports' / (invocation + '.json'), report)
-        if self.c['learning']['enabled']:
-            observation = {**metadata, 'task_kind': role, 'repairs': self.s['counters']['repairs'],
-                           'result': report['status'], 'provisional': True, 'snapshot': self.s['snapshot']}
-            self.s['observations'] = (self.s['observations'] + [observation])[-self.c['learning']['max_observations']:]
-        self.save()
-        shutil.rmtree(work)
-        return report
+        except Exception:
+            # Observed failures are not crashed/uncertain executions. Publish their
+            # durable evidence with the caller's error transition, without a receipt.
+            # Errors after successful queueing must not enqueue a conflicting outcome.
+            if not any(attempt == invocation for attempt, _, _ in self.journal.pending):
+                self.journal.queue_attempt(invocation,
+                    {**metadata, 'native_status': native['status'], 'status': 'failed'},
+                    ['evidence/'+invocation])
+            raise
+
+    def optimized(self):
+        return self.c['verification'].get('schedule', 'legacy') == 'optimized'
+
+    def check_phases(self, check):
+        return check.get('phases', ['final_verify'] if self.optimized() else ['package', 'final_verify'])
+
+    def active_check_evidence(self):
+        """Current obligations only; immutable attempt history stays in the journal."""
+        definitions = {check['id']: check for check in self.c['verification']['checks']}
+        return [e for e in self.s['checks'] if e['check_id'] in definitions
+                and (e.get('phase') in self.check_phases(definitions[e['check_id']])
+                     or (not self.optimized() and 'phase' not in e))]
 
     def checks(self, phase='package'):
         selected=[check for check in self.c['verification']['checks']
-                  if phase in check.get('phases',['package','final_verify'])]
-        if not selected and phase=='pre_final_review': return True
-        self.s['checks'] = []
+                  if phase in self.check_phases(check)]
+        self.s['checks'] = ([e for e in self.active_check_evidence() if e.get('phase') != phase]
+                            if self.optimized() else ([] if selected else self.active_check_evidence()))
+        self.s['outstanding_checks'] = [c['id'] for c in selected if c['required']]
+        if not selected:
+            self.save()
+            return True
         before = files(self.repo.root)
+        if digest(before) != self.s['snapshot']:
+            raise DeliveryError('NEEDS_SUPERVISOR: candidate changed before checks', 5)
+        self.s['outstanding_checks'] = [c['id'] for c in selected if c['required']]
         for check in selected:
+            try:
+                inputs = {**before, **verification.extra_inputs(self.repo.root, check)}
+            except (OSError, ValueError) as exc:
+                raise DeliveryError('BLOCKED: declared execution input unavailable', 5) from exc
+            env = dict(os.environ) if self.direct else self.adapters.environment()
+            for name in list(env):
+                if not self.direct and ('KEY' in name or 'TOKEN' in name):
+                    del env[name]
+            reviewed = self.s.get('final_review_inputs', {}).get(check['id'])
+            if self.optimized() and phase == 'final_verify' and reviewed is not None and inputs != reviewed:
+                raise DeliveryError('NEEDS_SUPERVISOR: declared inputs changed after candidate review', 5)
+            key, miss = verification.identity(self.repo.root, check, inputs, env, self.c)
+            reused, miss = verification.accept(self.journal, check, key, phase) if key else (None, miss)
+            self.journal.event('receipt_decision', check_id=check['id'], phase=phase, reason=miss, reused=bool(reused))
+            if reused:
+                evidence = copy.deepcopy(reused)
+                evidence['reused_from'] = evidence['evidence_path']
+                self.s['checks'].append(evidence)
+                self.s['reuse_count'] = self.s.get('reuse_count', 0) + 1
+                if check['required']:
+                    self.s['outstanding_checks'].remove(check['id'])
+                continue
             self.s.update(subphase='prepare-check',active_role=None,active_check=check['id'])
             self.save()
+            self.storage_boundary(allocate=True)
             with tempfile.TemporaryDirectory(prefix='checks-', dir=self.journal.path) as temporary:
                 base = Path(temporary)
                 source, home = base / 'source', base / 'home'
                 source.mkdir(); home.mkdir()
-                copy_source(self.repo.root, source, before)
+                copy_source(self.repo.root, source, inputs)
                 broker = check.get('executor', 'sandbox') == 'broker'
                 if self.direct and not broker:
                     self.prepare_direct(source)
@@ -569,16 +704,18 @@ class Runner:
                 remaining = (self.c['budget']['max_wall_minutes']-reserve)*60-elapsed
                 if remaining <= 0:
                     raise DeliveryError('BUDGET_EXHAUSTED: Testlaufzeit', 6)
-                env = dict(os.environ) if self.direct else self.adapters.environment()
-                for key in list(env):
-                    if not self.direct and ('KEY' in key or 'TOKEN' in key):
-                        del env[key]
                 attempt = self.journal.path/'evidence'/str(uuid.uuid4())
+                timeout = min(check['timeout_minutes'] * 60, remaining)
+                if self.journal.backend == 'sqlite':
+                    self.s['reserved_seconds'] = timeout
+                    self.journal.reserve_attempt(self.s, attempt.name, timeout, 'check')
                 try:
                     self.s['subphase']='execute-check'
+                    if phase == 'final_verify':
+                        self.s['gate_invocations'] = self.s.get('gate_invocations', 0) + 1
                     timeout = min(check['timeout_minutes'] * 60, remaining)
                     if broker:
-                        result = self.broker_check(check, source, base, before, timeout, evidence_dir=attempt)
+                        result = self.broker_check(check, source, base, inputs, timeout, evidence_dir=attempt)
                     else:
                         result = execute(command, cwd, timeout=timeout, env=env, on_start=self.start_process,
                                          child_umask=0o022,on_output=self.output_progress,evidence_dir=attempt,
@@ -595,19 +732,69 @@ class Runner:
                     self.save()
                 if reports['incomplete']:
                     result.update(status='evidence-incomplete',exit_code=result['exit_code'] or 1)
-                evidence = {'check_id': check['id'], 'phase':phase, 'snapshot': digest(before), 'exit_code': result['exit_code'],
+                after = candidate_manifest(source, inputs, self.repo.root)
+                after.update(verification.extra_inputs(source, check))
+                current_inputs = {**files(self.repo.root), **verification.extra_inputs(self.repo.root, check)}
+                after_key, _ = verification.identity(self.repo.root, check, current_inputs, env, self.c)
+                mutated = after != inputs if (self.optimized() or check.get('reuse', {}).get('enabled')) else False
+                if mutated or current_inputs != inputs or after_key != key:
+                    result.update(status='input-mutation', exit_code=result['exit_code'] or 1)
+                evidence = {'execution_status': result['status'], 'reuse_key': key, 'coverage': check.get('reuse', {}).get('coverage', []),
+                            'finished_at': time.time(), 'input_manifest': inputs,
+                            'check_id': check['id'], 'phase':phase, 'snapshot': digest(before), 'exit_code': result['exit_code'],
                             'status': 'passed' if result['exit_code'] == 0 and result['status'] == 'completed' else 'failed',
                             'required': check['required'], 'seconds': result['seconds'],
                             'config_sha256':hashlib.sha256(json.dumps(check,sort_keys=True).encode()).hexdigest(),
                             'evidence_path':attempt.relative_to(self.journal.path).as_posix(),
                             'output_sha256': hashlib.sha256(result['stdout'].encode() + result['stderr'].encode()).hexdigest()}
                 # Test output can contain secrets. Keep only execution identity/digest publicly.
+                self.journal.queue_attempt(attempt.name, evidence, [attempt.relative_to(self.journal.path).as_posix()])
                 self.s['checks'].append(evidence)
+                if evidence['status'] == 'passed' and check['required']:
+                    self.s['outstanding_checks'].remove(check['id'])
                 self.journal.event('check', **evidence)
         self.save()
         if snapshot(self.repo.root) != digest(before):
             raise DeliveryError('NEEDS_SUPERVISOR: externer Edit während Prüfungen', 5)
-        return all(c['status'] == 'passed' for c in self.s['checks'] if c['required'])
+        return all(c['status'] == 'passed' for c in self.s['checks']
+                   if c['required'] and c.get('phase') == phase)
+
+    def validate_completion(self):
+        """Bind every retained phase to the delivered inputs and exact receipt."""
+        active = self.active_check_evidence()
+        if self.optimized():
+            for check in self.c['verification']['checks']:
+                if check['required']:
+                    for phase in self.check_phases(check):
+                        if not any(e['check_id'] == check['id'] and e.get('phase') == phase
+                                   and e['status'] == 'passed' for e in active):
+                            raise DeliveryError('NEEDS_SUPERVISOR: completion check obligation missing', 5)
+        for evidence in active:
+            check = next(c for c in self.c['verification']['checks'] if c['id'] == evidence['check_id'])
+            try:
+                current = {**files(self.repo.root), **verification.extra_inputs(self.repo.root, check)}
+            except (OSError, ValueError) as exc:
+                raise DeliveryError('NEEDS_SUPERVISOR: completion input unavailable', 5) from exc
+            if evidence.get('input_manifest', current) != current:
+                raise DeliveryError('NEEDS_SUPERVISOR: completion input mutation', 5)
+            reviewed = self.s.get('final_review_inputs', {}).get(check['id'])
+            if self.optimized() and reviewed != current:
+                raise DeliveryError('NEEDS_SUPERVISOR: declared inputs changed after candidate review', 5)
+            env = dict(os.environ) if self.direct else self.adapters.environment()
+            if not self.direct:
+                env = {k:v for k,v in env.items() if 'KEY' not in k and 'TOKEN' not in k}
+            key, _ = verification.identity(self.repo.root, check, current, env, self.c)
+            if evidence.get('reuse_key') != key:
+                raise DeliveryError('NEEDS_SUPERVISOR: completion execution identity changed', 5)
+            if evidence.get('reused_from'):
+                accepted, reason = verification.accept(self.journal, check, key, evidence['phase'],
+                                                       evidence_path=evidence['reused_from'])
+                if not accepted:
+                    raise DeliveryError('NEEDS_SUPERVISOR: completion receipt rejected: ' + reason, 5)
+            maximum = check.get('reuse', {}).get('max_age_seconds')
+            if maximum is not None and not verification.fresh(evidence, maximum):
+                raise DeliveryError('NEEDS_SUPERVISOR: completion evidence rejected: freshness', 5)
+        self.journal.verify_receipts()
 
     def broker_check(self, check, source, base, manifest, timeout, evidence_dir=None):
         # No repository command is run unsandboxed. Only the operator's installed
@@ -933,11 +1120,17 @@ class Runner:
                 task = self.s['task'] if final else self.current_task()
                 # Independent final review sees original requirements and current evidence first.
                 evidence = {'checks': self.s['checks'], 'diff': self.change_diff(), 'baseline': self.s['baseline'],
-                            'current_manifest': files(self.repo.root), 'alternative_verification': self.c['verification']['no_checks_reason']}
+                            'current_manifest': files(self.repo.root), 'alternative_verification': self.c['verification']['no_checks_reason'],
+                            'remaining_checks': [c['id'] for c in self.c['verification']['checks'] if 'final_verify' in self.check_phases(c)],
+                            'schedule': self.c['verification'].get('schedule', 'legacy')}
                 if self.s.get('adjudication'):
                     evidence['adjudication'] = self.s.pop('adjudication')
                 if not final:
                     evidence['feedback'] = self.s['feedback']
+                if final and self.optimized():
+                    self.s['final_review_inputs'] = {c['id']: {**files(self.repo.root), **verification.extra_inputs(self.repo.root, c)}
+                                                    for c in self.c['verification']['checks']}
+                    evidence['declared_input_manifests'] = self.s['final_review_inputs']
                 report = self.invoke('final_reviewer' if final else 'reviewer', task, final=final, context=evidence)
                 self.s['feedback'] = {'report': report}
                 if self.approved(report, task):
@@ -963,8 +1156,10 @@ class Runner:
                 if self.s['final_snapshot'] != snapshot(self.repo.root):
                     self.handoff('Snapshot nach Abschlussreview geändert', 'CHECK')
                 elif not self.checks('final_verify'):
+                    self.s['feedback']['checks'] = self.s['checks']
                     self.handoff('Finale Verifikation fehlgeschlagen', 'FINAL_REPAIR')
                 elif self.s['final_snapshot'] == snapshot(self.repo.root):
+                    self.validate_completion()
                     self.transition('PASSED')
             else:
                 raise DeliveryError('Unbekannter Ablaufzustand')
@@ -987,6 +1182,8 @@ def new_state(repo, config, task, run_id):
             'seconds': 0, 'known_cost': 0, 'unknown_cost_calls': 0,
             'cost_gap': 'attached supervisor usage outside CLI is unmeasured',
             'active_process': None, 'inflight_phase': None, 'sessions': {}, 'versions': {}, 'checks': [],
+            'gate_invocations': 0, 'reuse_count': 0,
+            'outstanding_checks': [c['id'] for c in config['verification']['checks'] if c['required']],
             'review_snapshot': None, 'final_snapshot': None, 'feedback': {}, 'observations': [],
             'prompts': {r: (SKILL / 'prompts' / (r.replace('_', '-') + '.md')).read_text() for r in config['roles']}}
 
@@ -1007,13 +1204,7 @@ def run_guarded(runner, prepare=None):
     except KeyboardInterrupt:
         runner.transition('CANCELLED' if (runner.journal.path / 'cancel-request.json').exists() else 'INTERRUPTED', 'Signal; eigener Prozess beendet, Checkpoint gespeichert')
     except DeliveryError as exc:
-        runner.s['reason_code']=getattr(exc,'kind','DELIVERY_ERROR')
-        if str(exc).startswith('NEEDS_SUPERVISOR'):
-            runner.handoff(str(exc), runner.s.get('inflight_phase') or runner.s['status'])
-        else:
-            runner.transition({4: 'BLOCKED', 5: 'BLOCKED', 6: 'BUDGET_EXHAUSTED', 7: 'FAILED'}.get(exc.code, 'FAILED'), str(exc))
-        runner.s['exit_code'] = exc.code
-        runner.save()
+        runner.fail(exc)
     except Exception as exc:
         import traceback
         atomic_json(runner.journal.path/'unexpected-failure.json',{'type':type(exc).__name__,'traceback':traceback.format_exc()})

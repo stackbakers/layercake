@@ -1,5 +1,6 @@
 """Harness-independent user and attached-supervisor command interface."""
 import argparse
+from contextlib import ExitStack
 import copy
 import json
 import os
@@ -12,7 +13,7 @@ from . import adapters
 from .config import DeliveryError, Repository, SKILL, atomic_json, read_json, setup, set_value, validate, merge, within, save_config, save_local, migrate
 from .process import Sandbox
 from .runner import Runner, new_state, run_guarded
-from .storage import Journal, RepoLock, alive, identity, snapshot, files
+from .storage import Journal, RepoLock, alive, identity, snapshot
 
 
 def emit(value):
@@ -21,7 +22,8 @@ def emit(value):
 
 def public_state(s):
     keys = ('run_id', 'cwd', 'status', 'snapshot', 'counters', 'seconds', 'known_cost',
-            'unknown_cost_calls', 'checks', 'next_phase', 'versions', 'subphase', 'active_role','active_check','last_output_time')
+            'unknown_cost_calls', 'checks', 'next_phase', 'versions', 'subphase', 'active_role','active_check','last_output_time',
+            'gate_invocations','reuse_count','outstanding_checks')
     return {**{k: s.get(k) for k in keys},'diagnostic_path':'state.json',
             'outcome_path':'outcome.json', 'measurement_gap':bool(s.get('cost_gap')) or bool(s.get('unknown_cost_calls'))}
 
@@ -57,6 +59,11 @@ def parser():
     resume = commands.add_parser('resume'); resume.add_argument('run_id')
     resume.add_argument('--decision'); resume.add_argument('--use-current-config', action='store_true')
     cancel = commands.add_parser('cancel'); cancel.add_argument('run_id')
+    maintenance = commands.add_parser('maintenance', help='Serialized whole-run retention')
+    maintenance.add_argument('operation', choices=['preview','cleanup','finalize'])
+    maintenance.add_argument('run_id', nargs='?')
+    maintenance.add_argument('--keep-success', type=int, default=2)
+    maintenance.add_argument('--keep-failed', type=int, default=5)
     dialog = commands.add_parser('dialog', help='Attached CLI/Telegram dialog')
     ds = dialog.add_subparsers(dest='dialog_operation', required=True)
     for name in ('pair', 'serve', 'pending', 'open', 'messages'):
@@ -216,11 +223,17 @@ def start(repo, args):
     task = load_task(repo, args, config)
     run_id = uuid.uuid4().hex
     with RepoLock(repo, run_id):
-        journal = Journal(repo, run_id)
+        from .retention import CleanupBoundary, ensure_reserve
+        cleanup = CleanupBoundary(repo, run_id)
+        ensure_reserve(repo, repo.data, run_id, cleanup=cleanup)
+        cleanup.sweep()
         s = new_state(repo, config, task, run_id)
+        journal = Journal.create(repo, s)
         s['runner_process'] = {'pid': os.getpid(), 'start': identity(os.getpid())}
         journal.save(s)
-        state = run_guarded(Runner(repo, journal, s))
+        runner = Runner(repo, journal, s)
+        runner.cleanup = cleanup
+        state = run_guarded(runner)
         if state['status'] == 'NEEDS_SUPERVISOR' and not state['tasks']:
             proposal = {'action': 'plan', 'snapshot': state['snapshot'],
                         'reason': 'Durch Supervisor prüfen: kohärentes einzelnes Arbeitspaket', 'packages': [task]}
@@ -232,16 +245,57 @@ def start(repo, args):
 def resume(repo, args):
     if os.environ.get('AGENT_DELIVERY_WORKER'):
         raise DeliveryError('Rekursive Delegation deaktiviert', 4)
-    journal = Journal(repo, args.run_id)
     with RepoLock(repo, args.run_id):
+        from .retention import CleanupBoundary, recover
+        recover(repo)
+        journal = Journal(repo, args.run_id)
         s = journal.load()
+        cleanup = CleanupBoundary(repo, args.run_id)
+        if not s.get('disk_pressure'):
+            cleanup.sweep()
+        journal.verify_receipts()
         if s['cwd'] != str(repo.root):
             raise DeliveryError('Resume muss im ursprünglichen Worktree erfolgen')
-        if s['status'] == 'CANCELLED' or (s['status'] == 'PASSED' and s['snapshot'] == snapshot(repo.root)):
-            emit(public_state(s)); return exit_status(s)
         if alive(s.get('active_process')):
             raise DeliveryError('BLOCKED: Agent noch aktiv', 5)
+        journal.reconcile_attempts(s)
+        if s['status'] == 'CANCELLED':
+            emit(public_state(s)); return exit_status(s)
         runner = Runner(repo, journal, s)
+        runner.cleanup = cleanup
+        selected_config = repo.config()[0] if args.use_current_config else s['config']
+        selected_prompts = ({role:(SKILL/'prompts'/(role.replace('_','-')+'.md')).read_text()
+                             for role in selected_config['roles']}
+                            if args.use_current_config else s['prompts'])
+        config_changed = selected_config != s['config'] or selected_prompts != s['prompts']
+        # The complete execution config participates in receipt identity,
+        # including budgets and repair limits. Identical adoption is a no-op.
+        requires_replan = config_changed
+        if journal.backend == 'json' and not runner.optimized():
+            # Existing JSON schedules allow limit-only adoption without losing
+            # the approved plan or phase. SQLite and optimized runs retain full
+            # execution identity binding, including these limits.
+            policies = []
+            for config in (s['config'], selected_config):
+                policy = copy.deepcopy(config)
+                policy.pop('budget', None)
+                policy.pop('repair', None)
+                policy['review'].pop('final_repair_max', None)
+                policy['verification'].setdefault('schedule', 'legacy')
+                policies.append(policy)
+            requires_replan = policies[0] != policies[1] or selected_prompts != s['prompts']
+        completion_invalidated = False
+        if s['status'] == 'PASSED' and s['snapshot'] == snapshot(repo.root) and not config_changed:
+            try:
+                # Resume accepts completion through the same predicate as the
+                # original finalization, even without an eligible reuse key.
+                runner.validate_completion()
+            except DeliveryError as exc:
+                completion_invalidated = True
+                journal.event('receipt_decision', reused=False,
+                              reason='completion-validation', detail=str(exc))
+            if not completion_invalidated:
+                emit(public_state(s)); return exit_status(s)
         previous_owner=copy.deepcopy(s.get('runner_process'))
         previous_status=s['status']
         def prepare():
@@ -251,7 +305,7 @@ def resume(repo, args):
             runner.reconcile_import()
             if s.get('reserved_seconds'):
                 s['seconds'] += s.pop('reserved_seconds')
-            invalidated = False
+            invalidated = completion_invalidated
             current = snapshot(repo.root)
             if current != s['snapshot'] or s.get('pending_import') or s.get('inflight_phase'):
                 s.update(snapshot=current, review_snapshot=None, final_snapshot=None, checks=[], sessions={},
@@ -259,15 +313,9 @@ def resume(repo, args):
                 s['brief']['snapshot'] = current
                 invalidated = True
             if args.use_current_config:
-                c, _ = repo.config()
-                previous_config = copy.deepcopy(s['config'])
-                next_config = copy.deepcopy(c)
-                for value in (previous_config, next_config):
-                    value.pop('budget', None)
-                    value.pop('repair', None)
-                    value.get('review', {}).pop('final_repair_max', None)
+                c = selected_config
                 s['cost_gap'] = s.get('cost_gap') or 'earlier attached supervisor usage is unmeasured'
-                prompts={role:(SKILL/'prompts'/(role.replace('_','-')+'.md')).read_text() for role in c['roles']}
+                prompts = selected_prompts
                 if prompts!=s['prompts']:
                     backup='prompt-backups/'+uuid.uuid4().hex+'.json'
                     atomic_json(journal.path/backup,s['prompts'])
@@ -276,7 +324,7 @@ def resume(repo, args):
                     invalidated=True
                 s['config'] = c; runner.c = c
                 runner.direct=c['execution'].get('mode','sandbox')=='direct'
-                invalidated = invalidated or previous_config != next_config
+                invalidated = invalidated or requires_replan
             for harness, version in list(s['versions'].items()):
                 actual = adapters.probe(harness)
                 if actual['version'] != version:
@@ -292,39 +340,78 @@ def resume(repo, args):
                                'CHECK' if s.get('final_context') else 'IMPLEMENT')
             elif s['status'] in ('INTERRUPTED', 'FAILED', 'BLOCKED', 'BUDGET_EXHAUSTED'):
                 runner.handoff('Unterbrochene Arbeit prüfen; kein blinder Neustart eines Schreibers', s.get('next_phase', 'IMPLEMENT'))
+            if args.use_current_config:
+                runner.save()
             runner.preflight()
             if args.decision:
                 runner.decision(read_json(args.decision))
         s['runner_process'] = {'pid': os.getpid(), 'start': identity(os.getpid())}
+        s.pop('retention_finalized', None)
         journal.save(s)
         state = run_guarded(runner,prepare=prepare)
         emit(public_state(state))
         return exit_status(state)
 
 
-def cancel(repo, args):
-    journal = Journal(repo, args.run_id)
+def stop_for_cancel(repo, run_id):
+    """Advisory process reads only: the runner may still own the repository lock.
+
+    Never publish into the run here. It may already be a deletion target.
+    SIGTERM checkpoints an active runner as INTERRUPTED; cancel commits CANCELLED
+    after acquiring its lock and revalidating the run.
+    """
+    from .retention import directory_identity
+    journal = Journal(repo, run_id)
+    target_identity = directory_identity(journal.path)
     s = journal.load()
     if s['status'] in ('PASSED', 'CANCELLED'):
-        emit(public_state(s)); return 0
+        return target_identity
     lock_path = repo.data / 'lock'
     owner = read_json(lock_path) if lock_path.exists() and lock_path.stat().st_size else None
-    atomic_json(journal.path / 'cancel-request.json', {'requested': True})
-    if owner and owner['run_id'] == args.run_id and alive(owner):
-        os.kill(owner['pid'], signal.SIGTERM)
+    runner = s.get('runner_process')
+    if (owner and owner['run_id'] == run_id and alive(owner) and runner and
+            all(owner.get(key) == runner.get(key) for key in ('pid', 'start'))):
+        try:
+            os.kill(owner['pid'], signal.SIGTERM)
+        except ProcessLookupError:
+            pass
         until = time.monotonic() + 5
         while alive(owner) and time.monotonic() < until:
             time.sleep(.05)
         if alive(owner):
             raise DeliveryError('BLOCKED: Runner beendet sich noch; erneut Status prüfen', 5)
     child = s.get('active_process')
-    if alive(child) and os.getpgid(child['pid']) == child['pid']:
-        os.killpg(child['pid'], signal.SIGTERM)
-        time.sleep(.1)
-        if alive(child):
-            os.killpg(child['pid'], signal.SIGKILL)
-    with RepoLock(repo, args.run_id):
+    try:
+        if alive(child) and os.getpgid(child['pid']) == child['pid']:
+            os.killpg(child['pid'], signal.SIGTERM)
+            time.sleep(.1)
+            if alive(child):
+                os.killpg(child['pid'], signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    return target_identity
+
+
+def cancel(repo, args):
+    from .retention import recover, directory_identity
+    with ExitStack() as stack:
+        expected = None
+        try:
+            stack.enter_context(RepoLock(repo, args.run_id))
+        except DeliveryError as exc:
+            if not str(exc).startswith('BLOCKED:'):
+                raise
+            expected = stop_for_cancel(repo, args.run_id)
+            # Nonblocking retry: a slow runner or maintenance still reports busy.
+            stack.enter_context(RepoLock(repo, args.run_id))
+        recover(repo)
+        journal = Journal(repo, args.run_id)
+        actual = directory_identity(journal.path)  # Reject symlink/replacement.
+        if expected is not None and actual != expected:
+            raise DeliveryError('RETENTION_IDENTITY: cancel target replaced; preserved', 5)
         s = journal.load()
+        if s['status'] in ('PASSED', 'CANCELLED'):
+            emit(public_state(s)); return 0
         s.update(status='CANCELLED', active_process=None, reason='Explizit abgebrochen')
         from .outcomes import publish, invalidate_completion
         invalidate_completion(journal); publish(journal,s)
@@ -375,11 +462,38 @@ def main(argv=None):
             return resume(repo, args)
         if args.command == 'cancel':
             return cancel(repo, args)
+        if args.command == 'maintenance':
+            from .retention import inventory, accounting, sweep, finalize
+            if min(args.keep_success, args.keep_failed) < 0:
+                raise DeliveryError('retention counts must be nonnegative')
+            if not (repo.data / 'lock').exists() and args.operation == 'preview':
+                emit({'status':'initialization-required'}); return 0
+            try:
+                with RepoLock(repo, 'maintenance', read_only=args.operation == 'preview'):
+                    if args.operation == 'cleanup':
+                        deleted = sweep(repo, keep_success=args.keep_success, keep_failed=args.keep_failed)
+                    elif args.operation == 'finalize':
+                        if not args.run_id:
+                            raise DeliveryError('finalize requires run_id')
+                        from .retention import recover
+                        recover(repo)
+                        finalize(repo, args.run_id)
+                    view = inventory(repo, keep_success=args.keep_success, keep_failed=args.keep_failed)
+                    view['usage'] = accounting(repo, view)
+                    if args.operation == 'cleanup': view['deleted'] = deleted
+                    emit(view)
+            except DeliveryError as exc:
+                if str(exc).startswith('BLOCKED:'):
+                    emit({'status':'busy', 'reason':str(exc)}); return 5
+                if args.operation == 'preview':
+                    emit({'status':'unavailable', 'reason':str(exc)}); return 5
+                raise
+            return 0
         if args.command == 'status':
             if args.run_id:
                 journal = Journal(repo, args.run_id)
             else:
-                runs = sorted((repo.data / 'runs').glob('*/state.json'), key=lambda p: p.stat().st_mtime)
+                runs = sorted(set((repo.data / 'runs').glob('*/state.json')) | set((repo.data / 'runs').glob('*/backend.json')), key=lambda p: p.stat().st_mtime)
                 if not runs:
                     raise DeliveryError('Keine Läufe vorhanden')
                 journal = Journal(repo, runs[-1].parent.name)
@@ -389,9 +503,29 @@ def main(argv=None):
                 owner=state.get('runner_process')
                 public['runner_alive']=alive(owner)
                 public['child_alive']=alive(state.get('active_process'))
-                progress=journal.path/'progress.json'
-                if progress.exists(): public['progress']=read_json(progress)
-                public['outcome_available']=(journal.path/'outcome.json').exists()
+                public['outcome_available'] = None  # Unknown until artifact lock is acquired.
+                from .progress import live_progress
+                progress = live_progress(repo, state)
+                if progress:
+                    public['progress'] = progress
+                    for key in ('seconds', 'subphase', 'active_role', 'active_check', 'last_output_time',
+                                'gate_invocations', 'reuse_count', 'outstanding_checks'):
+                        public[key] = progress.get(key)
+                    public['child_alive'] = alive(progress.get('child'))
+                # Artifact readers use the same non-mutating lock as preview.
+                try:
+                    with RepoLock(repo, 'status', read_only=True):
+                        progress=journal.path/'progress.json'
+                        if 'progress' not in public and progress.exists(): public['progress']=read_json(progress)
+                        public['outcome_available']=(journal.path/'outcome.json').exists()
+                        from .retention import inventory, accounting
+                        view = inventory(repo)
+                        public['retention'] = {**view, 'usage':accounting(repo, view)}
+                except FileNotFoundError:
+                    public['artifact_access'] = 'initialization-required'
+                except DeliveryError as exc:
+                    if not str(exc).startswith('BLOCKED:'): raise
+                    public['artifact_access'] = 'busy'
                 if owner and not alive(owner) and state['status'] not in ('PASSED','FAILED','BLOCKED','BUDGET_EXHAUSTED','CANCELLED','INTERRUPTED') and not (state['status']=='NEEDS_SUPERVISOR'):
                     public['ownership']='LOST'
                 emit(public)
@@ -426,14 +560,18 @@ def live_probe(repo, args):
             'check_ids': [], 'base_snapshot': snapshot(repo.root), 'max_minutes': 1, 'premium_exception_reason': None}
     run_id = 'smoke-' + uuid.uuid4().hex
     with RepoLock(repo, run_id):
-        journal = Journal(repo, run_id)
         state = new_state(repo, config, task, run_id)
+        journal = Journal.create(repo, state)
         runner = Runner(repo, journal, state)
         if not runner.direct and not runner.sandbox.probe():
             raise DeliveryError('RESOURCE_UNAVAILABLE: Sandbox fehlt', 4)
         journal.save(state)
-        report = runner.invoke('reviewer', task)
-        ok = runner.approved(report, task)
+        try:
+            report = runner.invoke('reviewer', task)
+            ok = runner.approved(report, task)
+        except DeliveryError as exc:
+            runner.fail(exc)
+            raise
         runner.transition('PASSED' if ok else 'FAILED', 'Live-Smoke, keine Qualitätsfreigabe eines Changes')
         emit({'run_id': run_id, 'report': report, 'model': resource['model_id'], 'usage': state['known_cost'], 'cost_unknown': state['unknown_cost_calls']})
         if ok:

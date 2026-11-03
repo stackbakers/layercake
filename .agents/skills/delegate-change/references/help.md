@@ -351,3 +351,249 @@ Gespeicherte Attached-Läufe verlieren beim Laden lediglich die entfallenen
 Supervisorfelder. Budgets, Berechtigungen und Zähler bleiben erhalten. Vor dem
 ersten Überschreiben liegt ihr Original unter
 `migration-backups/attached-config-state.json` im privaten Run-Verzeichnis.
+
+## Whole-run retention and disk reserve
+
+`agent-delivery maintenance preview` reports eligibility, protection reasons,
+allocated evidence/work/cache bytes, protected metadata, free space and the reserve.
+It acquires the repository lock without writing its metadata. Missing initialization,
+pending deletion, a rollback journal, unknown schemas or unavailable storage are
+reported without initialization, migration, recovery or deletion. A held lock or
+live orphaned worker reports busy. Metadata-only status remains available while
+execution holds the lock; artifact access reports busy.
+
+`agent-delivery maintenance cleanup` recovers pending deletion intents first and
+then deletes only whole eligible SQLite run directories. Defaults retain the latest
+two successful and five explicitly finalized unsuccessful eligible runs. Preview
+and cleanup accept `--keep-success N --keep-failed N` (nonnegative); these overrides
+apply to that invocation. Automatic lifecycle sweeps use the defaults. Each sweep
+selects at most 16 whole runs; another explicit invocation can handle any remainder.
+
+The runner records explicit finalization on successful validated completion.
+It still protects the active run and any living runner/child. Failure or cancellation
+alone never declares a run disposable. After resolving all pending imports,
+uncertain attempts, candidate work and recovery obligations, explicitly declare a
+failed/cancelled run disposable with `agent-delivery maintenance finalize RUN`.
+Finalization refuses living processes, pins and unfinished/recoverable work.
+Runs with `pin`/`pinned`, active dependencies or recovery obligations remain protected.
+Legacy JSON and unknown directories are always protected; there is no live migration.
+Resuming a finalized retained run clears its finalization before new work.
+
+Deletion permanently removes the entire run, including source copies, worker homes,
+full reports and receipts. A compact database tombstone/audit survives outside the
+directory; deleted runs cannot resume or supply reusable receipts. Matching report
+bytes in different runs remain independent files. Accounting uses allocated bytes
+where available, counts hard links once, and includes the protected database,
+journal, backups and other repository-private recovery metadata. Moving files earns
+no reclamation credit; deletion records observed free-space changes only.
+
+Execution, artifact readers and maintenance share the same repository lock. Intent
+and unavailability commit before deletion; no SQL transaction spans file removal.
+Interrupted deletion reconciles the recorded directory identity idempotently before
+affected operations continue. Replaced directories/symlinks are preserved and block
+recovery; an operator must reconcile the mismatch offline. SQL rollback cannot
+restore removed files. Do not remove tombstones or retry using an older binary.
+Mutating entry points allow SQLite's normal hot-journal rollback only after
+acquiring the repository lock, before probing the previous owner or reading intents.
+Preview reports recovery-required without opening that database. Deletion can
+restore owner permissions on owned read-only directories through identity-checked
+directory descriptors; symlink targets and replacement resources remain untouched.
+
+Cancel acquires the same lock and reconciles deletion intents before publishing
+anything in a run directory. It never creates a cancellation request in an unlocked
+target. If a runner owns the lock, cancel signals only its identified process and
+waits at most five seconds before reporting busy. The signal checkpoints the run
+as INTERRUPTED; after lock acquisition cancel reloads and publishes CANCELLED.
+If the runner is still stopping, explicitly retry cancel. Orphaned owned worker
+groups can also be stopped before retrying the lock. Deleted/unavailable runs and
+replaced directories are rejected without recreating them.
+
+Before a new run, worker copy or check allocation, the destination filesystem must
+have `max(10 GiB, 10% of capacity)` free. Set the explicit nonnegative byte override
+`AGENT_DELIVERY_RESERVE_BYTES` for smaller filesystems; status/preview show its
+effective value. One eligible sweep and remeasurement are allowed before a disk
+pressure blocker; allocation does not launch while the reserve remains unmet.
+Restore space and explicitly resume to recheck, preserving budgets and supervision.
+The blocked error transition does not start a second sweep; ordinary phase cleanup
+stays suppressed while the persisted disk-pressure blocker awaits a reserve recheck.
+Lifecycle cleanup is considered at startup/resume, phase completion and termination.
+There is no periodic cleanup during a long check. A growing active check may still
+exhaust storage: its failure/evidence and uncertain recovery state remain protected.
+Shared/external caches (including external backups) are outside deletion scope;
+their size is not measured by run accounting and their consumption can still block
+allocation. No external cleanup adapter or service change is performed.
+
+Focused fixtures: `python3 -m unittest discover -s tests -p test_agent_delivery_retention.py -v`.
+
+## New-run SQLite persistence
+
+New `run` and live-smoke runs use a private `state.sqlite3` in the resolved
+Git-common-dir's `agent-delivery/` directory, outside individual run directories.
+`runs/RUN/backend.json` selects SQLite immutably. Existing unmarked JSON runs keep
+their JSON backend, configuration, counters and verification schedule. There is no
+live migration or backend switch. `state.json`, `outcome.json`, and completion files
+for SQLite runs are diagnostic exports; editing or restoring these exports does
+not restore state. Missing/corrupt metadata, unknown schemas, lock/full-disk errors,
+and missing SQLite markers block dependent actions without JSON fallback or reset.
+Older runner binaries are unsupported for SQLite runs: do not use them to read,
+resume, or cancel these runs, even when a diagnostic `state.json` exists.
+
+An unmarked JSON run continues unchanged when no SQLite database exists, or a
+readable database confirms that it contains no matching run ID. If a database
+exists but is corrupt or inaccessible, an unmarked JSON file without a
+`state_backend` field cannot safely establish whether it is legacy state or a
+SQLite export. This ambiguous identity blocks with `STORAGE_FAILED`, preserving
+the JSON, database and consumed budgets. Restore safe access or reconcile the
+metadata offline before retrying; do not remove the database or marker to force
+JSON fallback. No identity registry or automatic migration is performed.
+
+SQLite uses short explicit transactions, foreign keys, expected revisions,
+rollback journals (`DELETE`) and `synchronous=FULL`; the repository/process lock
+still serializes execution. Linux local ext2/3/4, XFS, Btrfs, F2FS, ZFS, tmpfs and
+container overlay mounts are supported. Overlay backing storage must itself be a
+reliable local filesystem. Network/FUSE/unknown mounts are rejected. tmpfs is
+volatile across machine restarts. Operators must provide reliable filesystem
+locking, fsync, and durable backing hardware; mount detection cannot prove these
+properties, including overlay backing storage. Never put the private metadata on
+NFS/SMB or synchronize a live database with a file-sync service.
+
+Before each worker/check, its identity and maximum duration are reserved durably.
+Calls and unknown cost are charged before worker launch. Evidence stays local to
+`runs/RUN/evidence/ATTEMPT/`, with byte hashes. Successful receipts, observed
+execution results, review bindings and the next stage commit together after files
+and directories have been flushed and hashes validated. Interrupted/unpublished
+attempts remain protected; resume charges their full reserved wall time once,
+keeps call/unknown-cost charges, and verifies committed receipt artifacts. This
+may overcount uncertain elapsed time rather than silently refunding usage. Missing
+or altered evidence blocks resume for explicit reconciliation. No receipt reuse,
+optimized scheduling or automatic deletion is introduced by this persistence step.
+
+Observed worker failures (including nonzero exits, timeouts, provider errors and
+rejected reports) publish a failed attempt with the corresponding state transition
+and run outcome, including through the live-smoke entry point, without a success
+receipt. Resume does not charge their timeout reservation again.
+If execution or its publication remains uncertain, conservative reconciliation
+still charges the reservation once and protects the unfinished run.
+
+Configuration rollback is `agent-delivery resume RUN --use-current-config` after
+explicitly restoring the approved project/local configuration. This changes the
+configuration, never historical consumption, attempts or evidence. Approved config
+snapshots remain in SQLite. Database restore is separate offline disaster recovery:
+stop all runners/children, preserve the database and rollback journal plus run
+artifacts, and reconcile actual processes, imports, attempts and external changes
+before resuming. Never replace a live database or delete its journal to bypass an
+error. If initialization was interrupted, retain the marker and partial metadata
+for diagnosis; do not turn the run into a JSON run.
+
+For a consistent private backup, use the existing Python module with the repository
+lock held (the destination must not exist). Include all retained run directories
+in the same quiescent backup; a database-only backup does not preserve evidence:
+
+```python
+from delivery.config import Repository
+from delivery.storage import RepoLock
+from delivery.sqlite_store import SQLiteStore
+
+repo = Repository()
+with RepoLock(repo, 'backup'):
+    SQLiteStore(repo.data).backup('/private/offline/state-backup.sqlite3')
+```
+
+The `delivery` module is on `PYTHONPATH` when using the skill's `scripts/` directory.
+The focused fixture regressions exercise this backup API, configuration rollback,
+legacy JSON authority, schema/lock/storage errors, pre/post-commit crashes,
+idempotent publication, uncertain budgets, and altered/missing artifacts:
+
+```sh
+python3 -m unittest tests.test_agent_delivery_sqlite -v
+```
+
+### Verification schedules and same-run receipts
+
+`verification.schedule` accepts `legacy` and `optimized`. Missing values and
+existing configurations retain `legacy`. Interactive first configuration proposes
+`optimized`; select it explicitly for file-based setup with
+`agent-delivery config set verification.schedule '"optimized"'`. Existing runs keep
+their frozen configuration unless explicitly resumed with `--use-current-config`;
+consumed budgets and repair counters never rewind.
+
+In `optimized`, checks without `phases` run only in FINAL_VERIFY, after package
+review and the independent integrated candidate review. Explicit `package`,
+`pre_final_review`, and `final_verify` phases remain execution obligations. Thus a
+clean default gate executes once, without an acknowledgement model call. Repairs
+return through focused checks and independent review before a new release gate.
+Failed final gates pass their check results and retained evidence paths into the
+repair assignment, using the same feedback mechanism as earlier check phases.
+A required post-gate review is represented by an explicit `pre_final_review`
+execution before the integrated review; a separately declared `final_verify`
+execution remains fresh after that review. Do not remove existing phase obligations
+to obtain a lower invocation count. Progress/status expose `gate_invocations`
+(number of actual final-phase check launches), `reuse_count`, and
+`outstanding_checks`; the attached caller remains the sole supervisor.
+
+Checks are non-reusable by default. A narrowly eligible example is:
+
+```json
+"reuse": {
+  "enabled": true,
+  "complete": true,
+  "external": false,
+  "secret_dependent": false,
+  "policy_version": "local-stdlib-fixture-v1",
+  "inputs": ["ignored-fixture-input.txt"],
+  "toolchain": ["/absolute/approved/toolchain-directory"],
+  "coverage": ["full-fixture"],
+  "max_age_seconds": 300,
+  "fresh_phases": []
+}
+```
+
+This is an approved declaration of the **complete** consumed boundary, not an
+inference from Git enumeration or a model report. Include all dependencies,
+interpreter libraries, configuration and environment-dependent files in measured
+`toolchain` paths or repository `inputs`. Both use the same recursive measurement
+of structure, empty subdirectories, file bytes and permissions. Declared repository
+inputs are copied into the executor workspace with that structure and permissions.
+Enumeration errors, including execute-only directories whose known files remain
+readable, invalidate the entire measurement rather than describing a partial tree.
+They prevent reuse and invalidate previously measured completion identities;
+unavailable declared repository inputs block execution and completion.
+In direct mode, dependency preparation replaces an already copied `node_modules`
+tree from the checkout, preserving the existing workspace-link handling and
+removing stale destination entries. Read-only directory permissions are relaxed
+only in the disposable private tree being removed; the replacement preserves the
+checkout's original modes and contents. The original dependency tree is never
+made writable or deleted. Declare the complete consumed dependency tree
+to include it in the measured boundary.
+Toolchain directory permission changes invalidate reuse and completion acceptance;
+changes during execution fail verification. Missing files,
+symlinks, unmeasured brokers, external services and secret-dependent state prevent
+reuse. Unknown boundaries must leave reuse disabled. Environment values are hashed
+privately, never exported as receipt fields; secret-bearing environments prevent
+reuse. The complete effective config and check definition participate in the key.
+Reuse is limited to committed successful SQLite receipts in the same run and same
+phase, exact coverage, intact artifacts and a known nonnegative age within the
+explicit maximum. `fresh_phases` always execute. Machine-readable receipt decisions
+are recorded as `receipt_decision` events. Models and acceptance flags cannot
+change this predicate; focused coverage cannot satisfy release coverage.
+Candidate search uses a stable attempt order and skips invalid or different-phase
+receipts while looking for an eligible one. Completion revalidates the exact
+receipt used, including its age at completion after subsequent checks finish.
+An explicit `max_age_seconds` also bounds every retained check's evidence at
+completion, including first executions and checks with reuse disabled. An expired,
+missing, future-dated or non-finite timestamp refuses completion; a later slow
+check cannot make earlier expired evidence acceptable. Without an explicit age
+limit no additional age requirement is imposed on newly executed evidence.
+Resuming a `PASSED` run uses that same completion validation, including explicit
+age limits when reuse is disabled or no complete identity can be measured. Expired
+evidence reopens supervision; it cannot return a cached successful completion.
+
+Finish source edits, checkboxes and evidence links before the gate. Input mutation
+in the check workspace or concurrent checkout mutation refuses success. Completion
+retains and validates optimized check bindings from every configured phase against
+the delivered inputs and the integrated review, including earlier focused checks.
+An input change between a focused check and that review still invalidates the check.
+Completion metadata stays in the private run directory outside source inputs.
+There are no semantic bookkeeping exemptions, affected-input closures, leases, environment
+epochs, cross-run reuse or shared artifact caches. If a check consumes runtime
+metadata, declare that input completely or leave it non-reusable.

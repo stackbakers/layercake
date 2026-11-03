@@ -32,6 +32,13 @@ def publish(journal,state):
              'recovery':state.get('recovery',{}),'seconds':state['seconds'],'budget':state['config']['budget'],
              'unknown_cost_calls':state['unknown_cost_calls'],'cost_gap':state.get('cost_gap'),
              'next_action':next_action}
-    atomic_json(journal.path/'outcome.json',outcome)
-    atomic_json(journal.path/'outcomes'/(generation+'.json'),outcome)
+    if journal.backend == 'sqlite':
+        journal.pending_outcome = outcome
+    else:
+        export(journal, outcome)
     return generation
+
+
+def export(journal, outcome):
+    atomic_json(journal.path/'outcome.json', outcome)
+    atomic_json(journal.path/'outcomes'/(outcome['generation']+'.json'), outcome)

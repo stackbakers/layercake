@@ -148,3 +148,62 @@ def collect_reports(source, attempt, declared, limit=128*1024*1024):
     record={'files':entries,'bytes':total,'incomplete':bool(errors),'errors':errors}
     atomic_json(attempt/'reports.json',record)
     return record
+
+
+def durable_artifacts(run_path, paths):
+    """Seal run-local evidence before its metadata transaction; reject links/mutation."""
+    from .sqlite_store import sync_directory
+    run_path = Path(run_path)
+    entries = []
+    directories = {run_path, run_path.parent}
+    for relative in paths:
+        relative = Path(relative)
+        if relative.is_absolute() or '..' in relative.parts:
+            raise DeliveryError('EVIDENCE_INVALID: unsafe artifact path', 5)
+        current = run_path
+        for part in relative.parts:
+            current = current / part
+            if current.is_symlink():
+                raise DeliveryError('EVIDENCE_INVALID: symlink artifact', 5)
+        candidates = list(current.rglob('*')) if current.is_dir() else [current]
+        for path in candidates:
+            if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                raise DeliveryError('EVIDENCE_INVALID: missing or special artifact', 5)
+            directories.update(path.parents)
+            if path.is_dir():
+                directories.add(path)
+                continue
+            with path.open('rb') as stream:
+                digest = hashlib.sha256(stream.read()).hexdigest()
+                os.fsync(stream.fileno())
+            entries.append({'path': path.relative_to(run_path).as_posix(), 'sha256': digest})
+        # Validate the executor's original stream/report hashes, not just current bytes.
+        if current.is_dir() and (current/'manifest.json').exists():
+            from .config import read_json
+            manifest = read_json(current/'manifest.json')
+            for entry in manifest['streams'].values():
+                if hashlib.sha256((current/entry['path']).read_bytes()).hexdigest() != entry['sha256']:
+                    raise DeliveryError('EVIDENCE_INVALID: stream hash mismatch', 5)
+            if (current/'reports.json').exists():
+                for entry in read_json(current/'reports.json')['files']:
+                    if hashlib.sha256((current/entry['path']).read_bytes()).hexdigest() != entry['sha256']:
+                        raise DeliveryError('EVIDENCE_INVALID: report hash mismatch', 5)
+    for directory in sorted(directories, key=lambda p: len(p.parts), reverse=True):
+        if directory == run_path.parent or directory.is_relative_to(run_path):
+            sync_directory(directory)
+    return sorted(entries, key=lambda entry: entry['path'])
+
+
+def verify_artifacts(run_path, entries):
+    run_path = Path(run_path)
+    for entry in entries:
+        relative = Path(entry['path'])
+        if relative.is_absolute() or '..' in relative.parts:
+            raise DeliveryError('EVIDENCE_INVALID: unsafe receipt path', 5)
+        path = run_path
+        for part in relative.parts:
+            path = path/part
+            if path.is_symlink():
+                raise DeliveryError('EVIDENCE_INVALID: receipt symlink', 5)
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != entry['sha256']:
+            raise DeliveryError('EVIDENCE_INVALID: missing or altered receipt artifact', 5)

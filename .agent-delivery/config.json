@@ -99,7 +99,7 @@
   "review": {
     "final_required": true,
     "prefer_other_provider": true,
-    "final_repair_max": 1,
+    "final_repair_max": 4,
     "independent_recheck_after_repair": true
   },
   "budget": {
@@ -107,7 +107,7 @@
     "max_calls": 96,
     "max_wall_minutes": 480,
     "max_call_minutes": 15,
-    "final_reserve_calls": 3,
+    "final_reserve_calls": 9,
     "final_reserve_minutes": 20,
     "max_cost": null,
     "final_reserve_cost": null,

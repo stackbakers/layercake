@@ -68,16 +68,27 @@ class ProjectConfigTests(unittest.TestCase):
             commands = {'build': ['build', 'actual-dev'], 'stop': ['stop', 'actual-dev'],
                 'rebuild': ['build', '--no-cache', 'actual-dev'],
                 'down': ['down'], 'config': ['config', '--quiet'],
-                'shell': ['exec', '-e', 'TERM=test', 'actual-dev', 'bash', '-l'],
-                'tmux': ['exec', '-e', 'TERM=test', 'actual-dev', 'tmux', '-u', 'new-session', '-A', '-s', 'docker']}
+                'shell': ['exec', '-e', 'TERM=test', '-e', 'VTE_VERSION=1234',
+                    '-e', 'DISPLAY=:7', '-e', 'COLORTERM=truecolor', 'actual-dev', 'bash', '-l'],
+                'tmux': ['exec', '-e', 'TERM=test', '-e', 'VTE_VERSION=1234',
+                    '-e', 'DISPLAY=:7', '-e', 'COLORTERM=truecolor',
+                    'actual-dev', 'tmux', '-u', 'new-session', '-A', '-s', 'docker']}
             for action, command in commands.items():
-                with self.subTest(action=action), patch.object(dev, 'ROOT', root), \
-                        patch('sys.argv', ['dev-container.py', action]), \
-                        patch.dict(os.environ, {'TERM': 'test', 'CONTAINER_SHELL': 'bash -l', 'TMUX': 'tmux -u'}), \
-                        patch.object(dev, 'run') as run:
-                    dev.main()
-                    self.assertEqual(run.call_args.args, (*dev.DOCKER, 'compose',
-                        '-f', str(root / 'base.yml'), '-f', str(root / 'override.yml'), *command))
+                for timezone in (None, '', 'Etc/UTC'):
+                    environment = {'TERM': 'test', 'VTE_VERSION': '1234', 'DISPLAY': ':7',
+                        'COLORTERM': 'host-value', 'CONTAINER_SHELL': 'bash -l', 'TMUX': 'tmux -u'}
+                    if timezone is not None:
+                        environment['TZ'] = timezone
+                    expected_command = command
+                    if timezone and action in ('shell', 'tmux'):
+                        expected_command = ['exec', '-e', 'TZ=Etc/UTC', *command[1:]]
+                    with self.subTest(action=action, timezone=timezone), patch.object(dev, 'ROOT', root), \
+                            patch('sys.argv', ['dev-container.py', action]), \
+                            patch.dict(os.environ, environment, clear=True), \
+                            patch.object(dev, 'run') as run:
+                        dev.main()
+                        self.assertEqual(run.call_args.args, (*dev.DOCKER, 'compose',
+                            '-f', str(root / 'base.yml'), '-f', str(root / 'override.yml'), *expected_command))
 
     def test_make_and_engine_commands_share_docker_prefix(self):
         with patch.dict(os.environ, {'DOCKER_CMD': 'docker --context "local context"'}):
