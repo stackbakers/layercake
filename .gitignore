@@ -19,3 +19,4 @@ test-results/
 .run/
 
 /.agent-delivery/config.local.json
+/.agent-delivery/telegram.env

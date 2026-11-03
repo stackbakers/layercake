@@ -25,6 +25,8 @@ services:
     env_file:
       - path: ${HOME}/.config/dsh/key.env
         required: false
+      - path: .agent-delivery/telegram.env
+        required: false
     environment:
       TZ: ${TZ:-Europe/Berlin}
       SSH_AUTH_SOCK: /run/host-ssh-agent
