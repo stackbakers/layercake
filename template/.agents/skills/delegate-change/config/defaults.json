@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "configured": false,
+  "language": "de",
+  "selection": {
+    "objective": "cost_first",
+    "prefer_native_harness": true
+  },
+  "roles": {
+    "implementer": {
+      "candidates": [],
+      "fresh_context": false
+    },
+    "reviewer": {
+      "candidates": [],
+      "fresh_context": true
+    },
+    "specialist": {
+      "candidates": [],
+      "fresh_context": false
+    },
+    "final_reviewer": {
+      "candidates": [],
+      "fresh_context": true
+    }
+  },
+  "resources": [],
+  "execution": {
+    "max_parallel_agents": 2,
+    "max_writers_per_workspace": 1,
+    "allow_worker_delegation": false,
+    "allow_parallel_writers_in_worktrees": false,
+    "mode": "sandbox"
+  },
+  "repair": {
+    "regular_soft": 3,
+    "regular_hard": 10,
+    "escalated_soft": 2,
+    "escalated_hard": 5,
+    "stagnation_attempts": 2,
+    "max_total": 15
+  },
+  "premium_implementation": {
+    "policy": "exception_only",
+    "max_calls": 1,
+    "max_minutes_per_call": 10,
+    "require_reason": true
+  },
+  "review": {
+    "final_required": true,
+    "prefer_other_provider": true,
+    "final_repair_max": 1,
+    "independent_recheck_after_repair": true
+  },
+  "budget": {
+    "mode": "calls_and_time",
+    "max_calls": 24,
+    "max_wall_minutes": 120,
+    "max_call_minutes": 15,
+    "final_reserve_calls": 3,
+    "final_reserve_minutes": 20,
+    "max_cost": null,
+    "final_reserve_cost": null,
+    "currency": "USD"
+  },
+  "verification": {
+    "checks": [],
+    "no_checks_reason": null,
+    "broker": null,
+    "schedule": "legacy"
+  },
+  "permissions": {
+    "commit": false,
+    "push": false,
+    "merge": false,
+    "deploy": false
+  },
+  "learning": {
+    "enabled": true,
+    "max_observations": 100,
+    "rewrite_skill": false
+  },
+  "recovery": {
+    "per_boundary": 2,
+    "max_total": 8,
+    "backoff_seconds": 1
+  }
+}

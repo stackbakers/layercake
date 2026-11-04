@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'.agents/skills/delegate-change/scripts'))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'template/.agents/skills/delegate-change/scripts'))
 from delivery.process import execute
 from delivery.evidence import Evidence
 

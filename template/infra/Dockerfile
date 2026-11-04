@@ -65,6 +65,12 @@ RUN apt-get update \
     zsh \
     && rm -rf /var/lib/apt/lists/*
 
+# Project-owned package extension; no edits to this Dockerfile are needed.
+COPY project/packages.txt /tmp/project-packages.txt
+RUN apt-get update \
+    && sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' /tmp/project-packages.txt | xargs -r apt-get install -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* /tmp/project-packages.txt
+
 COPY --chmod=0755 infra/entrypoint.sh /usr/local/bin/dev-entrypoint
 COPY --chmod=0755 infra/docker-session.sh /usr/local/libexec/docker-session
 

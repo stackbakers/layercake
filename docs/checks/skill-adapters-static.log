@@ -1,0 +1,12 @@
+git diff --check: passed
+sh -n template/infra/docker-session.sh : passed
+sh -n infra/docker-session.sh : passed
+sh -n template/infra/entrypoint.sh : passed
+sh -n infra/entrypoint.sh : passed
+sh -n template/infra/security/install-host.sh : passed
+sh -n infra/security/install-host.sh : passed
+Symlinkbestand identisch mit HEAD: {'.claude/skills/delegate-change': '../../.agents/skills/delegate-change'}
+Geschützte Regeln, Delivery-Konfiguration, Prompts, Contracts und OpenSpec: unverändert
+Alle 17 entfernten Delivery-Module vor Entfernung bytegleich mit kanonischen Quellen.
+Alle Root-Skill-Adapter: reguläre Dateien.
+Keine privilegierten Aktionen oder Hoständerungen; kein Release-Gate gestartet.

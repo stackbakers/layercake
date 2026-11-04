@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / '.agents/skills/delegate-change/scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.agents/skills/delegate-change/scripts'))
 from delivery.dialog import Mailbox, Telegram, incoming, flush, wait, command
 from delivery.config import DeliveryError, atomic_json, read_json
 from delivery.cli import parser
@@ -937,7 +937,7 @@ class DialogProcessTests(unittest.TestCase):
         import select
         import subprocess
 
-        scripts = Path(__file__).resolve().parents[1] / '.agents/skills/delegate-change/scripts'
+        scripts = Path(__file__).resolve().parents[1] / 'template/.agents/skills/delegate-change/scripts'
         child = '''
 import sys
 from pathlib import Path
@@ -993,7 +993,7 @@ dialog.command(repo, parser().parse_args(["dialog", operation, key, "--session",
         import json
         import re
         import subprocess
-        script = Path(__file__).resolve().parents[1] / '.agents/skills/delegate-change/scripts/agent-delivery'
+        script = Path(__file__).resolve().parents[1] / 'template/.agents/skills/delegate-change/scripts/agent-delivery'
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             subprocess.run(['git', 'init', '-q', str(root)], check=True)
@@ -1061,7 +1061,7 @@ dialog.command(repo, parser().parse_args(["dialog", operation, key, "--session",
             run('close', '--session', unbound)
 
     def test_prompt_contract(self):
-        root = Path(__file__).resolve().parents[1] / '.agents/skills/delegate-change'
+        root = Path(__file__).resolve().parents[1] / 'template/.agents/skills/delegate-change'
         for file in ('prompts/supervisor.md', 'SKILL.md'):
             text = (root / file).read_text()
             self.assertIn('Nach Resume dieselbe SESSION-ID wiederverwenden', text)

@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / ".agents/skills/provision-vm/scripts/provision-vm.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "template/.agents/skills/provision-vm/scripts/provision-vm.py"
 spec = importlib.util.spec_from_file_location("provision_vm", SCRIPT)
 vm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vm)

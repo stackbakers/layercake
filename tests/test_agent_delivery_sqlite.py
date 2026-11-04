@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'.agents/skills/delegate-change/scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'template/.agents/skills/delegate-change/scripts'))
 from delivery.config import DeliveryError, atomic_json
 from delivery.storage import Journal
 from delivery.evidence import Evidence, verify_artifacts

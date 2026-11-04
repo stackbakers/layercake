@@ -13,7 +13,7 @@ import time
 import unittest
 
 
-SOURCE = Path(__file__).resolve().parents[1] / "infra/docker-session.sh"
+SOURCE = Path(__file__).resolve().parents[1] / "template/infra/docker-session.sh"
 
 
 class SessionTests(unittest.TestCase):

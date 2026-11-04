@@ -1,0 +1,39 @@
+services:
+  devenv-template:
+    image: ${COMPOSE_PROJECT_NAME:?Run make init to set a project name}:latest
+    container_name: ${COMPOSE_PROJECT_NAME:?Run make init to set a project name}
+    build:
+      context: .
+      dockerfile: infra/Dockerfile
+      args:
+        CORE_IMAGE: ${CORE_IMAGE:-devenv/core:latest}
+        USER_NAME: ${USER_NAME:-vscode}
+    volumes:
+      - home:${USER_HOME:-/home/vscode}
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      - ${SSH_AUTH_SOCK}:/run/host-ssh-agent:ro
+      - type: bind
+        source: .
+        target: /workspace
+      - type: bind
+        source: ${DOCKER_SOCKET_PATH:-/var/run/docker.sock}
+        target: /var/run/docker-host.sock
+        bind:
+          create_host_path: false
+    entrypoint: ["sudo", "-n", "-E", "/usr/local/libexec/docker-session"]
+    # Optional DSH credentials from the host; see README for setup.
+    env_file:
+      - path: ${HOME}/.config/dsh/key.env
+        required: false
+      - path: .agent-delivery/telegram.env
+        required: false
+    environment:
+      TZ: ${TZ:-Europe/Berlin}
+      SSH_AUTH_SOCK: /run/host-ssh-agent
+      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:?Run make init to set a project name}
+    working_dir: /workspace
+    init: true
+    command: ["sleep", "infinity"]
+
+volumes:
+  home:

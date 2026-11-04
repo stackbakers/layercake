@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1] / "template"
 
 
 class InitTests(unittest.TestCase):
@@ -15,9 +15,9 @@ class InitTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        for name in ('Makefile', '.env.example', 'docker-compose.yml',
+        for name in ('Makefile', 'infra/devenv.mk', '.env.example', 'docker-compose.yml',
                      'infra/project_config.py', 'infra/dev-container.py',
-                     'infra/security/prepare.py', 'infra/security/engine-container.py',
+                     'infra/interactive_env.py', 'infra/security/prepare.py', 'infra/security/engine-container.py',
                      '.devcontainer/devcontainer.json'):
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)

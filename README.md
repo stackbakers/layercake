@@ -1,3 +1,17 @@
+# Entwicklung der Umgebungsvorlage
+
+Dieses Root ist das Entwicklungsrepository und **keine kopierbare Projektvorlage**.
+Die freigegebenen Projektdateien stehen unter [template/](template/README.md).
+Dateigrenzen und Prüfnachweise: [Inventar](docs/template-boundary.md).
+Root-OpenSpec, Tests, requirements-dev.txt und .agent-delivery bleiben Entwicklung.
+Root-bootstrap installiert nur die Entwicklungsabhängigkeiten. Die Root-Adapter
+verwenden die kanonischen Laufzeitquellen unter template/; der Root-Compose-Build
+verwendet template/ als Kontext und bindet den Entwicklungsworkspace ein.
+
+Die folgenden Betriebsdetails beschreiben den bisherigen Entwicklungsbetrieb.
+Für neue Projekte gelten die Anleitung und Erweiterungspunkte in template/README.md.
+Ein konsumierbares Release folgt erst nach den separaten Release-/Update-Changes.
+
 # Entwicklungsumgebung als Template
 
 Generische Entwicklungsumgebung mit Docker, VS Code Dev Containers, Coding-Agenten,
@@ -10,7 +24,7 @@ Projektnamen setzen und bei Bedarf `CORE_IMAGE`, Benutzer und Home-Pfad anpassen
 
 `make up` und VS Code verwenden dieselbe Compose-Konfiguration mit Docker-Zugriff
 über den Socket-Proxy. Der Start benötigt die
-[Host-Sandbox-Einrichtung](infra/security/README.md).
+[Host-Sandbox-Einrichtung](template/infra/security/README.md).
 
 ## Voraussetzungen
 
@@ -19,7 +33,7 @@ zusätzlich **Dev Containers**. Docker-Builds und Container-Verwaltung erfolgen
 auf dem Host. Der Sandbox-Start benötigt einen lokalen Linux-x86_64-Docker-Daemon
 mit AppArmor ABI 4; Rootless Docker ist für diesen Startweg nicht freigegeben.
 
-Einmal pro Docker-Host das [Sandboxprofil prüfen und einrichten](infra/security/README.md#quickstart).
+Einmal pro Docker-Host das [Sandboxprofil prüfen und einrichten](template/infra/security/README.md#quickstart).
 Die Installation erfolgt ausdrücklich auf dem Host; `make init` und Image-Build
 ändern dessen Sicherheitskonfiguration nicht. Das unveränderte Profil kann für
 weitere Projekte auf demselben Host wiederverwendet werden.
@@ -81,17 +95,9 @@ kein unterstützter Sandbox-Startweg.
 
 ## Projekt erweitern
 
-Anwendungscode kann direkt in diesem Repository liegen. Projektabhängigkeiten,
-Build- und Testziele sowie fachliche OpenSpec-Artefakte dort gezielt ergänzen;
-die mitgelieferten Tests prüfen ausschließlich die Template-Werkzeuge.
-Zusätzliche Systempakete
-in `infra/Dockerfile` installieren: dazu auf `USER root` wechseln und anschließend
-mit `USER ${USER_NAME}` zum Entwicklungsbenutzer zurückkehren.
-
-Zusätzliche Dienste und Volumes gehören in `docker-compose.yml`. Bei Bedarf
-`runServices` in `.devcontainer/devcontainer.json` erweitern, damit VS Code die
-Dienste startet; dort auch projektspezifische Editor-Einstellungen und Erweiterungen
-pflegen.
+Neue Projekte kopieren ausschließlich `template/`. Projektpakete, Compose-Dienste,
+Make-Ziele und Bootstrap werden über die [projektbesessenen Erweiterungspunkte](template/README.md#projektbesessene-erweiterungen)
+ergänzt. Die Template-Tests und Entwicklungsabhängigkeiten bleiben hier am Root.
 
 ## Persistentes Home und Aktualisierungen
 
@@ -113,34 +119,12 @@ Reopen in Container** verwenden.
 
 ## Template-Updates
 
-Agentengestützt mit `$template-update` ([Skill](.agents/skills/template-update/SKILL.md))
-oder manuell wie folgt:
-
-Bei sauberem Arbeitsverzeichnis vom aktuellen Projekt-Hauptbranch (hier `main`)
-einen Update-Branch erstellen:
-
-```sh
-git fetch template
-git switch main
-git switch -c chore/template-update
-git merge template/main
-```
-
-Konflikte lösen, betroffene Dateien mit `git add` markieren und den Merge mit
-`git merge --continue` abschließen. Änderungen prüfen, dann übernehmen:
-
-```sh
-git switch main
-git merge --no-ff chore/template-update
-git branch -d chore/template-update
-```
-
-Auch bei einem Merge Request einen normalen Merge verwenden, keinen Squash oder
-Rebase: Die Template-Abstammung bleibt erhalten, sodass spätere Updates seit dem
-zuletzt integrierten Stand zusammengeführt werden. Neue Konflikte sind weiterhin
-möglich. Bei Projekten ohne gemeinsame Historie ist eine separate Migration nötig.
-Nach Infrastrukturänderungen die relevanten [Prüfungen](#prüfungen) durchführen
-und den Container gemäß [Verwendung](#verwendung) neu erstellen.
+Der bisherige [Git-Merge-Skill](.agents/skills/template-update/SKILL.md) verbleibt
+für bestehende Projekte im Entwicklungsrepository. Er wird nicht ausgeliefert:
+ein Merge des neuen Root würde Entwicklungsdateien in Projekte übernehmen.
+Release-Erzeugung und der neue Updatepfad sind separate nachfolgende Changes
+(`add-copier-template-releases`, `adapt-template-update-to-copier`). Bis dahin
+kein konsumierbares Release freigeben und bestehende Projekte nicht migrieren.
 
 ## Docker im Entwicklungscontainer
 
@@ -242,7 +226,7 @@ um die Persistenz zu bestätigen.
 Der Skill `delegate-change` ersetzt den bisherigen festen Modellablauf. Das Dockerfile
 installiert neben OpenCode und OpenSpec Codex CLI, Claude Code und DeepSeek Harness
 als globale npm-Pakete mit `@latest`. Paketwahl und Installationsoptionen werden nur
-in `infra/Dockerfile` angepasst; der Skill liefert `agent-delivery` und verwendet
+in `template/infra/Dockerfile` angepasst; der Skill liefert `agent-delivery` und verwendet
 CLIs aus `PATH`. Er erzwingt keine feste Harness-Version, prüft aber benötigte
 Headless-Flags. Projekte können eigene Harnesses über `PATH` bereitstellen.
 
@@ -311,9 +295,9 @@ make test-plain
 python3 /opt/agent-tools/smoke.py
 ```
 
-Die [Sandboxdokumentation](infra/security/README.md#quickstart) beschreibt die
-[Hostinstallation](infra/security/README.md#regulärer-template-start), [Migration](infra/security/README.md#migration-vom-separaten-testcontainer),
-[VS-Code-Grenzen](infra/security/README.md#vs-code) und [Integrationstests](infra/security/README.md#verifikation-der-integration).
+Die [Sandboxdokumentation](template/infra/security/README.md#quickstart) beschreibt die
+[Hostinstallation](template/infra/security/README.md#regulärer-template-start), [Migration](template/infra/security/README.md#migration-vom-separaten-testcontainer),
+[VS-Code-Grenzen](template/infra/security/README.md#vs-code) und [Integrationstests](template/infra/security/README.md#verifikation-der-integration).
 Hostprofile werden niemals automatisch geladen.
 
 ### Delegation direkt im vorhandenen Container

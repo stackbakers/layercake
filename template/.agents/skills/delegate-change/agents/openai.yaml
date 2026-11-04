@@ -1,0 +1,4 @@
+interface:
+  display_name: "Delegate Change"
+  short_description: "Aufgaben adaptiv delegieren und unabhängig prüfen"
+  default_prompt: "Nutze $delegate-change, um die zugewiesene Aufgabe mit den konfigurierten Rollen und Budgets umzusetzen und unabhängig prüfen zu lassen."

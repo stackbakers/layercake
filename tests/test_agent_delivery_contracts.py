@@ -4,7 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / '.agents/skills/delegate-change/scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.agents/skills/delegate-change/scripts'))
 from delivery.config import DeliveryError, save_config
 from delivery.contracts import normalize_state, normalize_decision, validate_context
 

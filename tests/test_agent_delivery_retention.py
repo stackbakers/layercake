@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'.agents/skills/delegate-change/scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'template/.agents/skills/delegate-change/scripts'))
 from delivery.config import DeliveryError
 from delivery.storage import Journal, RepoLock, identity
 from delivery.sqlite_store import SQLiteStore
@@ -476,7 +476,7 @@ with RepoLock(repo, 'active-cancel'):
     run_guarded(runner)
 '''
         process = subprocess.Popen([sys.executable, '-c', script,
-            str(Path(__file__).resolve().parents[1]/'.agents/skills/delegate-change/scripts'),
+            str(Path(__file__).resolve().parents[1]/'template/.agents/skills/delegate-change/scripts'),
             str(self.root), 'ignore' if ignore_signal else 'cooperate'],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         def cleanup():

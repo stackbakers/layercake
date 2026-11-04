@@ -1,0 +1,9 @@
+PASS: inventory matches all 77 delivered regular files.
+PASS: existing symlink unchanged: .claude/skills/delegate-change -> ../../.agents/skills/delegate-change
+PASS: no new/modified symlinks; template contains no symlinks.
+PASS: authoritative OpenSpec files, checkboxes and root control files unchanged.
+PASS: sh -n on 3 canonical scripts and 3 regular root adapters.
+PASS: git diff --check.
+PASS: no trailing whitespace in new/modified non-log sources.
+NOT RUN: image build, container start, privileged Docker/host profile actions, live sandbox/interactive host checks; explicit authorization required.
+NOT RUN: full release gate; only assigned unittest and targeted local checks executed. Runner evidence remains authoritative.

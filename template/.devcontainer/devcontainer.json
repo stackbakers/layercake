@@ -1,0 +1,43 @@
+{
+  "name": "Development",
+  "dockerComposeFile": [
+    "../docker-compose.yml"
+  ],
+  "service": "devenv-template",
+  "runServices": [
+    "devenv-template"
+  ],
+  "initializeCommand": [
+    "make",
+    "-C",
+    "${localWorkspaceFolder}",
+    "up"
+  ],
+  "postStartCommand": ["python3", "/opt/agent-tools/runtime-check.py"],
+  "postCreateCommand": "make init bootstrap",
+  "updateRemoteUserUID": false,
+  "workspaceFolder": "/workspace",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-azuretools.vscode-containers",
+        "ms-vscode-remote.remote-containers",
+        "ms-vscode.makefile-tools",
+        "vscodevim.vim",
+        "ginfuru.ginfuru-better-selenized-light-theme",
+        "tomoki1207.pdf",
+        "sitoi.ai-commit",
+        "openai.chatgpt",
+        "Vizards.deepseek-v4-for-copilot",
+        "ikaros.glm-for-vscode-copilot",
+        "asvetliakov.vscode-neovim",
+        "avantmedia.avantmedia-openspec",
+        "Codder13.openspec",
+        "shd101wyy.markdown-preview-enhanced"
+      ],
+      "settings": {
+        "terminal.integrated.defaultProfile.linux": "zsh"
+      }
+    }
+  }
+}

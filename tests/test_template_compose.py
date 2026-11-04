@@ -9,7 +9,7 @@ import unittest
 
 from infra.project_config import read_devcontainer
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1] / "template"
 
 
 @unittest.skipUnless(shutil.which('docker'), 'Docker CLI is unavailable')

@@ -10,7 +10,7 @@ import time
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
-CLI=ROOT/'.agents/skills/delegate-change/scripts/agent-delivery'
+CLI=ROOT/'template/.agents/skills/delegate-change/scripts/agent-delivery'
 sys.path.insert(0,str(CLI.parent))
 from delivery.storage import alive
 
@@ -28,7 +28,7 @@ class AutonomousTests(unittest.TestCase):
         self.events=self.base/'provider-calls.jsonl'
         self.env=dict(os.environ,PATH=str(self.bin)+os.pathsep+os.environ['PATH'],DELIVERY_FIXTURE_EVENTS=str(self.events))
         self.env.pop('AGENT_DELIVERY_WORKER',None)
-        config=json.loads((ROOT/'.agents/skills/delegate-change/config/defaults.json').read_text())
+        config=json.loads((ROOT/'template/.agents/skills/delegate-change/config/defaults.json').read_text())
         config.update(configured=True)
         config['execution']['mode']='direct'
         config['recovery']['backoff_seconds']=0

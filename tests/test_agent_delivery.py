@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL = ROOT / '.agents/skills/delegate-change'
+SKILL = ROOT / 'template/.agents/skills/delegate-change'
 sys.path.insert(0, str(SKILL / 'scripts'))
 from delivery import adapters
 from delivery.cli import main, resume

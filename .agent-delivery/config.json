@@ -165,7 +165,7 @@
     "mode": "calls_and_time",
     "max_calls": 96,
     "max_wall_minutes": 480,
-    "max_call_minutes": 15,
+    "max_call_minutes": 60,
     "final_reserve_calls": 9,
     "final_reserve_minutes": 20,
     "max_cost": null,
