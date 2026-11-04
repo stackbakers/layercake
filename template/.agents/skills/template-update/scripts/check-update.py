@@ -258,15 +258,31 @@ def inspect(state, ready=False):
         raise ValueError('Ausgangsbasis passt nicht zum Protokoll.')
     pair = current['_commit'], current['_source_commit']
     target = state['target_ref'], state['target_commit']
+    # Copier describes a commit with Git's preferred tag, which can differ
+    # from the selected release when several immutable tags identify one commit.
+    # Accept that alias only after independently resolving both tags.
+    if pair != target and pair[1] == target[1]:
+        with tempfile.TemporaryDirectory(prefix='template-update-alias-') as temporary:
+            mirror = Path(temporary) / 'source.git'
+            git(root, 'clone', '--mirror', '--', state['source'], str(mirror))
+            for ref in (pair[0], target[0]):
+                if git(mirror, 'rev-parse', '--verify', f'refs/tags/{ref}^{{commit}}') != target[1]:
+                    raise ValueError('Releasealias verweist nicht auf den belegten Zielcommit.')
+        pair = target
     if pair not in (target, (state['source_ref'], state['source_commit'])):
         raise ValueError('Metadaten passen weder zur Basis noch zum Ziel.')
     conflicts = git(root, 'ls-files', '--unmerged')
     # An integrated update is checked from its exact committed tree, even when
     # the untouched original feature branch has already been restored.
-    names_command = (['ls-tree', '-rz', '--name-only', target_head] if integrated else
+    names_command = (['ls-tree', '-rz', target_head] if integrated else
                      ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])
     names = subprocess.run(['git', '-C', str(root), *names_command], check=True,
                            capture_output=True).stdout.split(b'\0')
+    if integrated:
+        # Gitlinks identify submodule commits, not readable file blobs.
+        # Keep file and symlink blobs, but never treat a gitlink as a file.
+        names = [entry.split(b'\t', 1)[1] for entry in filter(None, names)
+                 if entry.split(b' ', 2)[1] == b'blob']
     index = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--stage'],
                            check=True, capture_output=True).stdout.split(b'\0')
     staged = {}

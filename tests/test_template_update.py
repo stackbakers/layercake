@@ -14,7 +14,10 @@ from unittest.mock import patch
 
 import yaml
 
-from test_copier_releases import REPO, commit, contents, git, release
+if __package__:
+    from .test_copier_releases import REPO, commit, contents, git, release
+else:
+    from test_copier_releases import REPO, commit, contents, git, release
 
 
 CHECK = Path('.agents/skills/template-update/scripts/check-update.py')
@@ -137,6 +140,49 @@ class TemplateUpdateTests(unittest.TestCase):
         self.assertEqual(git(self.project, 'rev-parse', 'HEAD'), feature_commit)
         self.assertEqual(git(self.project, 'show', 'main:project/change.txt'), 'release B')
         git(self.project, 'show-ref', '--verify', 'refs/heads/chore/template-update')
+
+    def test_release_alias_on_same_commit_updates_and_resumes(self):
+        source = self.case / 'alias-source'
+        git(self.case, 'clone', '--quiet', str(self.source), str(source))
+        git(source, 'tag', 'v1.1.1', self.source_b)
+        path = self.project / '.copier-answers.yml'
+        data = yaml.safe_load(path.read_text())
+        data['_src_path'] = str(source)
+        path.write_text(yaml.safe_dump(data))
+        commit(self.project, 'Use isolated alias source')
+        state = check.plan(self.project)
+        self.assertEqual(state['target_ref'], 'v1.1.1')
+        self.start(state)
+        self.assertEqual(yaml.safe_load(path.read_text())['_commit'], 'v1.1.0')
+        check.inspect(state, ready=True)
+        # A fabricated tag or a tag on another commit cannot pass as an alias.
+        for ref in ('v9.9.9', 'v1.0.0'):
+            invalid = dict(data, _commit=ref, _source_commit=self.source_b)
+            path.write_text(yaml.safe_dump(invalid))
+            with self.assertRaises(ValueError):
+                check.inspect(state, ready=True)
+        path.write_text(yaml.safe_dump(dict(data, _commit='v1.1.0', _source_commit=self.source_b)))
+        commit(self.project, 'chore(template): update through release alias')
+        self.integrate(state)
+        self.assertEqual(check.inspect(state, ready=True)['phase'], 'integrated')
+
+    def test_submodule_survives_update_integration_and_resume(self):
+        source = self.case / 'submodule'
+        source.mkdir()
+        (source / 'library.txt').write_text('project dependency\n')
+        git(source, 'init', '-q')
+        commit(source, 'Dependency fixture')
+        git(self.project, '-c', 'protocol.file.allow=always', 'submodule',
+            'add', str(source), 'vendor/library')
+        commit(self.project, 'Add project submodule')
+        dependency = git(self.project, 'rev-parse', 'HEAD:vendor/library')
+        state = self.plan()
+        self.start(state)
+        check.inspect(state, ready=True)
+        commit(self.project, 'chore(template): update with submodule')
+        self.integrate(state)
+        self.assertEqual(check.inspect(state, ready=True)['phase'], 'integrated')
+        self.assertEqual(git(self.project, 'rev-parse', 'HEAD:vendor/library'), dependency)
 
     def test_default_selects_latest_compatible_stable_same_major(self):
         state = check.plan(self.project)

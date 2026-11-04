@@ -93,7 +93,11 @@ Freigaben übertragen; keine Zustandsdatei ins Projekt committen.
    Phase/Exitcode protokollieren, niemals blind erneut rendern.
 4. `inspect --state /externer/pfad/update.json` ordnet den Zustand zu. Prüfe
    `.copier-answers.yml` gemeinsam mit dem Diff: Quelle und Antworten unverändert,
-   `_commit == target_ref`, `_source_commit == target_commit`. Bei Abweichungen
+   `_source_commit == target_commit` und `_commit == target_ref` oder ein
+   geprüftes Alias-Tag auf genau demselben Commit. Copier kann bei mehreren
+   Tags den von Git bevorzugten Namen speichern. Das Prüfwerkzeug löst bei
+   abweichendem Namen beide Tags erneut auf; fehlende oder verschobene Tags
+   bleiben gesperrt. Metadaten nicht von Hand umschreiben. Bei anderen Abweichungen
    anhalten. Projektbesessene Erweiterungen und lokale Zustimmungen pfadweise
    kontrollieren; unklare fachliche Konflikte mit dem Nutzer klären.
 
