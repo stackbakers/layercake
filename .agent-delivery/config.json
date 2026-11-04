@@ -8,25 +8,23 @@
   "roles": {
     "implementer": {
       "candidates": [
-        "terra-high"
+        "sol-high"
       ],
       "fresh_context": false
     },
     "reviewer": {
       "candidates": [
-        "astra-high"
+        "astra-medium"
       ],
       "fresh_context": true
     },
     "specialist": {
-      "candidates": [
-        "sol-high"
-      ],
+      "candidates": [],
       "fresh_context": false
     },
     "final_reviewer": {
       "candidates": [
-        "astra-high"
+        "astra-medium"
       ],
       "fresh_context": true
     }
@@ -39,8 +37,8 @@
       "model_id": "gpt-6.1-sol",
       "reasoning": "high",
       "enabled": true,
-      "cost_class": "premium",
-      "implementation_policy": "exception_only",
+      "cost_class": "standard",
+      "implementation_policy": "normal",
       "supported_roles": [
         "implementer",
         "specialist"
@@ -93,6 +91,47 @@
         "output_per_million": null,
         "verified_at": null
       }
+    },
+    {
+      "id": "sol-medium",
+      "display_name": "GPT-6.1 Sol Medium",
+      "harness": "codex",
+      "model_id": "gpt-6.1-sol",
+      "reasoning": "medium",
+      "enabled": true,
+      "cost_class": "standard",
+      "implementation_policy": "normal",
+      "supported_roles": [
+        "specialist"
+      ],
+      "pricing": {
+        "currency": null,
+        "input_per_million": null,
+        "cached_input_per_million": null,
+        "output_per_million": null,
+        "verified_at": null
+      }
+    },
+    {
+      "id": "astra-medium",
+      "display_name": "GPT-6 Astra Medium",
+      "harness": "codex",
+      "model_id": "gpt-6-astra",
+      "reasoning": "medium",
+      "enabled": true,
+      "cost_class": "standard",
+      "implementation_policy": "normal",
+      "supported_roles": [
+        "reviewer",
+        "final_reviewer"
+      ],
+      "pricing": {
+        "currency": null,
+        "input_per_million": null,
+        "cached_input_per_million": null,
+        "output_per_million": null,
+        "verified_at": null
+      }
     }
   ],
   "execution": {
@@ -111,7 +150,7 @@
     "max_total": 80
   },
   "premium_implementation": {
-    "policy": "exception_only",
+    "policy": "never",
     "max_calls": 1,
     "max_minutes_per_call": 10,
     "require_reason": true
