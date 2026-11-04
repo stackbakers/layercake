@@ -1,11 +1,12 @@
 # Projektumgebung
 
-Dieses Verzeichnis ist die eigenständig kopierbare Infrastrukturvorlage. Kopiere
-seinen gesamten Inhalt einschließlich versteckter Dateien in ein neues Projekt.
-Es enthält keine Entwicklungs-OpenSpec-Inhalte, Tests oder Delivery-Konfiguration.
-Dies ist noch kein veröffentlichtes Release; Release-Erzeugung und Update-Migration
-folgen in separaten Changes. Einen Root-Merge aus dem Entwicklungsrepository nicht
-als Projektupdate verwenden.
+Dieses Verzeichnis enthält die eigenständige Infrastrukturvorlage. Versionierte
+Projekte werden mit Copier aus einem ausdrücklich gewählten Release erzeugt oder
+aus einem geprüften Releasearchiv entpackt, jeweils einschließlich versteckter
+Dateien und `.copier-answers.yml`. Es enthält keine Entwicklungs-OpenSpec-Inhalte,
+Tests oder Delivery-Konfiguration. Ein konsumierbares Release setzt die separate
+Freigabe aller Template-Changes voraus. Einen Root-Merge aus dem
+Entwicklungsrepository nicht als Projektupdate verwenden.
 
 Voraussetzungen: Python 3, Make, Docker Compose ab 2.24, ein verfügbares Debian-
 Basisimage `devenv/core:latest` (oder `CORE_IMAGE` in `.env`) mit dem konfigurierten
@@ -21,6 +22,32 @@ entfernt Container und Netzwerk, nicht das Home-Volume. `make config` validiert
 Compose ohne Containerstart. VS Code verwendet dieselbe Konfiguration und startet
 `make init bootstrap` nach Erstellung. `bootstrap` installiert keine Testpakete
 der Template-Entwicklung.
+
+## Eigene Git-Historie und Vorlagenupdates
+
+Nach Generierung oder Entpacken selbst `git init`, `git add .` und
+`git commit -m "Initialize generated project"` ausführen. Die Quellhistorie wird
+nicht übernommen. `.copier-answers.yml` gehört ins eigene Git; sie enthält
+Quelladresse, Release-Ref, vollständigen Quellcommit und nicht geheime Antworten.
+Nicht von Hand bearbeiten und keine Zugangsdaten darin speichern. Der gewählte
+Projektname ist in `.env.example` voreingestellt; `.env` bleibt lokale Konfiguration.
+
+Für Updates Python >=3.10, Git >=2.27 und Copier **9.19.1** installieren,
+beispielsweise `pipx install 'copier==9.19.1'`. Die gespeicherte Quelle und Tags
+müssen erreichbar sein. Vorher lokale Anpassungen prüfen und bewusst committen;
+der Arbeitsbaum muss sauber sein. Danach das Zielrelease ausdrücklich wählen,
+beispielsweise `copier update --vcs-ref v1.1.0 --defaults` (Beispielversion).
+Kein `--trust` erforderlich; die Vorlage führt keine automatischen Tasks aus.
+`git status --short`, `git diff`, `git diff --check` und `git ls-files --unmerged`
+prüfen. Copier kann auch bei sichtbaren Inline-Konflikten erfolgreich beenden;
+Konflikte manuell auflösen, bevor das Update committed wird. Vereinbare lokale
+Anpassungen bleiben erhalten. Ein Wiederholungsupdate auf dasselbe Release
+bleibt nach bewusster Integration unverändert. Der frühere `template-update`-Skill
+wird nicht mitgeliefert; bestehende Projekte benötigen eine eigene Migration.
+
+Reproduzierbarkeit bezieht sich auf den Vorlagendateibaum. Bewegliche Images wie
+`devenv/core:latest` und externe Paketquellen erlauben daraus keine Aussage über
+einen reproduzierbaren Imagebau.
 
 ## Projektbesessene Erweiterungen
 

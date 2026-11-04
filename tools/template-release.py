@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Generate a versioned project or a local, verified release bundle. No upload."""
+import argparse
+import gzip
+import hashlib
+from importlib.metadata import PackageNotFoundError, version
+import json
+from pathlib import Path
+import re
+import shutil
+import stat
+import tarfile
+import tempfile
+from urllib.parse import urlsplit
+
+
+COPIER_VERSION = '9.19.1'
+RELEASE = re.compile(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)')
+
+
+def check_version():
+    try:
+        installed = version('copier')
+    except PackageNotFoundError as exc:
+        raise ValueError(f'Copier {COPIER_VERSION} fehlt; requirements-dev.txt installieren.') from exc
+    if installed != COPIER_VERSION:
+        raise ValueError(f'Nicht unterstützte Copier-Version {installed}; benötigt {COPIER_VERSION}.')
+
+
+def source_location(source):
+    if not source or any(ord(char) < 32 for char in source):
+        raise ValueError('Eine Quelladresse ohne Steuerzeichen ist erforderlich.')
+    address = urlsplit(source)
+    if address.password is not None or (address.scheme in ('http', 'https') and address.username):
+        raise ValueError('Keine Zugangsdaten in der Quelladresse; Git-Credentialverwaltung verwenden.')
+    path = Path(source).expanduser()
+    return str(path.resolve()) if path.is_dir() else source
+
+
+def validate_inputs(source, ref, project_name, destination):
+    # Validate before creating even an output directory or importing Copier.
+    check_version()
+    if not RELEASE.fullmatch(ref):
+        raise ValueError('Release explizit als unveränderliches vMAJOR.MINOR.PATCH-Tag wählen.')
+    if not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', project_name):
+        raise ValueError('Ungültiger Projektname: erwartet [a-z0-9][a-z0-9_-]*, ohne Pfadtrenner oder Leerzeichen.')
+    if destination.exists() or destination.is_symlink():
+        raise ValueError(f'Ausgabe existiert bereits: {destination}')
+    if not destination.parent.is_dir():
+        raise ValueError(f'Übergeordnetes Ausgabeverzeichnis fehlt: {destination.parent}')
+    return source_location(source)
+
+
+def render(source, ref, project_name, destination):
+    from copier import run_copy, Settings
+    import yaml
+
+    run_copy(source, destination, vcs_ref=ref, data={'project_name': project_name},
+             defaults=True, quiet=True, settings=Settings(), unsafe=False)
+    answers = yaml.safe_load((destination / '.copier-answers.yml').read_text())
+    if answers.get('_commit') != ref:
+        raise ValueError('Quelle muss das gewählte Release-Tag eindeutig auflösen.')
+    commit = answers.get('_source_commit', '')
+    if not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', commit):
+        raise ValueError('Vollständiger Quellcommit fehlt in den Copier-Metadaten.')
+    if answers.get('_src_path') != source or answers.get('project_name') != project_name:
+        raise ValueError('Quelladresse oder Antworten stimmen nicht mit dem Auftrag überein.')
+    return commit
+
+
+def tree_inventory(root):
+    """Capture file contents and executable modes, rejecting links/special files."""
+    result = {}
+    for path in sorted(root.rglob('*')):
+        relative = path.relative_to(root).as_posix()
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            result[relative] = {'type': 'directory', 'mode': '0755'}
+        elif stat.S_ISREG(mode):
+            result[relative] = {
+                'type': 'file', 'mode': '0755' if mode & 0o111 else '0644',
+                'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+        else:
+            raise ValueError(f'Links und Spezialdateien sind keine Releaseinhalte: {relative}')
+    return result
+
+
+def normalize_permissions(root, inventory):
+    root.chmod(0o755)
+    for name, item in inventory.items():
+        (root / name).chmod(int(item['mode'], 8))
+
+
+def write_archive(root, archive, inventory):
+    # Reproducible TAR/GZip metadata, independent of checkout time, owner and umask.
+    with archive.open('wb') as stream:
+        with gzip.GzipFile(filename='', mode='wb', fileobj=stream, mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode='w', format=tarfile.PAX_FORMAT) as tar:
+                for name, item in inventory.items():
+                    entry = tarfile.TarInfo(name)
+                    entry.mode = int(item['mode'], 8)
+                    if item['type'] == 'directory':
+                        entry.type = tarfile.DIRTYPE
+                        tar.addfile(entry)
+                    else:
+                        entry.size = (root / name).stat().st_size
+                        with (root / name).open('rb') as source:
+                            tar.addfile(entry, source)
+
+
+def verify_archive(archive, inventory):
+    actual = {}
+    with tarfile.open(archive, 'r:gz') as tar:
+        for entry in tar:
+            if entry.name in actual:
+                raise ValueError(f'Doppelter Archivpfad: {entry.name}')
+            item = {'type': 'directory' if entry.isdir() else 'file',
+                    'mode': f'{entry.mode:04o}'}
+            if entry.isfile():
+                with tar.extractfile(entry) as source:
+                    item['sha256'] = hashlib.sha256(source.read()).hexdigest()
+            elif not entry.isdir():
+                raise ValueError(f'Unerlaubter Archivtyp: {entry.name}')
+            actual[entry.name] = item
+    if actual != inventory:
+        raise ValueError('Archiv entspricht nicht dem frisch generierten Dateibaum.')
+
+
+def create_output(command, source, ref, project_name, output):
+    output = Path(output).absolute()
+    source = validate_inputs(source, ref, project_name, output)
+    # Copier renders outside the source repository. Only complete, checked output
+    # is copied to the requested path; no Git init and no existing files replaced.
+    with tempfile.TemporaryDirectory(prefix='template-render-') as temporary:
+        root = Path(temporary)
+        project = root / 'project'
+        commit = render(source, ref, project_name, project)
+        inventory = tree_inventory(project)
+        normalize_permissions(project, inventory)
+        if command == 'generate':
+            shutil.copytree(project, output)
+            return
+        bundle = root / 'bundle'
+        bundle.mkdir()
+        archive = bundle / f'{project_name}-{ref}.tar.gz'
+        write_archive(project, archive, inventory)
+        verify_archive(archive, inventory)
+        manifest = bundle / f'{project_name}-{ref}.manifest.json'
+        manifest.write_text(json.dumps({
+            'schema_version': 1, 'source': source, 'source_commit': commit, 'ref': ref,
+            'copier_version': COPIER_VERSION, 'answers': {'project_name': project_name},
+            'archive': archive.name, 'tree': inventory,
+        }, indent=2, sort_keys=True) + '\n')
+        checksum = bundle / f'{project_name}-{ref}.sha256'
+        checksum.write_text(''.join(
+            f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n'
+            for path in (archive, manifest)))
+        normalize_permissions(bundle, tree_inventory(bundle))
+        shutil.copytree(bundle, output)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('command', choices=('generate', 'release'))
+    parser.add_argument('--source', required=True, help='Git-Quelle, lokal oder URL ohne Credentials')
+    parser.add_argument('--ref', required=True, help='Explizites vMAJOR.MINOR.PATCH-Release-Tag')
+    parser.add_argument('--project-name', required=True)
+    parser.add_argument('--output', required=True, type=Path, help='Neuer Ausgabeordner; Parent muss existieren')
+    args = parser.parse_args()
+    try:
+        create_output(args.command, args.source, args.ref, args.project_name, args.output)
+    except Exception as exc:
+        parser.exit(1, f'template-release: {exc}\n')
+
+
+if __name__ == '__main__':
+    main()

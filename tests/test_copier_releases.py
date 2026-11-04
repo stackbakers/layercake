@@ -1,0 +1,354 @@
+"""Real Copier/Git integration outside the repository; no Docker or publication."""
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import yaml
+from copier import run_copy, Settings
+
+
+REPO = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('template_release', REPO / 'tools/template-release.py')
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
+
+
+def git(root, *args):
+    # All callers use newly initialized fixture repositories, never the project.
+    return subprocess.run(['git', '-C', str(root), *args], check=True, text=True,
+                          capture_output=True, env=dict(os.environ,
+                          GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
+                          GIT_AUTHOR_NAME='Template Test', GIT_COMMITTER_NAME='Template Test',
+                          GIT_AUTHOR_EMAIL='template@example.invalid',
+                          GIT_COMMITTER_EMAIL='template@example.invalid')).stdout.strip()
+
+
+def commit(root, message):
+    git(root, 'add', '-A')
+    git(root, '-c', 'commit.gpgsign=false', 'commit', '-m', message)
+
+
+def contents(root):
+    return {path.relative_to(root).as_posix(): (path.read_bytes(), path.stat().st_mode & 0o777)
+            for path in root.rglob('*') if path.is_file() and '.git' not in path.relative_to(root).parts}
+
+
+class CopierReleaseTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temporary = tempfile.TemporaryDirectory(prefix='copier-integration-')
+        cls.addClassCleanup(cls.temporary.cleanup)
+        cls.root = Path(cls.temporary.name)
+        cls.source = cls.root / 'source'
+        cls.source.mkdir()
+        shutil.copyfile(REPO / 'copier.yml', cls.source / 'copier.yml')
+        shutil.copytree(REPO / 'template', cls.source / 'template',
+                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        # Versioned canaries prove that the render boundary and exclusions work,
+        # even when unwanted data accidentally exists in the source Git tree.
+        for base in (cls.source, cls.source / 'template'):
+            for name in ('.env', '.env.private', '.local/marker', '.venv/marker',
+                         '.agent-delivery/marker', 'node_modules/marker',
+                         '__pycache__/marker.pyc', 'tests/marker', 'openspec/marker'):
+                target = base / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text('fixture-local-data\n')
+        project = cls.source / 'template/project'
+        for name in ('update.txt', 'conflict.txt', 'deleted.txt', 'user-deleted.txt', 'keep.txt'):
+            (project / name).write_text('release A\n')
+        executable = project / 'executable.sh'
+        executable.write_text('#!/bin/sh\nexit 0\n')
+        executable.chmod(0o755)
+        git(cls.source, 'init', '-q')
+        git(cls.source, 'add', '-f', '.')
+        commit(cls.source, 'Fixture release A')
+        git(cls.source, 'tag', 'v1.0.0')
+        cls.commit_a = git(cls.source, 'rev-parse', 'HEAD')
+        (project / 'update.txt').write_text('release B\n')
+        (project / 'conflict.txt').write_text('template release B\n')
+        (project / 'deleted.txt').unlink()
+        (project / 'added.txt').write_text('new in B\n')
+        commit(cls.source, 'Fixture release B')
+        git(cls.source, 'tag', '-a', 'v1.1.0', '-m', 'Fixture annotated release B')
+        cls.commit_b = git(cls.source, 'rev-parse', 'HEAD')
+        # Uncommitted changes must not contaminate an explicit release render.
+        (project / 'update.txt').write_text('unreleased dirty data\n')
+        (project / 'untracked.txt').write_text('unreleased local data\n')
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(dir=self.root, prefix='case-')
+        self.addCleanup(temporary.cleanup)
+        self.case = Path(temporary.name)
+
+    def generate(self, output, name='sample-project', ref='v1.0.0'):
+        release.create_output('generate', str(self.source), ref, name, output)
+
+    def copy(self, output, name='sample-project', ref='v1.0.0', source=None):
+        return run_copy(str(source or self.source), output, vcs_ref=ref,
+                        data={'project_name': name}, defaults=True, quiet=True,
+                        settings=Settings())
+
+    def update(self, output, ref='v1.1.0'):
+        # Other CLI tests intentionally install a process-wide private umask.
+        # Run this fixture with explicit permissions in its own process, without
+        # changing the caller's policy or weakening tree/mode comparisons.
+        script = ('import sys; from copier import run_update, Settings; '
+                  'run_update(sys.argv[1], vcs_ref=sys.argv[2], defaults=True, '
+                  'overwrite=True, quiet=True, settings=Settings())')
+        result = subprocess.run([sys.executable, '-c', script, str(output), ref],
+                                text=True, capture_output=True, umask=0o022)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def initialize_project(self, output):
+        git(output, 'init', '-q')
+        commit(output, 'Own project history')
+
+    def assert_same_tree(self, first, second):
+        actual, expected = contents(first), contents(second)
+        self.assertEqual(actual.keys(), expected.keys())
+        for name in actual:
+            self.assertEqual(actual[name], expected[name], name)
+
+    def test_installed_version_and_config_match_pin(self):
+        release.check_version()
+        self.assertIn(f'copier=={release.COPIER_VERSION}', (REPO / 'requirements-dev.txt').read_text())
+        config = yaml.safe_load((REPO / 'copier.yml').read_text())
+        self.assertEqual(config['_min_copier_version'], release.COPIER_VERSION)
+        self.assertEqual(config['_subdirectory'], 'template')
+        self.assertNotIn('_tasks', config)
+        self.assertNotIn('_migrations', config)
+        self.assertNotIn('_jinja_extensions', config)
+
+    def test_valid_names_record_origin_without_source_history_or_development_data(self):
+        for name in ('a', '0', 'my-project', 'app_23', '42app-1'):
+            with self.subTest(name=name):
+                output = self.case / name
+                self.generate(output, name=name)
+                answers = yaml.safe_load((output / '.copier-answers.yml').read_text())
+                self.assertEqual(answers, {'_commit': 'v1.0.0', '_src_path': str(self.source),
+                                          'project_name': name, '_source_commit': self.commit_a})
+                self.assertIn(f'COMPOSE_PROJECT_NAME={name}\n', (output / '.env.example').read_text())
+                self.assertEqual((output / 'project/update.txt').read_text(), 'release A\n')
+                self.assertFalse((output / 'project/untracked.txt').exists())
+                self.assertFalse((output / '.git').exists())
+                for path in output.rglob('*'):
+                    self.assertFalse(path.is_symlink(), str(path))
+                    self.assertFalse(path.name.endswith('.jinja'), str(path))
+                    self.assertNotIn(path.name, ('.git', '.local', '.venv', '.agent-delivery',
+                        'tests', 'openspec', 'node_modules', '__pycache__', '.env', '.env.private',
+                        'requirements-dev.txt', 'copier.yml', 'tools'))
+                # Existing Go template and Docker formatting braces must stay literal.
+                self.assertEqual((output / 'infra/security/upstream/apparmor-template.go').read_bytes(),
+                    (REPO / 'template/infra/security/upstream/apparmor-template.go').read_bytes())
+
+    def test_invalid_names_are_rejected_by_copier_before_any_project_change(self):
+        for name in ('', '../escape', 'a/b', 'a\\b', 'Upper', '-start', '_start',
+                     'a b', 'a\nb', 'abc\n', 'app.name', 'ä', 'a\x00b'):
+            with self.subTest(name=repr(name)):
+                output = self.case / 'new'
+                with self.assertRaisesRegex(ValueError, 'Ungültiger Projektname'):
+                    self.copy(output, name=name)
+                self.assertFalse(output.exists())
+                existing = self.case / 'existing'
+                existing.mkdir(exist_ok=True)
+                (existing / 'local.txt').write_text('keep\n')
+                before = contents(existing)
+                with self.assertRaisesRegex(ValueError, 'Ungültiger Projektname'):
+                    self.copy(existing, name=name)
+                self.assertEqual(contents(existing), before)
+
+    def test_unsupported_versions_and_invalid_inputs_leave_output_untouched(self):
+        output = self.case / 'new'
+        for installed in ('9.19.0', '9.20.0', '10.0.0'):
+            with self.subTest(version=installed), patch.object(release, 'version', return_value=installed):
+                with self.assertRaisesRegex(ValueError, 'Nicht unterstützte Copier-Version'):
+                    self.generate(output)
+                self.assertFalse(output.exists())
+        with patch.object(release, 'version', side_effect=release.PackageNotFoundError):
+            with self.assertRaisesRegex(ValueError, 'fehlt'):
+                self.generate(output)
+        for ref in ('HEAD', 'main', 'v1', 'v01.0.0', 'v1.0.0-rc1', 'v1.0.0\n'):
+            with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, 'Release explizit'):
+                self.generate(output, ref=ref)
+        for name in ('a/b', 'a\\b', '', 'Bad'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'Ungültiger Projektname'):
+                self.generate(output, name=name)
+        self.assertFalse(output.exists())
+        self.assertEqual(list(self.case.iterdir()), [])
+
+    def test_copier_minimum_version_guard_precedes_output(self):
+        # Exercise Copier's real configuration guard, not our wrapper's guard.
+        source = self.case / 'future-source'
+        source.mkdir()
+        (source / 'copier.yml').write_text('_min_copier_version: "999.0.0"\n')
+        (source / 'file.txt').write_text('must not be written\n')
+        output = self.case / 'project'
+        from copier.errors import UnsupportedVersionError
+        with self.assertRaises(UnsupportedVersionError):
+            self.copy(output, source=source, ref='HEAD')
+        self.assertFalse(output.exists())
+
+    def test_missing_release_and_existing_output_do_not_modify_projects(self):
+        output = self.case / 'project'
+        with self.assertRaises(Exception):
+            self.generate(output, ref='v9.9.9')
+        self.assertFalse(output.exists())
+        output.mkdir()
+        (output / 'local.txt').write_text('preserve\n')
+        before = contents(output)
+        for command in ('generate', 'release'):
+            with self.assertRaisesRegex(ValueError, 'existiert bereits'):
+                release.create_output(command, str(self.source), 'v1.0.0', 'sample', output)
+            self.assertEqual(contents(output), before)
+
+    def test_fresh_renders_and_verified_archive_have_identical_trees_and_modes(self):
+        first, second = self.case / 'first', self.case / 'second'
+        self.generate(first)
+        # A different destination and umask cannot change release file modes.
+        previous = os.umask(0o077)
+        try:
+            self.generate(second)
+            release.create_output('release', str(self.source), 'v1.0.0', 'sample-project', self.case / 'bundle')
+        finally:
+            os.umask(previous)
+        self.assertEqual(contents(first), contents(second))
+        self.assertEqual(release.tree_inventory(first), release.tree_inventory(second))
+        bundle = self.case / 'bundle'
+        archive = bundle / 'sample-project-v1.0.0.tar.gz'
+        extracted = self.case / 'extracted'
+        with tarfile.open(archive) as tar:
+            for member in tar:
+                self.assertFalse(member.issym() or member.islnk())
+                self.assertFalse(Path(member.name).is_absolute())
+                self.assertNotIn('..', Path(member.name).parts)
+            tar.extractall(extracted, filter='data')
+        self.assertEqual(contents(first), contents(extracted))
+        self.assertEqual(release.tree_inventory(first), release.tree_inventory(extracted))
+        manifest = json.loads((bundle / 'sample-project-v1.0.0.manifest.json').read_text())
+        self.assertEqual(manifest['source_commit'], self.commit_a)
+        self.assertEqual(manifest['source'], str(self.source))
+        self.assertEqual(manifest['ref'], 'v1.0.0')
+        self.assertEqual(manifest['answers'], {'project_name': 'sample-project'})
+        self.assertEqual(manifest['copier_version'], release.COPIER_VERSION)
+        self.assertEqual(manifest['tree'], release.tree_inventory(extracted))
+        self.assertEqual(manifest['archive'], archive.name)
+        for line in (bundle / 'sample-project-v1.0.0.sha256').read_text().splitlines():
+            digest, name = line.split('  ')
+            self.assertEqual(digest, hashlib.sha256((bundle / name).read_bytes()).hexdigest())
+        release.create_output('release', str(self.source), 'v1.0.0', 'sample-project', self.case / 'bundle2')
+        self.assertEqual(contents(bundle), contents(self.case / 'bundle2'))
+
+    def test_archive_verification_detects_changed_content(self):
+        project = self.case / 'project'
+        self.generate(project)
+        archive = self.case / 'project.tar.gz'
+        inventory = release.tree_inventory(project)
+        release.write_archive(project, archive, inventory)
+        (project / 'project/update.txt').write_text('changed\n')
+        with self.assertRaisesRegex(ValueError, 'entspricht nicht'):
+            release.verify_archive(archive, release.tree_inventory(project))
+
+    def test_two_releases_clean_update_and_repeat_are_clean(self):
+        output = self.case / 'project'
+        self.generate(output)
+        self.initialize_project(output)
+        self.assertEqual(git(output, 'rev-list', '--count', 'HEAD'), '1')
+        self.update(output)
+        self.assertEqual((output / 'project/update.txt').read_text(), 'release B\n')
+        self.assertEqual((output / 'project/added.txt').read_text(), 'new in B\n')
+        self.assertFalse((output / 'project/deleted.txt').exists())
+        answers = yaml.safe_load((output / '.copier-answers.yml').read_text())
+        self.assertEqual(answers['_commit'], 'v1.1.0')
+        self.assertEqual(answers['_source_commit'], self.commit_b)
+        expected = self.case / 'fresh-b'
+        self.generate(expected, ref='v1.1.0')
+        self.assert_same_tree(output, expected)
+        commit(output, 'Reviewed template update')
+        before = contents(output)
+        self.update(output)
+        self.assertEqual(contents(output), before)
+        self.assertEqual(git(output, 'status', '--porcelain'), '')
+
+    def test_two_releases_preserve_local_changes_and_local_deletion(self):
+        output = self.case / 'project'
+        self.generate(output)
+        self.initialize_project(output)
+        (output / 'project/keep.txt').write_text('own adjustment\n')
+        (output / 'project/own.txt').write_text('own new file\n')
+        (output / 'project/user-deleted.txt').unlink()
+        commit(output, 'Local customization')
+        self.update(output)
+        self.assertEqual((output / 'project/keep.txt').read_text(), 'own adjustment\n')
+        self.assertEqual((output / 'project/own.txt').read_text(), 'own new file\n')
+        self.assertFalse((output / 'project/user-deleted.txt').exists())
+        self.assertFalse((output / 'project/deleted.txt').exists())
+        self.assertEqual((output / 'project/update.txt').read_text(), 'release B\n')
+        commit(output, 'Reviewed update retaining customization')
+        before = contents(output)
+        self.update(output)
+        self.assertEqual(contents(output), before)
+        self.assertEqual(git(output, 'status', '--porcelain'), '')
+
+    def test_two_releases_show_conflict_and_preserve_both_versions(self):
+        output = self.case / 'project'
+        self.generate(output)
+        self.initialize_project(output)
+        (output / 'project/conflict.txt').write_text('own conflicting adjustment\n')
+        commit(output, 'Local conflicting customization')
+        self.update(output)
+        conflict = (output / 'project/conflict.txt').read_text()
+        self.assertIn('<<<<<<<', conflict)
+        self.assertIn('=======', conflict)
+        self.assertIn('>>>>>>>', conflict)
+        self.assertIn('own conflicting adjustment', conflict)
+        self.assertIn('template release B', conflict)
+        self.assertIn('UU project/conflict.txt', git(output, 'status', '--porcelain'))
+        (output / 'project/conflict.txt').write_text('reviewed own adjustment with B\n')
+        commit(output, 'Resolve update conflict explicitly')
+        before = contents(output)
+        self.update(output)
+        self.assertEqual(contents(output), before)
+        self.assertEqual(git(output, 'status', '--porcelain'), '')
+
+    def test_archive_user_can_initialize_own_git_and_update(self):
+        bundle = self.case / 'bundle'
+        release.create_output('release', str(self.source), 'v1.0.0', 'sample-project', bundle)
+        output = self.case / 'project'
+        with tarfile.open(bundle / 'sample-project-v1.0.0.tar.gz') as tar:
+            tar.extractall(output, filter='data')
+        self.assertFalse((output / '.git').exists())
+        self.initialize_project(output)
+        (output / 'project/keep.txt').write_text('archive user adjustment\n')
+        commit(output, 'Customize archive project')
+        self.update(output)
+        self.assertEqual((output / 'project/update.txt').read_text(), 'release B\n')
+        self.assertEqual((output / 'project/keep.txt').read_text(), 'archive user adjustment\n')
+
+    def test_cli_requires_explicit_release_and_reports_invalid_name(self):
+        output = self.case / 'project'
+        command = [sys.executable, str(REPO / 'tools/template-release.py'), 'generate',
+                   '--source', str(self.source), '--project-name', '../bad', '--output', str(output)]
+        result = subprocess.run(command, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--ref', result.stderr)
+        result = subprocess.run([*command, '--ref', 'v1.0.0'], text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Ungültiger Projektname', result.stderr)
+        self.assertFalse(output.exists())
+        command[command.index('../bad')] = 'cli-project'
+        result = subprocess.run([*command, '--ref', 'v1.0.0'], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((output / '.copier-answers.yml').is_file())
+
+
+if __name__ == '__main__':
+    unittest.main()

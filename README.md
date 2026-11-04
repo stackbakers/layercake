@@ -8,6 +8,10 @@ Root-bootstrap installiert nur die Entwicklungsabhängigkeiten. Die Root-Adapter
 verwenden die kanonischen Laufzeitquellen unter template/; der Root-Compose-Build
 verwendet template/ als Kontext und bindet den Entwicklungsworkspace ein.
 
+Die [Copier-Anleitung](docs/template-releases.md) beschreibt die gepinnte
+Installation, explizite Releasewahl, Projektgenerierung und lokale
+TAR-/Manifest-/Prüfsummen-Erzeugung. Es wird nichts automatisch veröffentlicht.
+
 Die folgenden Betriebsdetails beschreiben den bisherigen Entwicklungsbetrieb.
 Für neue Projekte gelten die Anleitung und Erweiterungspunkte in template/README.md.
 Ein konsumierbares Release folgt erst nach den separaten Release-/Update-Changes.

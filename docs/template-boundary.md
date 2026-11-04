@@ -4,7 +4,7 @@
 
 | Bereich | Zuständigkeit und Auslieferung |
 | --- | --- |
-| `openspec/`, `tests/`, `requirements-dev.txt` | Nur Template-Entwicklung; nicht ausgeliefert. |
+| `openspec/`, `tests/`, `requirements-dev.txt`, `copier.yml`, `tools/` | Nur Template-Entwicklung und Releasewerkzeuge; nicht ausgeliefert. |
 | `.agent-delivery/`, `.local/`, `.env`, `.venv`, `node_modules` | Entwicklungs-/Laufdaten und lokale Freigaben; nicht ausgeliefert. |
 | Root `AGENTS.md`, `.devcontainer/`, `.github/`, `.opencode/`, `.claude/` | Entwicklungsrichtlinien und Integrationen; nicht als Ganzes kopiert. |
 | Root `.agents/skills/openspec-*`, `template-update`, `.openspec-target` | Entwicklungswerkzeuge; Projekte richten OpenSpec/Updates später eigenständig ein. |
@@ -68,6 +68,16 @@ Entwicklungsdaten. Der Image-Link `/usr/local/bin/agent-delivery` verweist auf
 
 `Z` = zentral gepflegt; `P` = projektbesessen; Provider-Einstiege sind reguläre Dateien.
 Interpreter-Caches sind ignorierte lokale Laufdaten, kein Vorlageninhalt.
+
+Ergänzung für die [versionierte Generierung](template-releases.md):
+`template/.copier-answers.yml.jinja` erzeugt die projektbesessene
+`.copier-answers.yml` mit Quelladresse, Ref, Commit und Antworten.
+`template/.env.example.jinja` bindet die kanonische Klartextdatei ein und setzt
+den gewählten Projektnamen. Beide Jinja-Dateien sind zentral gepflegte
+Generatorinputs; im ausgelieferten Dateibaum stehen stattdessen die gerenderten
+Dateien ohne `.jinja`-Suffix. Die bisherigen isolierten Kopiertests prüfen
+weiterhin die direkt kopierbaren Laufzeitquellen; die Copier-Integrationstests
+prüfen zusätzlich den tatsächlich ausgelieferten Renderbaum.
 
 - `.agents/skills/commit/SKILL.md` — Z
 - `.agents/skills/delegate-change/SKILL.md` — Z

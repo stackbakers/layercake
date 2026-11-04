@@ -1,0 +1,21 @@
+No broken requirements found.
+base_snapshot: 5975d35e175b817c6785a9f39ac8d18c3ae050a9bed08381485df53cd65c3ab3
+Python: /usr/bin/python3
+Copier: 9.19.1
+PyYAML: 6.0.3
+Syntax OK: tools/template-release.py
+Syntax OK: tests/test_copier_releases.py
+Candidate byte match: copier.yml
+Candidate byte match: requirements-dev.txt
+Candidate byte match: tools/template-release.py
+Candidate byte match: tests/test_copier_releases.py
+Candidate byte match: docs/template-releases.md
+Candidate byte match: template/.copier-answers.yml.jinja
+Candidate byte match: template/.env.example.jinja
+Candidate byte match: Makefile
+Candidate byte match: README.md
+Symlinks unchanged: 22 ; source .venv absent
+OpenSpec and control files unchanged
+git diff --check: passed
+Predecessor completion: PASSED 58efc25af990638cfec356a7cd9330e0ca05ca6e65519c7f95a178c88d5b208f
+Full required unittest suite: not run in this worker; runner proof pending
