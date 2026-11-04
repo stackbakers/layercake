@@ -11,8 +11,14 @@ import time
 import unittest
 from unittest.mock import patch
 
-import test_agent_delivery as fixtures
-from test_agent_delivery import SKILL, FakeAdapters, FakeSandbox
+if __package__:
+    from . import test_agent_delivery as fixtures
+else:
+    import test_agent_delivery as fixtures
+if __package__:
+    from .test_agent_delivery import SKILL, FakeAdapters, FakeSandbox
+else:
+    from test_agent_delivery import SKILL, FakeAdapters, FakeSandbox
 from delivery.config import DeliveryError, validate, atomic_json
 from delivery.runner import Runner, copy_source, new_state
 from delivery.storage import Journal, digest, files, snapshot

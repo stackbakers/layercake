@@ -262,6 +262,10 @@ def inspect(state, ready=False):
     # from the selected release when several immutable tags identify one commit.
     # Accept that alias only after independently resolving both tags.
     if pair != target and pair[1] == target[1]:
+        if release_tuple(pair[0])[0] != release_tuple(target[0])[0]:
+            raise ValueError('Releasealias überschreitet Major-Grenze; nicht integrieren. '
+                             'Ein Release mit eindeutigem Major-Tag auf eigenem Commit wählen; '
+                             'Metadaten nicht von Hand ändern.')
         with tempfile.TemporaryDirectory(prefix='template-update-alias-') as temporary:
             mirror = Path(temporary) / 'source.git'
             git(root, 'clone', '--mirror', '--', state['source'], str(mirror))

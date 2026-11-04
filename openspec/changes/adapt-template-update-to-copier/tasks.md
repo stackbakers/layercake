@@ -50,3 +50,29 @@ Copier-Abhängigkeiten wurden über die vorhandene private Testumgebung per
 PYTHONPATH bereitgestellt. Keine privilegierten Hosttests, Commits oder Pushes.
 Die Implementierungsaufgaben sind abgeschlossen; der dokumentierte Make-Gesamtlauf
 bleibt durch die zwei bestehenden Importprobleme eingeschränkt.
+
+### Nachprüfung: Major-Grenzen bei Releasealiasen
+
+Ein Alias über Major-Grenzen hinweg wird nun bei `inspect` und `review` auch
+bei identischem Quellcommit ausdrücklich blockiert. Der Diagnosebranch bleibt
+erhalten, der Hauptbranch unverändert. Die Fehlermeldung verlangt ein Release
+mit eindeutigem Major-Tag auf eigenem Commit; keine manuellen Metadatenänderungen
+und kein erneuter unkontrollierter Render. Aliase innerhalb derselben Major-Linie
+bleiben nach Prüfung beider Tags zulässig. Damit kann keine falsche Major-Linie
+über die Alias-Ausnahme integriert werden.
+
+Regression für explizites Ziel `v2.0.0` mit Copiers gespeichertem `v1.1.0`
+ergänzt. Gezielte Update-Suite mit Paket-Discovery (`-s tests -t .`):
+24 Tests erfolgreich, einschließlich zulässigem Alias und Wiederaufnahme.
+`git diff --check` erfolgreich. Die Gesamtsuite wurde für diese begrenzte
+Prüfbedingung nicht erneut ausgeführt; die oben dokumentierten bestehenden
+Make-Importfehler bleiben unverändert.
+
+### Nachprüfung: Make-Testimporte
+
+Die bestehenden absoluten Fixture-Importe in `test_agent_delivery_retention`
+und `test_agent_delivery_verification` unterstützen jetzt sowohl Paket-Discovery
+als auch direkte Discovery aus dem Testverzeichnis. Damit ist die zuvor genannte
+Make-Einschränkung behoben. `make check PYTHON=python3` mit den vorhandenen
+Copier-Abhängigkeiten per PYTHONPATH: 506 Tests erfolgreich, anschließend
+Shellsyntaxprüfung erfolgreich. `git diff --check` ebenfalls erfolgreich.

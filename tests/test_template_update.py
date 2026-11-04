@@ -166,6 +166,18 @@ class TemplateUpdateTests(unittest.TestCase):
         self.integrate(state)
         self.assertEqual(check.inspect(state, ready=True)['phase'], 'integrated')
 
+    def test_cross_major_alias_blocks_integration_and_resume(self):
+        # The fixture's v2.0.0 and annotated v1.1.0 identify the same commit.
+        state = self.plan('v2.0.0')
+        self.start(state)
+        data = yaml.safe_load((self.project / '.copier-answers.yml').read_text())
+        self.assertEqual(data['_commit'], 'v1.1.0')
+        self.assertEqual(data['_source_commit'], state['target_commit'])
+        for ready in (False, True):
+            self.assert_unchanged_failure(lambda: check.inspect(state, ready=ready), 'Major-Grenze')
+        self.assertEqual(git(self.project, 'rev-parse', 'main'), state['base_commit'])
+        self.assertEqual(git(self.project, 'symbolic-ref', '--short', 'HEAD'), state['update_branch'])
+
     def test_submodule_survives_update_integration_and_resume(self):
         source = self.case / 'submodule'
         source.mkdir()

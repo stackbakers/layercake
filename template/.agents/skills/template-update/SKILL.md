@@ -94,10 +94,14 @@ Freigaben übertragen; keine Zustandsdatei ins Projekt committen.
 4. `inspect --state /externer/pfad/update.json` ordnet den Zustand zu. Prüfe
    `.copier-answers.yml` gemeinsam mit dem Diff: Quelle und Antworten unverändert,
    `_source_commit == target_commit` und `_commit == target_ref` oder ein
-   geprüftes Alias-Tag auf genau demselben Commit. Copier kann bei mehreren
+   geprüftes Alias-Tag derselben Major-Version auf genau demselben Commit. Copier kann bei mehreren
    Tags den von Git bevorzugten Namen speichern. Das Prüfwerkzeug löst bei
    abweichendem Namen beide Tags erneut auf; fehlende oder verschobene Tags
-   bleiben gesperrt. Metadaten nicht von Hand umschreiben. Bei anderen Abweichungen
+   bleiben gesperrt. Ein Alias über Major-Grenzen hinweg sperrt auch bei gleichem
+   Commit die Integration und Wiederaufnahme: Sonst würde das nächste automatische
+   Update der falschen Major-Linie folgen. Dafür ist ein Release mit eindeutigem
+   Major-Tag auf eigenem Commit erforderlich. Diagnosebranch erhalten, keinen
+   zweiten Render starten. Metadaten nicht von Hand umschreiben. Bei anderen Abweichungen
    anhalten. Projektbesessene Erweiterungen und lokale Zustimmungen pfadweise
    kontrollieren; unklare fachliche Konflikte mit dem Nutzer klären.
 

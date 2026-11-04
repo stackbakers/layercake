@@ -350,7 +350,10 @@ class RetentionTests(unittest.TestCase):
 
 
 class RetentionCLITests(unittest.TestCase):
-    from test_agent_delivery import DeliveryTests as Fixtures
+    if __package__:
+        from .test_agent_delivery import DeliveryTests as Fixtures
+    else:
+        from test_agent_delivery import DeliveryTests as Fixtures
     setUp = Fixtures.setUp
     cli = Fixtures.cli
 
@@ -616,7 +619,10 @@ with RepoLock(repo, 'active-cancel'):
         execute.assert_not_called()
 
     def test_successful_completion_finalizes_but_active_run_remains_protected(self):
-        from test_agent_delivery_verification import VerificationTests
+        if __package__:
+            from .test_agent_delivery_verification import VerificationTests
+        else:
+            from test_agent_delivery_verification import VerificationTests
         fixture = VerificationTests(); fixture.setUp(); self.addCleanup(fixture.doCleanups)
         (fixture.root/'value.txt').write_text('1\n')
         runner = fixture.runner(sqlite=True)
@@ -627,7 +633,10 @@ with RepoLock(repo, 'active-cancel'):
 
     def test_runner_blocks_allocation_before_copy_and_retains_pressure(self):
         from delivery.runner import new_state, Runner
-        from test_agent_delivery import FakeSandbox, FakeAdapters
+        if __package__:
+            from .test_agent_delivery import FakeSandbox, FakeAdapters
+        else:
+            from test_agent_delivery import FakeSandbox, FakeAdapters
         state = new_state(self.repo, copy.deepcopy(self.config), copy.deepcopy(self.task), 'pressure')
         journal = Journal.create(self.repo, state)
         runner = Runner(self.repo, journal, state, FakeSandbox(), FakeAdapters('repair'))
@@ -643,7 +652,10 @@ with RepoLock(repo, 'active-cancel'):
 
     def test_guarded_disk_pressure_deletes_once_and_explicit_retry_rechecks(self):
         from delivery.runner import new_state, Runner, run_guarded
-        from test_agent_delivery import FakeSandbox, FakeAdapters
+        if __package__:
+            from .test_agent_delivery import FakeSandbox, FakeAdapters
+        else:
+            from test_agent_delivery import FakeSandbox, FakeAdapters
         helper = RetentionTests(); helper.repo = self.repo
         old = [helper.run_record('old'+str(i)) for i in range(4)]
         state = new_state(self.repo, copy.deepcopy(self.config), copy.deepcopy(self.task), 'pressure')
@@ -692,7 +704,10 @@ with RepoLock(repo, 'active-cancel'):
 
     def assert_cli_pressure_resume(self, previous_pressure):
         from delivery.runner import Runner
-        from test_agent_delivery_verification import VerificationTests
+        if __package__:
+            from .test_agent_delivery_verification import VerificationTests
+        else:
+            from test_agent_delivery_verification import VerificationTests
         fixture = VerificationTests(); fixture.setUp(); self.addCleanup(fixture.doCleanups)
         (fixture.root/'value.txt').write_text('1\n')
         runner = fixture.runner(sqlite=True)
@@ -745,7 +760,10 @@ with RepoLock(repo, 'active-cancel'):
     def test_active_check_storage_exhaustion_retains_run_and_does_not_sweep(self):
         from delivery.runner import new_state, Runner
         from delivery.evidence import Evidence
-        from test_agent_delivery import FakeSandbox, FakeAdapters
+        if __package__:
+            from .test_agent_delivery import FakeSandbox, FakeAdapters
+        else:
+            from test_agent_delivery import FakeSandbox, FakeAdapters
         config = copy.deepcopy(self.config)
         config['verification']['checks'] = [{'id':'disk', 'program':sys.executable, 'args':['-c','print("bytes")'],
             'cwd':'.','required':True,'timeout_minutes':1}]
