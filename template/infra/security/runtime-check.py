@@ -19,7 +19,7 @@ def main():
     except ValueError:
         available = False
     if not available:
-        sys.exit('Bubblewrap sandbox unavailable. Run agent-delivery doctor --sandbox-only; see infra/security/README.md')
+        sys.exit('Bubblewrap sandbox unavailable. Run agent-delivery doctor --sandbox-only; see README.md')
     print(json.dumps({'filesystem_sandbox': True, 'apparmor_profile': profile}))
 
 

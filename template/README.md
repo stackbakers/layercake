@@ -1,91 +1,82 @@
 # Projektumgebung
 
-Dieses Verzeichnis enthält die eigenständige Infrastrukturvorlage. Versionierte
-Projekte werden mit Copier aus einem ausdrücklich gewählten Release erzeugt oder
-aus einem geprüften Releasearchiv entpackt, jeweils einschließlich versteckter
-Dateien und `.copier-answers.yml`. Es enthält keine Entwicklungs-OpenSpec-Inhalte,
-Tests oder Delivery-Konfiguration. Ein konsumierbares Release setzt die separate
-Freigabe aller Template-Changes voraus. Einen Root-Merge aus dem
-Entwicklungsrepository nicht als Projektupdate verwenden.
+Docker-/VS-Code-Umgebung aus einer versionierten Copier-Vorlage. Keine
+Quellhistorie, Entwicklungstests, OpenSpec-Inhalte oder Delivery-Konfiguration.
 
-Voraussetzungen: Python 3, Make, Docker Compose ab 2.24, ein verfügbares Debian-
-Basisimage `devenv/core:latest` (oder `CORE_IMAGE` in `.env`) mit dem konfigurierten
-Nicht-root-Benutzer. Für den Sandbox-Start: lokaler Linux-x86_64-Docker-Host mit
-AppArmor ABI 4. Siehe [Hosteinrichtung](infra/security/README.md). Privilegierte
-Hostaktionen sind separat freizugeben; diese Vorlage installiert keine Hostprofile.
+## Quickstart
 
-`make init` legt `.env` ohne Überschreiben an. Anschließend eindeutigen
-`COMPOSE_PROJECT_NAME`, Image und Benutzer prüfen. Auf dem Host: `make build`,
-`make up`; interaktiv: `make shell` oder `make tmux`. `make stop` und danach
-`make recreate` übernehmen Imageänderungen unter Erhalt der Volumes. `make down`
-entfernt Container und Netzwerk, nicht das Home-Volume. `make config` validiert
-Compose ohne Containerstart. VS Code verwendet dieselbe Konfiguration und startet
-`make init bootstrap` nach Erstellung. `bootstrap` installiert keine Testpakete
-der Template-Entwicklung.
+Host: Python 3, Make, Docker Compose ≥2.24, Linux x86_64, AppArmor ABI 4,
+Usernamespaces. Basisimage: Debian mit vorhandenem Nicht-root-Benutzer;
+Defaults `devenv/core:latest`, `vscode`. UID/GID passend zum Host konfigurieren.
+SSH-Agent mit gültigem `SSH_AUTH_SOCK` vor `make init` bereitstellen.
+
+```sh
+make init                       # vorhandene .env bleibt erhalten
+# .env prüfen: Projektname, Image, Benutzer, Home und SSH-Agent
+# Einmalig auf dem Host nach administrativer Freigabe:
+sudo sh infra/security/install-host.sh
+make host-check
+make up
+make shell                      # alternativ: make tmux
+```
+
+VS Code: **Dev Containers: Reopen in Container**. `initializeCommand` startet
+Make auf dem Host; Post-Start prüft die Sandbox. Neubau: auf dem Host
+`make stop`, `make recreate`, dann Reopen; kein **Rebuild Container**.
+
+[Sicherheitsmodell, Hostinstallation und Diagnose](docs/security.md).
 
 ## Eigene Git-Historie und Vorlagenupdates
 
-Nach Generierung oder Entpacken selbst `git init`, `git add .` und
-`git commit -m "Initialize generated project"` ausführen. Die Quellhistorie wird
-nicht übernommen. `.copier-answers.yml` gehört ins eigene Git; sie enthält
-Quelladresse, Release-Ref, vollständigen Quellcommit und nicht geheime Antworten.
-Nicht von Hand bearbeiten und keine Zugangsdaten darin speichern. Der gewählte
-Projektname ist in `.env.example` voreingestellt; `.env` bleibt lokale Konfiguration.
+```sh
+git init
+git add .
+git commit -m "Initialize generated project"
+```
 
-Für Updates Python >=3.10, Git >=2.27 und Copier **9.19.1** installieren,
-beispielsweise `pipx install 'copier==9.19.1'`. Die gespeicherte Quelle und Tags
-müssen erreichbar sein. Für den Skill `COPIER_PYTHON` auf den Pythoninterpreter
-mit installiertem Copier setzen; bei pipx ist dies der Interpreter seiner
-Copier-Umgebung, nicht automatisch das System-Python. Sowohl das Prüfwerkzeug
-als auch `-m copier` müssen mit diesem Interpreter laufen. Der mitgelieferte
-[template-update-Skill](.agents/skills/template-update/SKILL.md) prüft die Basis
-und wählt ein ausdrückliches Zielrelease oder das neueste kompatible stabile
-Release derselben Major-Linie. Er berichtet den aufgelösten Zielcommit vor dem
-Schreiben. Keine automatische Auswahl von HEAD und kein Downgrade.
+- `.copier-answers.yml` versionieren: Quelle, Release-Ref, vollständiger Quellcommit,
+  Antworten. Keine Secrets und keine manuellen Metadatenänderungen.
+- `.env.example` enthält den generierten Projektnamen; `.env` bleibt lokal.
+- Updates: Python ≥3.10, Git ≥2.27, Copier exakt **9.19.1**, beispielsweise
+  `pipx install 'copier==9.19.1'`. `COPIER_PYTHON`: Interpreter der Copier-Umgebung;
+  sowohl Prüfwerkzeug als auch `-m copier` damit ausführen.
+- Quelle und unveränderte Release-Tags müssen erreichbar sein. Worktree/Index
+  sauber; lokale Anpassungen vorher bewusst committen.
+- `$template-update`: explizites Release oder neuestes kompatibles stabiles Release
+  derselben Major-Linie; Zielcommit vor Änderungen berichten. Kein HEAD/Downgrade.
+- Ein Render auf eigenem Branch; Herkunft, Diff, Konfliktmarker, `.rej` und
+  unmerged Index prüfen. Integration erst nach erfolgreichen Projektchecks.
+- Konflikte/Fehler: Branch und Lösungen erhalten, dokumentierte Wiederaufnahme;
+  kein zweiter Render. Änderungen am Hauptbranch blockieren die Integration.
+- Updateauftrag: nötige lokale Commits und Integration. Push, Veröffentlichung,
+  Containerneustart und privilegierte Hostaktionen separat beauftragen.
+- Fehlende Basis: anhalten; Altprojektmigration nur mit ausdrücklichem Auftrag,
+  belegter alter Basis, temporärer Generierung und Schutz fachlicher Dateien.
+- Dateibaum-Reproduzierbarkeit umfasst keine beweglichen Images/apt/npm-Quellen.
 
-Vorher lokale Anpassungen bewusst committen; Worktree und Index müssen sauber
-sein. Der Skill aktualisiert einmal mit Copier auf einem eigenen Updatebranch,
-prüft Inline-Konflikte, `.rej`, unmerged Index und Herkunftsmetadaten gemeinsam
-mit dem gesamten Diff. Erst nach erfolgreichen projektspezifischen Checks werden
-die nötigen lokalen Commits erstellt und lokal integriert. Bei Konflikten oder
-fehlgeschlagenen Checks bleiben Branch und Lösungen für die dokumentierte
-Wiederaufnahme erhalten. Hauptbranchänderungen blockieren die Integration.
-Ein Copier-Exitcode allein beweist keinen Updateerfolg. Keine festen Tests der
-Template-Entwicklung im Projekt voraussetzen und kein `--trust` verwenden.
-
-Ein Updateauftrag erlaubt keine Pushes, Veröffentlichung oder Containerneustarts.
-Ohne gültige Metadaten stoppt der Skill; Altprojekte benötigen eine ausdrücklich
-beauftragte [Migration](.agents/skills/template-update/references/migration.md)
-mit belegter Altbasis und Schutz fachlicher Inhalte sowie lokaler Freigaben.
-
-Reproduzierbarkeit bezieht sich auf den Vorlagendateibaum. Bewegliche Images wie
-`devenv/core:latest` und externe Paketquellen erlauben daraus keine Aussage über
-einen reproduzierbaren Imagebau.
+[Update-Skill](.agents/skills/template-update/SKILL.md) ·
+[Migration](.agents/skills/template-update/references/migration.md)
 
 ## Projektbesessene Erweiterungen
 
-- `project/packages.txt`: Debian-Paketnamen, ein Name pro Zeile; leere Zeilen und
-  vollständige Kommentarzeilen mit `#` werden ignoriert. Danach Image neu bauen.
-- `project.mk`: eigene Make-Ziele. `bootstrap-project` mit einem Rezept definieren,
-  um Anwendungsabhängigkeiten einzurichten. `bootstrap` ruft dieses Ziel auf.
-  Eigene Testziele ebenfalls hier definieren; keine Template-Testabhängigkeiten.
-- `compose.project.yml`: zusätzliche Dienste und Volumes. In der projektbesessenen
-  `.devcontainer/devcontainer.json` `dockerComposeFile` auf
-  `["../docker-compose.yml", "../compose.project.yml"]` setzen. Bei Bedarf
-  `runServices` erweitern. Make und VS Code verwenden beide dieselbe Dateiliste.
-  Build-Kontext bleibt das Projekt; neue Dateien sind innerhalb davon aufzulösen.
-- `.env`, `.devcontainer/devcontainer.json`, `project/` und `project.mk` gehören dem
-  Projekt. Zentrale Laufzeitdateien sind `infra/`, `infra/devenv.mk` und die
-  Basis-Compose-Datei. Erweiterungen benötigen keine Änderung dieser Dateien.
+| Datei | Anpassung |
+| --- | --- |
+| `project/packages.txt` | Debian-Paketnamen, ein Name pro Zeile; leere Zeilen/volle Kommentarzeilen ignoriert; danach neu bauen |
+| `project.mk` | Make-Ziele; `bootstrap-project` für Anwendungsabhängigkeiten; eigene Prüfziele |
+| `compose.project.yml` | Zusätzliche Dienste/Volumes; in `.devcontainer/devcontainer.json` zu `dockerComposeFile` hinzufügen |
+| `.devcontainer/devcontainer.json` | Projektbezogene Editorintegration |
+| `.env`, `project/`, `project.mk` | Projektbesitz |
+| `infra/`, Basis-Compose und Make-Include | Zentral gepflegte Infrastruktur |
 
-OpenSpec bei Bedarf im Projekt selbst initialisieren. `agent-delivery` wird im
-Image aus dem mitgelieferten Skill installiert; seine Projektkonfiguration,
-Budgets, Rollen und lokalen Freigaben werden erst im Projekt eingerichtet.
-Die ausgewählten Skills `commit`, `delegate-change`, `provision-vm` und
-`template-update` sind lokal vorhanden. Der reguläre Claude-Skill-Einstieg
-verweist innerhalb des Projekts auf die kanonische
-`delegate-change`-Anleitung; es werden keine Symlinks benötigt.
-Weitere providerspezifische OpenSpec-Skills erzeugt das Projekt bei Einrichtung.
+Compose-Dateiliste beispielsweise `["../docker-compose.yml", "../compose.project.yml"]`;
+Make und VS Code verwenden dieselbe Liste. Bei Bedarf `runServices` anpassen;
+Engine-Laufzeitoptionen ausschließlich über Compose definieren.
+`bootstrap` ruft `bootstrap-project` auf; keine Template-Testpakete im Projekt.
+
+OpenSpec selbst initialisieren; Provider-Skills dabei projektspezifisch erzeugen.
+Mitgeliefert: `commit`, `delegate-change`, `provision-vm`, `template-update`.
+Claude-Einstieg verweist auf die kanonische Delegationsanleitung. Rollen, Budgets
+und lokale Freigaben erst im Projekt einrichten.
 
 ## Interaktive Umgebung
 
@@ -124,3 +115,104 @@ Server, Sitzungen und Prozesse erhalten dadurch keine nachträgliche Neukonfigur
 Neue tmux-Fenster unterliegen zudem den eigenen tmux-Umgebungsregeln.
 Die interaktive Umgebung ändert keine Umgebungsfilter der isolierten Worker;
 deren Filter und Richtlinien bleiben unabhängig davon wirksam.
+
+## Betrieb und Persistenz
+
+| Target | Wirkung |
+| --- | --- |
+| `make`, `all`, `build` | Service-Image bauen |
+| `rebuild` | Build ohne Cache; Basisimage nicht automatisch neu laden |
+| `up` | Bauen und Engine-Container starten |
+| `stop` | Container und IDE-/tmux-Prozesse stoppen |
+| `recreate` | Nach Stop neu bauen/erstellen; Volumes erhalten |
+| `shell`, `tmux` | Shell bzw. Sitzung `docker` öffnen |
+| `config` | Compose validieren |
+| `down` | Container/Netzwerk entfernen; Home bleibt |
+
+Workspace: Bind-Mount nach `/workspace`. Home: `<compose-projektname>_home`;
+Erstbefüllung aus dem Image nur bei leerem Volume. Anmeldungen, Dotfiles und
+History bleiben bei Neuerstellung erhalten; laufende Prozesse nicht.
+Neue Images überschreiben kein vorhandenes Home. Dotfiles bei Bedarf mit
+`vcsh pull` aktualisieren; SSH-Zugriff erforderlich. `down -v` löscht Volumedaten.
+
+Basisimage aktualisieren: Image im selben Daemon bereitstellen, `CORE_IMAGE`
+prüfen, `make stop`, `make recreate`, VS Code Reopen. Neue `@latest`-npm-Pakete:
+`make stop`, `make rebuild`, `make recreate`. Kein automatisches Update laufender Tools.
+
+## Docker und Credentials
+
+Host-Daemon über `DOCKER_SOCKET_PATH` (Default `/var/run/docker.sock`), Mount nach
+`/var/run/docker-host.sock`; lokaler Proxy stellt `/var/run/docker.sock` bereit.
+Host-Socket muss existieren; GID und Rechte werden nicht geändert. Bind-Quellen
+werden vom Host aufgelöst; `/workspace` muss dort nicht existieren.
+Prüfung: `docker version`, `docker compose version`, `docker buildx version`.
+
+DSH-Key optional in `~/.config/dsh/key.env` auf dem Host, Modus 0600:
+`DEEPSEEK_API_KEY=…`. Kein zusätzlicher Compose-`environment`-Eintrag gleichen
+Namens, auch kein leerer. Fehlende Datei lässt den Key ungesetzt.
+Nach Änderung `make stop`, `make recreate`, Reopen; kein Rebuild nötig.
+`agent-delivery doctor`: `auth: present` bestätigt die Variable, keine API-Anfrage.
+Inspect/Compose-Ausgaben und `.local/dev-container/` können Secrets enthalten.
+
+## Delegation und Telegram
+
+```sh
+agent-delivery doctor
+agent-delivery config
+agent-delivery run --change mein-change
+agent-delivery status RUN --follow
+```
+
+Projektregeln: `.agent-delivery/config.json`; lokale Verfügbarkeit/Zustimmungen:
+ignorierte `config.local.json`. Bestehende Konfiguration bewusst mit `config migrate`
+aufteilen. Aufrufende Sitzung bleibt Supervisor; Updates und interne Handoffs über
+`resume --decision FILE`. `direct` nutzt deren Umgebung/Docker-Zugang; `sandbox`
+benötigt die separate Sandboxeinrichtung. Budgets und Reviews gelten in beiden Modi.
+
+Neue Runs: private SQLite-Metadaten; ältere JSON-Runs behalten Backend und Budgets.
+`outcome.json` dokumentiert regulären Halt, `completion.json` nur geprüften Erfolg
+für denselben Snapshot. Diagnoseexporte ersetzen keine SQLite-Wiederherstellung.
+Optimierte Prüfplanung und Receipt-Reuse sind getrennte Opt-ins; unbekannte/externe
+Eingaben erzwingen Ausführung. Retention löscht nur freigegebene ganze Runs;
+aktiver/recoverbarer Zustand bleibt geschützt.
+
+Telegram: `AGENT_DELIVERY_TELEGRAM_TOKEN` lokal konfigurieren, `dialog pair`,
+`dialog serve` unabhängig betreiben. Erste vollständige gültige Antwort gewinnt.
+`/tools off` bzw. `/tools 5`, `/verbosity kurz|normal|ausführlich` steuern Meldungen.
+Automatische Wiederaufnahme benötigt ausdrückliche Bindung derselben Unterhaltung;
+Empfängerstart allein garantiert keinen Agentenempfang.
+
+[CLI](.agents/skills/delegate-change/references/help.md) ·
+[Telegram](.agents/skills/delegate-change/references/telegram.md) ·
+[Worker-Protokoll](.agents/skills/delegate-change/references/worker-protocol.md)
+
+## Virtuelle Maschinen
+
+Lokaler Linux-x86_64-Docker-Host, KVM, `/dev/kvm`, `/dev/net/tun` erforderlich;
+Docker Desktop/ARM64 nicht unterstützt. Geräte/NET_ADMIN nur im VM-Container.
+
+```sh
+python3 .agents/skills/provision-vm/scripts/provision-vm.py ubuntu --dry-run
+# Konkrete Ressourcen, Geräte, Downloads, Netzwerk und Ports freigeben lassen.
+python3 .agents/skills/provision-vm/scripts/provision-vm.py ubuntu
+```
+
+Defaults: 2 CPUs, 4G RAM, 64G Disk, Host-Loopback-Port 8006; Optionen `--cpus`,
+`--ram`, `--disk`, `--name`, `--port`. `ubuntu`: Desktop, `ubuntus`: Server.
+Digest-gepinntes QEMU-Image 7.50, bewusst über `QEMU_IMAGE` überschreibbar.
+Erststart lädt Image/Installationsmedium; Installation interaktiv über
+`http://127.0.0.1:8006/`. Laufender Container bedeutet keinen installierten Gast.
+
+Konfiguration `.local/vms/<name>/compose.json`, Volume `<projekt>-vm-<name>_storage`.
+Identische Aufrufe verwenden dieselbe VM; geänderte Konfiguration unter gleichem
+Namen und parallele Starts werden abgelehnt. Status/Logs/Stop-Befehle liefert der
+Helfer. `stop`/`down` erhalten Daten; `down -v` benötigt Löschfreigabe.
+`make down` stoppt keine VMs in separaten Compose-Projekten.
+
+## Rechte und Freigaben
+
+Passwortloses sudo und Docker-Socket-Zugriff sind keine Isolation gegenüber dem
+Host. Agenten benötigen vor sudo/su und privilegierten Docker-Aktionen konkrete
+Freigaben gemäß `AGENTS.md`; dieselbe Unix-ID trennt Mensch und Agent nicht.
+OpenCode-Muster für direkte sudo/su-Aufrufe erfassen keine indirekte Rechteerhöhung.
+Automatische Bestätigung oder Agent-Overrides dürfen Projektregeln nicht umgehen.

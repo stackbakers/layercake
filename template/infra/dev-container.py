@@ -67,7 +67,7 @@ def preflight():
         raise ValueError('Sandbox requires a Linux x86_64 Docker daemon')
     security = info.get('SecurityOptions') or []
     if not any('apparmor' in option for option in security):
-        raise ValueError('Docker host requires AppArmor; see infra/security/README.md')
+        raise ValueError('Docker host requires AppArmor; see README.md')
     if any('rootless' in option for option in security):
         raise ValueError('Rootless Docker is not validated for this sandbox workflow')
 
@@ -248,7 +248,7 @@ def up(recreate=False):
     except (ValueError, OSError, subprocess.SubprocessError):
         # A failed sandbox must never be presented to VS Code as usable.
         run(*DOCKER, 'stop', name)
-        raise ValueError('Sandbox start/check failed; see infra/security/README.md for host setup')
+        raise ValueError('Sandbox start/check failed; see README.md for host setup')
     checkpoint_path().unlink(missing_ok=True)
     print('Development container ready: ' + name)
 
