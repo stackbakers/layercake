@@ -66,8 +66,14 @@ def parser():
     maintenance.add_argument('--keep-failed', type=int, default=5)
     dialog = commands.add_parser('dialog', help='Attached CLI/Telegram dialog')
     ds = dialog.add_subparsers(dest='dialog_operation', required=True)
-    for name in ('pair', 'serve', 'pending', 'open', 'messages'):
+    for name in ('pair', 'serve', 'pending', 'messages', 'status'):
         ds.add_parser(name)
+    op = ds.add_parser('open'); op.add_argument('--codex-thread', help='Explizite lokale Codex-Thread-UUID')
+    op.add_argument('--profile', help='Explizites lokales Codex-Profil für die Wiederaufnahme')
+    for name in ('claim', 'ack-answer', 'reconcile', 'retry'):
+        op = ds.add_parser(name); op.add_argument('question_id'); op.add_argument('--session', required=True)
+        if name == 'ack-answer': op.add_argument('--claim', required=True)
+        if name == 'reconcile': op.add_argument('--checked', action='store_true', help='Laufzustand und mögliche Aktionen wurden abgeglichen')
     receive = ds.add_parser('receive'); receive.add_argument('--wait', action='store_true')
     ack = ds.add_parser('ack'); ack.add_argument('message_id')
     for name in ('close', 'recover', 'adopt'):

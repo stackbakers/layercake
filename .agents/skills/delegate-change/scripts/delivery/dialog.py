@@ -4,8 +4,10 @@ import fcntl
 import hashlib
 import json
 import os
+from pathlib import Path
 import secrets
 import select
+import subprocess
 import sys
 import time
 import urllib.request
@@ -52,12 +54,15 @@ class Mailbox:
             if not tool or s['interval']:
                 s['tools' if tool else 'outbox'].append({'id': uuid.uuid4().hex, 'text': text, 'time': time.time()})
 
-    def ask(self, run, text, options):
+    def ask(self, run, text, options, session=None):
         if not run.strip() or not text.strip() or not options or any(not x.strip() for x in options):
             raise DeliveryError('Lauf, Frage und mindestens eine nichtleere Option erforderlich')
         key = uuid.uuid4().hex[:12]
         with self.edit() as s:
             q = {'id': key, 'run': run, 'text': text, 'options': options + ['Andere Weisung'], 'answer': None}
+            if session:
+                self.check_session(s, session)
+                q['session'] = session
             s['questions'][key] = q
             s['outbox'].append({'id': uuid.uuid4().hex, 'text': render(q), 'question': key, 'time': time.time()})
         return q
@@ -66,9 +71,24 @@ class Mailbox:
         with self.edit() as s:
             return answer_question(s, key, value, source)
 
-    def open_session(self):
+    def open_session(self, codex_thread=None, project=None, profile=None):
+        if profile is not None and (not codex_thread or not profile.strip() or profile.startswith('-')):
+            raise DeliveryError('Profil erfordert eine Codex-Thread-Bindung und einen gültigen Namen')
+        if codex_thread:
+            try:
+                codex_thread = str(uuid.UUID(codex_thread))
+                context = os.environ.get('CODEX_THREAD_ID')
+                if context and str(uuid.UUID(context)) != codex_thread:
+                    raise DeliveryError('Codex-Thread widerspricht lokalem Kontext')
+            except ValueError:
+                raise DeliveryError('Ungültige Codex-Thread-UUID') from None
         key = uuid.uuid4().hex
         with self.edit() as s:
+            s.pop('binding', None)
+            if codex_thread:
+                home = str(Path(os.environ.get('CODEX_HOME') or '~/.codex').expanduser().resolve())
+                s['binding'] = {'session': key, 'thread': codex_thread, 'project': str(project.resolve()),
+                                'codex_home': home, 'profile': profile}
             s['session'] = key
             s['session_started_at'] = time.time()
         return key
@@ -77,6 +97,7 @@ class Mailbox:
         with self.edit() as s:
             self.check_session(s, session)
             s.pop('session')
+            s.pop('binding', None)
             s.pop('session_started_at', None)
 
     @staticmethod
@@ -137,8 +158,123 @@ def answer_question(s, key, value, source):
     if not 1 <= option <= len(q['options']) or (option == len(q['options']) and not guidance):
         raise DeliveryError('Ungültige Option oder fehlende andere Weisung')
     q['answer'] = {'option': option, 'guidance': guidance, 'source': source, 'time': time.time()}
-    s['outbox'].append({'id': uuid.uuid4().hex, 'text': f'Frage {key}: über {source} beantwortet; erledigt.', 'time': time.time()})
+    binding = s.get('binding')
+    if binding and q.get('session') == s.get('session') == binding['session']:
+        q['handoff'] = {'session': binding['session'], 'thread': binding['thread'],
+                        'project': binding['project'], 'codex_home': binding.get('codex_home'),
+                        'profile': binding.get('profile'), 'state': 'pending', 'attempts': 0,
+                        'last_attempt': None, 'error': None}
+    s['outbox'].append({'id': uuid.uuid4().hex, 'text': f'Frage {key}: Antwort über {source} gespeichert; Übernahme noch nicht bestätigt.', 'time': time.time()})
     return True
+
+
+
+def handoff_for(s, key, session):
+    Mailbox.check_session(s, session)
+    q = s['questions'].get(key)
+    h = q.get('handoff') if q else None
+    binding = s.get('binding')
+    if (not h or not binding or h['session'] != session or binding['session'] != session
+            or any(binding.get(k) != h.get(k) for k in ('thread', 'project', 'codex_home', 'profile'))
+            or not h.get('codex_home')):
+        raise DeliveryError('Keine gültige gebundene Übergabe')
+    return h
+
+
+def claim_answer(s, key, session):
+    h = handoff_for(s, key, session)
+    if h['state'] not in ('pending', 'requested'):
+        return None
+    h['state'] = 'claimed'
+    h['claim'] = uuid.uuid4().hex
+    return {'question_id': key, 'answer': dict(s['questions'][key]['answer']), 'claim': h['claim']}
+
+
+QUEUE_TIMEOUT = 15
+
+
+def process_handoffs(box, now=None):
+    with box.edit() as s:
+        candidates = list(s['questions'])
+    for key in candidates:
+        with box.edit() as s:
+            q = s['questions'].get(key, {})
+            h = q.get('handoff')
+            if not h or h['state'] not in ('pending', 'requested') or h['attempts'] >= 3:
+                continue
+            attempt_time = time.time() if now is None else now
+            if h['last_attempt'] is not None and attempt_time - h['last_attempt'] < 30:
+                continue
+            try:
+                handoff_for(s, key, h['session'])
+            except DeliveryError:
+                continue
+            h['attempts'] += 1
+            h['last_attempt'] = attempt_time
+            h['state'] = 'pending'
+            target = dict(h)
+        # Recheck immediately before invoking the external process. Claims and
+        # closed sessions are also checked on the receiving side.
+        with box.edit() as s:
+            try:
+                current = handoff_for(s, key, target['session'])
+                if current['state'] != 'pending' or current['attempts'] != target['attempts']:
+                    continue
+            except DeliveryError:
+                continue
+        message = (f"Gespeicherte Antwort übernehmen: agent-delivery dialog claim {key} "
+                   f"--session {target['session']}. Laufzustand und Freigaben prüfen; "
+                   "CLAIM auf den zurückgegebenen Claim setzen und danach "
+                   f"agent-delivery dialog ack-answer {key} --session {target['session']} "
+                   '--claim "$CLAIM" ausführen. Dieser Hinweis ist keine Freigabe.')
+        try:
+            command = ['codex']
+            if target.get('profile') is not None:
+                command += ['--profile', target['profile']]
+            command += ['queue', '--thread', target['thread'], '--message', message, '--resume']
+            env = dict(os.environ, CODEX_HOME=target['codex_home'])
+            result = subprocess.run(command, cwd=target['project'], env=env,
+                                    capture_output=True, text=True, timeout=QUEUE_TIMEOUT, check=False)
+            output = (result.stdout + '\n' + result.stderr).strip()
+            category = 'exit_error' if result.returncode else 'resume_warning' if 'warn' in output.lower() else None
+            exit_code = result.returncode
+            error = ('Codex queue fehlgeschlagen' if result.returncode else
+                     'Codex meldet Warnung zur Wiederaufnahme' if category else None)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            category = ('timeout' if isinstance(exc, subprocess.TimeoutExpired) else
+                        'missing_executable' if isinstance(exc, FileNotFoundError) else 'os_error')
+            exit_code = None
+            error = 'Codex queue nicht verfügbar oder Zeitlimit überschritten: ' + type(exc).__name__
+        with box.edit() as s:
+            try:
+                h = handoff_for(s, key, target['session'])
+            except DeliveryError:
+                continue
+            if h and h['state'] == 'pending' and h['attempts'] == target['attempts']:
+                h['error'] = error
+                h['error_category'] = category
+                h['exit_code'] = exit_code
+                if not error:
+                    h['state'] = 'requested'
+
+
+def handoff_status(s, key, h):
+    """Provide actionable hints only for the current, valid binding."""
+    result = dict(h)
+    try:
+        handoff_for(s, key, h['session'])
+    except DeliveryError:
+        result['hint'] = 'Bindung ungültig; gespeicherte Antwort bewusst manuell prüfen.'
+        return result
+    session = h['session']
+    if h['state'] in ('pending', 'requested'):
+        result['hint'] = (f'agent-delivery dialog retry {key} --session {session}; '
+                          f'agent-delivery dialog claim {key} --session {session}')
+    elif h['state'] in ('claimed', 'needs-reconciliation'):
+        result['hint'] = f'Ungeklärten Claim abgleichen: agent-delivery dialog reconcile {key} --session {session}'
+    else:
+        result['hint'] = 'Übernahme bestätigt.'
+    return result
 
 
 def render(q):
@@ -234,6 +370,14 @@ def incoming(box, update):
                 pending = [q['id'] for q in s['questions'].values() if q['answer'] is None]
                 reply = f"Tools: {s['interval']} min; {s['verbosity']}; offene Fragen: {', '.join(pending) or 'keine'}"
                 reply += f"; wartende Nachrichten: {len(s.get('messages', []))}"
+                for q in s['questions'].values():
+                    h = q.get('handoff')
+                    if h:
+                        info = handoff_status(s, q['id'], h)
+                        reply += (f"\nFrage {q['id']}: Antwort gespeichert; Übergabe {h['state']}; "
+                                  f"Versuche {h['attempts']}/3; Fehlerkategorie: {h.get('error_category') or 'keine'}; "
+                                  f"Exitcode: {h.get('exit_code')}; {info['hint']}")
+                reply += f"\nEmpfängeraktivität: {s.get('receiver_activity') or 'unbekannt'} (gegebenenfalls ausgefallen)"
                 if s.get('legacy_pending'):
                     reply += '\nOffene Übernahmen: ' + ', '.join('/confirm ' + key for key in s['legacy_pending'])
             elif text.startswith('/answer '):
@@ -257,7 +401,9 @@ def incoming(box, update):
             try:
                 _, key, value = text.split(maxsplit=2)
                 accepted = answer_question(s, key, value, 'Telegram')
-                reply = 'Antwort angenommen.' if accepted else 'Bereits beantwortet; Anfrage hinfällig.'
+                reply = (('Antwort gespeichert; Agentenübernahme nicht bestätigt.'
+                          if s['questions'][key].get('handoff') else 'Antwort angenommen.')
+                         if accepted else 'Bereits beantwortet; Anfrage hinfällig.')
             except (DeliveryError, ValueError) as exc:
                 reply = str(exc) if isinstance(exc, DeliveryError) else '/answer FRAGE-ID NUMMER [Weisung]'
         if reply:
@@ -296,6 +442,10 @@ def wait(box, key, session=None):
             if q is None:
                 raise DeliveryError('Unbekannte Frage')
             answer = q['answer']
+            if answer is not None and q.get('handoff'):
+                answer = claim_answer(s, key, session)
+                if answer is None:
+                    return {'question_id': key, 'state': q['handoff']['state']}
         if answer is not None:
             return answer
         message = box.receive(session) if session else None
@@ -338,6 +488,7 @@ def command(repo, args):
             api = Telegram(token)
             while True:
                 try:
+                    process_handoffs(box)
                     flush(box, api)
                 except DeliveryError:
                     print('Telegram-Zustellung gestört; Empfang wird fortgesetzt.', file=sys.stderr)
@@ -346,6 +497,7 @@ def command(repo, args):
                         # After a day without updates, rediscover the queue with
                         # offset=0. Telegram retains updates for only 24 hours;
                         # a week-long idle period may have reset the ID sequence.
+                        s['receiver_activity'] = time.time()
                         last_update = s.get('last_update_at')
                         offset = s['offset'] if last_update is not None and time.time() - last_update < 86400 else 0
                     for update in api.call('getUpdates', offset=offset, timeout=5, allowed_updates=['message']):
@@ -354,7 +506,7 @@ def command(repo, args):
                     print('Telegram-Verbindung gestört; erneuter Versuch in 5 Sekunden.', file=sys.stderr)
                     time.sleep(5)
     elif operation == 'ask':
-        q = box.ask(args.run_id, args.text, args.option)
+        q = box.ask(args.run_id, args.text, args.option, args.session)
         print(render(q), flush=True)
         print(json.dumps(wait(box, q['id'], args.session), ensure_ascii=False))
     elif operation == 'wait':
@@ -368,13 +520,50 @@ def command(repo, args):
     elif operation == 'ack':
         box.acknowledge(args.session, args.message_id)
     elif operation == 'open':
-        print(box.open_session())
+        print(box.open_session(args.codex_thread, repo.root, args.profile))
     elif operation == 'close':
         box.close_session(args.session)
     elif operation == 'recover':
         box.recover(args.session)
     elif operation == 'adopt':
         box.adopt(args.session, args.message_id)
+    elif operation == 'claim':
+        with box.edit() as s:
+            result = claim_answer(s, args.question_id, args.session)
+        print(json.dumps(result, ensure_ascii=False))
+    elif operation == 'ack-answer':
+        with box.edit() as s:
+            h = handoff_for(s, args.question_id, args.session)
+            if h['state'] != 'claimed' or not secrets.compare_digest(h.get('claim', ''), args.claim):
+                raise DeliveryError('Ungültiger Claim')
+            h['state'] = 'acknowledged'
+    elif operation == 'reconcile':
+        with box.edit() as s:
+            h = handoff_for(s, args.question_id, args.session)
+            if h['state'] not in ('claimed', 'needs-reconciliation'):
+                raise DeliveryError('Kein ungeklärter Claim')
+            if args.checked:
+                h['state'] = 'pending'
+                h.pop('claim', None)
+                h['attempts'] = 0
+                h['last_attempt'] = None
+            else:
+                h['state'] = 'needs-reconciliation'
+    elif operation == 'retry':
+        with box.edit() as s:
+            h = handoff_for(s, args.question_id, args.session)
+            if h['state'] not in ('pending', 'requested'):
+                raise DeliveryError('Übergabe nicht erneut zustellbar')
+            h.update(state='pending', attempts=0, last_attempt=None, error=None, error_category=None, exit_code=None)
+    elif operation == 'status':
+        with box.edit() as s:
+            questions = {key: dict(q) for key, q in s['questions'].items()}
+            for key, q in questions.items():
+                if q.get('handoff'):
+                    q['handoff'] = handoff_status(s, key, q['handoff'])
+            print(json.dumps({'binding': s.get('binding'), 'receiver_activity': s.get('receiver_activity'),
+                  'receiver_note': 'Aktivität unbekannt oder möglicherweise ausgefallen',
+                  'questions': questions}, ensure_ascii=False))
     elif operation == 'messages':
         with box.edit() as s:
             print(json.dumps(s.get('messages', []), ensure_ascii=False))

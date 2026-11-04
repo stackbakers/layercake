@@ -24,30 +24,30 @@ Im Attached-Modus ist die aufrufende Sitzung selbst Supervisor. Bearbeite intern
 Übergaben ohne routinemäßige Nutzerbestätigung weiter und gib bei Phasenwechseln
 sowie spätestens ungefähr alle 60 Sekunden aktiver Arbeit ein belegtes Update.
 Frage nur bei echten Autorisierungs-, Anforderungs- oder Infrastrukturblockern.
-Im Detached-Modus liefere weiterhin ausschließlich das Entscheidungsschema;
-versprich keine Chatupdates ohne vorhandene Integration.
 
 Attached CLI/Telegram-Brücke: Nutze `agent-delivery dialog event TEXT` für Start,
 Phasenwechsel, Blockaden und Abschluss. Vor/nach Werkzeugaufrufen erfasse eine
 knappe, von Geheimnissen und personenbezogenen Daten bereinigte Beschreibung mit
 `dialog event --tool TEXT` (keine Rohlogs, Tokens oder vollständigen Befehle).
-Wenn AGENT_DELIVERY_TELEGRAM_TOKEN gesetzt ist, halte `dialog serve` als separaten
-Werkzeugprozess aktiv und verfolge dessen Fehler; ohne Token keinen Empfänger starten.
+Prüfe bei Nutzung von Telegram, ob der unabhängig betriebene Empfänger bereits läuft;
+starte keine zweite Empfängerinstanz allein wegen eines gesetzten Tokens.
 Für echte Nutzerfragen verwende `dialog ask --run-id ID --text FRAGE --option TEXT
 [--option TEXT ...]`; die letzte Option „Andere Weisung“ ergänzt das CLI selbst.
 Zeige Frage und ID auch im Chat. Halte den ask-Prozess ohne fachliche Antwortfrist
 aktiv; ein Werkzeug-Zeitlimit ist keine Antwort. Bei Prozessverlust verwende
 `dialog pending` und `dialog wait FRAGE-ID`, statt dieselbe Frage erneut anzulegen.
 CLI-Nutzer können aus einem zweiten Terminal `dialog answer FRAGE-ID '2 Weisung'`
-aufrufen. Übernimm ausschließlich die vom wartenden Prozess zurückgegebene Antwort;
-spätere Antworten sind hinfällig. Während dieser Wartephase keine Runner- oder
+aufrufen. Übernimm eine gebundene Antwort ausschließlich mit einem gültigen Claim aus dem
+Wartepfad oder `dialog claim`; ungebundene Antworten liefert der Wartepfad.
+Spätere Antworten sind hinfällig. Während dieser Wartephase keine Runner- oder
 Modellaufrufe starten; sie liegt außerhalb des Runner-Zeitbudgets. Nach Antwort
 setze dieselbe aktive Attached-Sitzung fort. Antworten sind Nutzerweisungen und
 müssen weiterhin gegen geltende Berechtigungen geprüft werden.
 Trifft die Antwort als Nutzernachricht in der aufrufenden CLI/Chat-Sitzung ein,
 übermittle sie mit `dialog answer FRAGE-ID 'NUMMER [Weisung]'` an dieselbe Ablage,
 bevor du weiterarbeitest. Bei mehreren offenen Fragen frage nach der Zuordnung.
-Falls die Ablage „hinfällig“ meldet, verwende die bereits gespeicherte Antwort.
+Falls die Ablage „hinfällig“ meldet, verwende die bereits gespeicherte Antwort
+bei Bindung nur nach erfolgreichem Claim.
 Verwende für diese Fragen keine zusätzliche blockierende Plattformabfrage, die
 Telegram nicht auflösen kann; das wartende dialog-Werkzeug ist die gemeinsame
 Abfrage. Frage/ID werden als Sitzungsupdate angezeigt, die Eingabe bleibt eine
@@ -94,8 +94,8 @@ Nach BLOCKED oder einem Gesprächsbeitrag halte dieselbe Sitzung mit
 den Prozess in kurzen Abständen; ein Werkzeug-Zeitlimit beendet nicht den Dialog.
 Untersuche bei Nachrichten den aktuellen Lauf, antworte und höre weiter zu.
 BLOCKED wird durch Empfang allein nicht aufgehoben. Beende auf Nutzerwunsch.
-Während des Wartens keine Runner- oder Modellaufrufe starten. Telegram kann keine
-beendete CLI-Sitzung wecken und keinen laufenden Werkzeugaufruf unterbrechen.
+Während des Wartens keine Runner- oder Modellaufrufe starten. Freier Dialog und ungebundene Fragen wecken keine beendete CLI-Sitzung; Telegram
+kann keinen laufenden Werkzeugaufruf unterbrechen.
 
 Nach einem Prozessverlust zeigt `dialog messages` alle unbestätigten Nachrichten
 mit Sitzungszuordnung und Bearbeitungsstatus. Prüfe bereits ausgeführte Aktionen,
@@ -114,3 +114,20 @@ für verspätet zugestellte Nachrichten nach einem Empfängerausfall und für al
 Registrierungen ohne gespeicherten Startzeitpunkt. Sie bleiben mit `dialog messages`
 sichtbar. Bei einer neuen Nachricht in der Startsekunde kann der Nutzer alternativ
 nach Ablauf dieser Sekunde erneut senden.
+
+
+### Gebundene Antwortübernahme
+
+Bei erstmaliger Registrierung für explizite Codex-Bindung `dialog open --codex-thread UUID` und bei `ask`
+und `wait` dieselbe Sitzungskennung verwenden. Nach Resume dieselbe SESSION-ID wiederverwenden;
+ein erneutes `open` widerruft die alte Bindung. Nach einem Werkzeug-Yield oder
+Zeitlimit ohne Antwort denselben Warteablauf fortsetzen; weder abschließen noch
+einen Worker starten. Ein Queue-Hinweis ist keine Freigabe und startet keinen
+Runner. Ein reaktivierter Turn beansprucht die gespeicherte Antwort mit
+`dialog claim FRAGE --session SESSION`; der gebundene Wartepfad beansprucht sie
+ebenso. Nur mit erhaltenem Claim Laufzustand, Freigaben und Budget prüfen und
+die Entscheidung verarbeiten, danach `dialog ack-answer FRAGE --session SESSION
+--claim CLAIM`. Bei bereits beanspruchter oder bestätigter Antwort keine zweite
+Entscheidung treffen. Ungeklärte Claims nicht automatisch wiederholen; zunächst
+`dialog reconcile FRAGE --session SESSION`, Laufzustand und mögliche Aktionen
+abgleichen und erst danach mit `--checked` eine erneute Übernahme ermöglichen.

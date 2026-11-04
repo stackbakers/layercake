@@ -34,8 +34,9 @@ Ein Heartbeat ist kein fachlicher Fortschritt. Frage nur bei fehlender Freigabe,
 wesentlicher fachlicher Unklarheit oder tatsächlichem Infrastrukturblocker.
 Beende den Turn erst bei geprüftem Abschluss, expliziter Unterbrechung oder
 notwendigem Nutzereingriff; niemals bloß an einer internen Supervisorübergabe.
-Attached-Fortsetzung benötigt eine aktive Sitzung. Nach Sitzungsende gibt es ohne
-Plattformunterstützung keine selbsttätige Fortsetzung oder Chatbenachrichtigung.
+Freier Dialog und ungebundene Fragen benötigen eine aktive Sitzung. Eine ausdrücklich
+gebundene Antwort kann dieselbe Codex-Unterhaltung gezielt wiederaufnehmen, sofern
+Queue und Daemon verfügbar sind.
 Die externe Supervisornutzung bleibt außerhalb der vollständigen Runner-Messung.
 
 ## Einstieg
@@ -129,9 +130,8 @@ Resume- oder Modellaufrufe starten.
 
 Für Einrichtung, Befehle und Grenzen siehe [Telegram](references/telegram.md).
 Bei gesetztem `AGENT_DELIVERY_TELEGRAM_TOKEN` nutze die Dialog-Brücke aus dem
-Supervisorprompt für Updates, Tool-Ereignisse und echte Nutzerfragen. Halte den
-Empfänger parallel zur aktiven Sitzung am Leben. Telegram ersetzt keine
-Plattformfreigaben. Detached wird durch diese Integration nicht verändert.
+Supervisorprompt für Updates, Tool-Ereignisse und echte Nutzerfragen. Nutze den unabhängig laufenden Empfänger; starte keine zweite Instanz allein wegen des Tokens.
+Telegram ersetzt keine Plattformfreigaben.
 
 ## Eigenständige Premium-Ausnahmen
 
@@ -145,3 +145,20 @@ Premium-Aufruf ist eine neue gültige Ausnahme im verbleibenden Budget erforderl
 Erhöhe keine harten Grenzen eigenmächtig. Die konfigurierten Standardgrenzen bleiben
 bei einem Premium-Aufruf mit maximal zehn Minuten. Eine Premium-Ausnahme ersetzt
 keine gesondert erforderliche Freigabe für privilegierte Aktionen.
+
+
+### Gebundene Antwortübernahme
+
+Bei erstmaliger Registrierung für explizite Codex-Bindung `dialog open --codex-thread UUID` und bei `ask`
+und `wait` dieselbe Sitzungskennung verwenden. Nach Resume dieselbe SESSION-ID wiederverwenden;
+ein erneutes `open` widerruft die alte Bindung. Nach einem Werkzeug-Yield oder
+Zeitlimit ohne Antwort denselben Warteablauf fortsetzen; weder abschließen noch
+einen Worker starten. Ein Queue-Hinweis ist keine Freigabe und startet keinen
+Runner. Ein reaktivierter Turn beansprucht die gespeicherte Antwort mit
+`dialog claim FRAGE --session SESSION`; der gebundene Wartepfad beansprucht sie
+ebenso. Nur mit erhaltenem Claim Laufzustand, Freigaben und Budget prüfen und
+die Entscheidung verarbeiten, danach `dialog ack-answer FRAGE --session SESSION
+--claim CLAIM`. Bei bereits beanspruchter oder bestätigter Antwort keine zweite
+Entscheidung treffen. Ungeklärte Claims nicht automatisch wiederholen; zunächst
+`dialog reconcile FRAGE --session SESSION`, Laufzustand und mögliche Aktionen
+abgleichen und erst danach mit `--checked` eine erneute Übernahme ermöglichen.

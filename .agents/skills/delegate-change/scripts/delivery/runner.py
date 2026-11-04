@@ -954,11 +954,26 @@ class Runner:
                 raise DeliveryError('Ausnahme überschreitet Zeitgrenze')
             if not all(in_scope(p, self.current_task()['write_scope']) for p in exception['write_scope']):
                 raise DeliveryError('Ausnahme erweitert den Schreibbereich')
+        superseded = None
+        if action == 'plan' and self.s.get('writer_candidate'):
+            candidate = self.s['writer_candidate']
+            if self.s.get('pending_import') or alive(self.s.get('active_process')):
+                raise DeliveryError('BLOCKED: writer import or owner still active', 5)
+            if snapshot(self.repo.root) != self.s['snapshot'] or not candidate.get('settled', True):
+                raise DeliveryError('BLOCKED: writer ownership/source conflict', 5)
+            retained = within(self.journal.path, candidate['source'])
+            # Compare with the saved candidate itself: the repository may have
+            # advanced through explicit snapshot reconciliation since the call.
+            if candidate_manifest(retained, candidate['manifest'], self.repo.root) != candidate['manifest']:
+                raise DeliveryError('BLOCKED: preserved writer edits changed', 5)
+            superseded = {key: candidate[key] for key in ('invocation', 'source', 'snapshot')}
+            self.s['writer_candidate'] = None
         self.s['override'] = {'resource': value.get('resource'), 'exception': exception}
         self.s['feedback']['supervisor_guidance'] = value['reason']
         decision_path = 'decisions/accepted-'+str(uuid.uuid4())+'.json'
         atomic_json(self.journal.path/decision_path,value)
-        self.journal.event('decision',action=value['action'],evidence_path=decision_path)
+        self.journal.event('decision',action=value['action'],evidence_path=decision_path,
+                           **({'superseded_writer_candidate': superseded} if superseded else {}))
         self.transition(self.s['next_phase'])
 
     def change_diff(self):

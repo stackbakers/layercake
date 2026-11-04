@@ -506,5 +506,576 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(args.option, ['One'])
 
 
+class BoundAnswerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.box = Mailbox(self.root)
+        self.thread = '12345678-1234-4234-8234-123456789abc'
+        patcher = patch.dict(os.environ, {'CODEX_THREAD_ID': self.thread})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.session = self.box.open_session(self.thread, self.root)
+
+    def question(self):
+        return self.box.ask('run', 'Question', ['Yes'], self.session)['id']
+
+    def test_queue_uses_registered_home_and_explicit_profile(self):
+        import json
+        from delivery.dialog import handoff_for, process_handoffs
+        home_a = self.root / 'home-a'
+        home_b = self.root / 'home-b'
+        with patch.dict(os.environ, {'CODEX_HOME': str(home_a / '..' / 'home-a')}):
+            self.session = self.box.open_session(self.thread, self.root, 'work')
+        key = self.question()
+        self.box.answer(key, '1 private-answer', 'CLI')
+        log = self.root / 'fake-log'
+        fake = self.root / 'codex'
+        fake.write_text('#!/usr/bin/python3\nimport json, os, sys\njson.dump([sys.argv, os.environ.get("CODEX_HOME")], open(os.environ["FAKE_LOG"], "w"))\nprint("private-answer", file=sys.stderr)\nsys.exit(1)\n')
+        fake.chmod(0o755)
+        with patch.dict(os.environ, {'CODEX_HOME': str(home_b), 'PATH': str(self.root), 'FAKE_LOG': str(log)}):
+            process_handoffs(self.box, 100)
+        argv, home = json.loads(log.read_text())
+        self.assertEqual(home, str(home_a.resolve()))
+        self.assertEqual(argv[1:4], ['--profile', 'work', 'queue'])
+        self.assertNotIn('private-answer', str(argv))
+        with self.box.edit() as state:
+            binding = state['binding']
+            handoff = state['questions'][key]['handoff']
+            self.assertEqual((binding['codex_home'], handoff['codex_home']), (home, home))
+            self.assertNotIn('private-answer', str(handoff))
+            binding['codex_home'] = str(home_b)
+            with self.assertRaises(DeliveryError):
+                handoff_for(state, key, self.session)
+            binding['codex_home'] = home
+            binding['profile'] = 'other'
+            with self.assertRaises(DeliveryError):
+                handoff_for(state, key, self.session)
+
+    def test_profile_requires_explicit_binding(self):
+        with self.assertRaises(DeliveryError):
+            self.box.open_session(profile='work')
+        with self.assertRaises(DeliveryError):
+            self.box.open_session(self.thread, self.root, '--bad')
+
+    def test_default_home_is_canonical(self):
+        with patch.dict(os.environ, {'HOME': str(self.root)}, clear=True):
+            self.session = self.box.open_session(self.thread, self.root)
+        with self.box.edit() as state:
+            self.assertEqual(state['binding']['codex_home'], str((self.root / '.codex').resolve()))
+            self.assertIsNone(state['binding']['profile'])
+
+    def test_binding_validation_and_old_question(self):
+        with self.assertRaises(DeliveryError):
+            self.box.open_session('bad', self.root)
+        with patch.dict(os.environ, {'CODEX_THREAD_ID': '12345678-1234-4234-8234-123456789abd'}):
+            with self.assertRaises(DeliveryError):
+                self.box.open_session(self.thread, self.root)
+        old = self.question()
+        self.box.open_session(self.thread, self.root)
+        self.box.answer(old, '1', 'CLI')
+        with self.box.edit() as s:
+            self.assertNotIn('handoff', s['questions'][old])
+
+    def test_atomic_answer_and_claim_race(self):
+        from delivery.dialog import claim_answer
+        key = self.question()
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: self.box.answer(key, '1', 'CLI'), range(2)))
+        self.assertEqual(sorted(results), [False, True])
+        def claim(_):
+            with Mailbox(self.root).edit() as s:
+                return claim_answer(s, key, self.session)
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(claim, range(2)))
+        self.assertEqual(sum(x is not None for x in results), 1)
+        winner = next(x for x in results if x)
+        repo = type('Repo', (), {'data': self.root, 'root': self.root})()
+        with self.assertRaises(DeliveryError):
+            command(repo, parser().parse_args(['dialog', 'ack-answer', key, '--session', self.session, '--claim', 'wrong']))
+        command(repo, parser().parse_args(['dialog', 'ack-answer', key, '--session', self.session, '--claim', winner['claim']]))
+        self.assertIsNone(claim(0))
+
+    def test_queue_retries_warning_and_no_answer_in_arguments(self):
+        from delivery.dialog import process_handoffs
+        key = self.question()
+        self.box.answer(key, '1 secret-guidance', 'CLI')
+        fake = type('Result', (), {'returncode': 0, 'stdout': '', 'stderr': 'Warning: resume failed'})()
+        with patch('delivery.dialog.subprocess.run', return_value=fake) as run:
+            for now in (100, 101, 130, 160, 190):
+                process_handoffs(self.box, now)
+        self.assertEqual(run.call_count, 3)
+        args = run.call_args.args[0]
+        message = (f'Gespeicherte Antwort übernehmen: agent-delivery dialog claim {key} --session {self.session}. '
+                   'Laufzustand und Freigaben prüfen; CLAIM auf den zurückgegebenen Claim setzen und danach '
+                   f'agent-delivery dialog ack-answer {key} --session {self.session} --claim "$CLAIM" '
+                   'ausführen. Dieser Hinweis ist keine Freigabe.')
+        self.assertEqual(args, ['codex', 'queue', '--thread', self.thread, '--message', message, '--resume'])
+        self.assertEqual(run.call_args.kwargs['cwd'], str(self.root))
+        self.assertEqual(run.call_args.kwargs['timeout'], 15)
+        self.assertNotIn('secret-guidance', str(args))
+        with self.box.edit() as s:
+            h = s['questions'][key]['handoff']
+            self.assertEqual(h['attempts'], 3)
+            self.assertIn('Warnung', h['error'])
+        self.box.close_session(self.session)
+        with patch('delivery.dialog.subprocess.run') as run:
+            process_handoffs(self.box, 1000)
+        run.assert_not_called()
+
+    def test_claim_requires_explicit_reconciliation(self):
+        from delivery.dialog import claim_answer
+        key = self.question()
+        self.box.answer(key, '1', 'CLI')
+        with self.box.edit() as s:
+            claim_answer(s, key, self.session)
+        repo = type('Repo', (), {'data': self.root, 'root': self.root})()
+        with self.box.edit() as s:
+            self.assertIsNone(claim_answer(s, key, self.session))
+        command(repo, parser().parse_args(['dialog', 'reconcile', key, '--session', self.session]))
+        with self.box.edit() as s:
+            self.assertIsNone(claim_answer(s, key, self.session))
+        command(repo, parser().parse_args(['dialog', 'reconcile', key, '--session', self.session, '--checked']))
+        with self.box.edit() as s:
+            self.assertIsNotNone(claim_answer(s, key, self.session))
+
+    def test_queue_errors_and_recovery_after_restart(self):
+        import subprocess
+        from delivery.dialog import process_handoffs
+        key = self.question()
+        self.box.answer(key, '1', 'CLI')
+        cases = [FileNotFoundError(), subprocess.TimeoutExpired('codex', 15),
+                 type('Result', (), {'returncode': 1, 'stdout': '', 'stderr': ''})()]
+        for number, outcome in enumerate(cases):
+            with patch('delivery.dialog.subprocess.run', side_effect=outcome if isinstance(outcome, Exception) else None,
+                       return_value=None if isinstance(outcome, Exception) else outcome):
+                process_handoffs(Mailbox(self.root), 100 + number * 30)
+            with self.box.edit() as s:
+                self.assertEqual(s['questions'][key]['handoff']['state'], 'pending')
+                self.assertTrue(s['questions'][key]['handoff']['error'])
+
+    def test_wait_claim_and_queue_call_outside_lock(self):
+        from delivery.dialog import process_handoffs
+        key = self.question()
+        self.box.answer(key, '1', 'CLI')
+        def run(*args, **kwargs):
+            # A nested mailbox transaction would deadlock if the queue ran under the lock.
+            with self.box.edit() as s:
+                self.assertEqual(s['questions'][key]['handoff']['attempts'], 1)
+            return type('Result', (), {'returncode': 0, 'stdout': '', 'stderr': ''})()
+        with patch('delivery.dialog.subprocess.run', side_effect=run):
+            process_handoffs(self.box, 100)
+        result = wait(self.box, key, self.session)
+        self.assertIn('claim', result)
+        self.assertEqual(wait(self.box, key, self.session)['state'], 'claimed')
+
+    def test_unauthorized_telegram_and_manual_retry(self):
+        from delivery.dialog import process_handoffs
+        key = self.question()
+        with self.box.edit() as s:
+            s['pair'] = {'chat': 7, 'user': 7}
+        update = {'update_id': 42, 'message': {'text': '/answer ' + key + ' 1',
+                  'chat': {'id': 8, 'type': 'private'}, 'from': {'id': 8}}}
+        incoming(self.box, update)
+        with self.box.edit() as s:
+            self.assertIsNone(s['questions'][key]['answer'])
+            self.assertNotIn('handoff', s['questions'][key])
+        self.box.answer(key, '1', 'CLI')
+        with patch('delivery.dialog.subprocess.run', side_effect=FileNotFoundError):
+            for now in (100, 130, 160):
+                process_handoffs(self.box, now)
+        repo = type('Repo', (), {'data': self.root, 'root': self.root})()
+        command(repo, parser().parse_args(['dialog', 'retry', key, '--session', self.session]))
+        with patch('delivery.dialog.subprocess.run', side_effect=FileNotFoundError) as run:
+            process_handoffs(self.box, 161)
+        self.assertEqual(run.call_count, 1)
+
+    def test_wait_and_claim_compete_for_one_answer(self):
+        import threading
+        from delivery.dialog import claim_answer
+        key = self.question()
+        self.box.answer(key, '1', 'CLI')
+        barrier = threading.Barrier(2)
+        def waiting():
+            barrier.wait(timeout=2)
+            return wait(Mailbox(self.root), key, self.session)
+        def claiming():
+            barrier.wait(timeout=2)
+            with Mailbox(self.root).edit() as state:
+                return claim_answer(state, key, self.session)
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            futures = [pool.submit(waiting), pool.submit(claiming)]
+            results = [future.result(timeout=3) for future in futures]
+        self.assertEqual(sum(bool(result and result.get('claim')) for result in results), 1)
+
+    def test_session_switch_during_queue_revokes_claim(self):
+        from delivery.dialog import claim_answer, process_handoffs
+        key = self.question()
+        self.box.answer(key, '1', 'CLI')
+        def queue(*args, **kwargs):
+            self.box.open_session(self.thread, self.root)
+            return type('Result', (), {'returncode': 0, 'stdout': '', 'stderr': ''})()
+        with patch('delivery.dialog.subprocess.run', side_effect=queue):
+            process_handoffs(self.box, 100)
+        with self.box.edit() as state:
+            self.assertEqual(state['questions'][key]['handoff']['state'], 'pending')
+            with self.assertRaises(DeliveryError):
+                claim_answer(state, key, self.session)
+            self.assertEqual(state['questions'][key]['answer']['option'], 1)
+
+    def test_duplicate_bound_telegram_update_after_restart(self):
+        from delivery.dialog import process_handoffs
+        key = self.question()
+        with self.box.edit() as state:
+            state['pair'] = {'chat': 7, 'user': 7}
+        update = {'update_id': 42, 'message': {'text': '/answer ' + key + ' 1',
+                  'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}}
+        incoming(self.box, update)
+        restarted = Mailbox(self.root)
+        incoming(restarted, update)
+        with restarted.edit() as state:
+            self.assertEqual(state['questions'][key]['handoff']['attempts'], 0)
+            self.assertEqual(len([e for e in state['outbox'] if e['text'] ==
+                                  'Antwort gespeichert; Agentenübernahme nicht bestätigt.']), 1)
+        with patch('delivery.dialog.subprocess.run', return_value=type('Result', (),
+                   {'returncode': 0, 'stdout': '', 'stderr': ''})()) as run:
+            process_handoffs(restarted, 100)
+        self.assertEqual(run.call_count, 1)
+
+    def test_status_reports_exhaustion_without_implying_acceptance(self):
+        import json
+        from delivery.dialog import process_handoffs
+        key = self.question()
+        self.box.answer(key, '1', 'CLI')
+        with patch('delivery.dialog.subprocess.run', side_effect=FileNotFoundError):
+            for now in (100, 130, 160):
+                process_handoffs(self.box, now)
+        repo = type('Repo', (), {'data': self.root, 'root': self.root})()
+        with patch('builtins.print') as output:
+            command(repo, parser().parse_args(['dialog', 'status']))
+        status = json.loads(output.call_args.args[0])
+        handoff = status['questions'][key]['handoff']
+        self.assertEqual((handoff['state'], handoff['attempts']), ('pending', 3))
+        self.assertIn('FileNotFoundError', handoff['error'])
+        self.assertIsNone(status['receiver_activity'])
+        self.assertIn('unbekannt', status['receiver_note'])
+
+class HandoffRegressionTests(unittest.TestCase):
+    setUp = BoundAnswerTests.setUp
+    question = BoundAnswerTests.question
+
+    def operation(self, *args):
+        repo = type('Repo', (), {'data': self.root, 'root': self.root})()
+        return command(repo, parser().parse_args(['dialog', *args]))
+
+    def test_multiple_candidates_use_booking_time(self):
+        from delivery.dialog import process_handoffs
+        first, second = self.question(), self.question()
+        self.box.answer(first, '1', 'CLI')
+        self.box.answer(second, '1', 'CLI')
+        clock = [100.0]
+        starts = []
+        def invoke(*args, **kwargs):
+            starts.append((args[0][5], clock[0]))
+            clock[0] += 20
+            return type('Result', (), {'returncode': 1, 'stdout': '', 'stderr': ''})()
+        with patch('delivery.dialog.time.time', side_effect=lambda: clock[0]), patch('delivery.dialog.subprocess.run', side_effect=invoke):
+            process_handoffs(self.box)
+            process_handoffs(self.box)
+            process_handoffs(self.box)
+        for key in (first, second):
+            times = [t for message, t in starts if key in message]
+            self.assertGreaterEqual(len(times), 2)
+            self.assertTrue(all(b - a >= 30 for a, b in zip(times, times[1:])))
+
+    def test_recovery_side_effect_and_stale_claim(self):
+        from delivery.dialog import claim_answer
+        for already_done in (True, False):
+            key = self.question()
+            self.box.answer(key, '1', 'CLI')
+            with self.box.edit() as state:
+                old = claim_answer(state, key, self.session)['claim']
+            count = int(already_done)
+            with patch('delivery.dialog.time.time', return_value=time.time() + 100000):
+                with self.box.edit() as state:
+                    self.assertIsNone(claim_answer(state, key, self.session))
+            for before in (True, False):
+                if not before:
+                    self.operation('reconcile', key, '--session', self.session)
+                with self.assertRaises(DeliveryError):
+                    self.operation('retry', key, '--session', self.session)
+            self.operation('reconcile', key, '--session', self.session, '--checked')
+            with self.box.edit() as state:
+                fresh = claim_answer(state, key, self.session)['claim']
+            with self.assertRaises(DeliveryError):
+                self.operation('ack-answer', key, '--session', self.session, '--claim', old)
+            if not already_done:
+                count += 1
+            self.operation('ack-answer', key, '--session', self.session, '--claim', fresh)
+            self.assertEqual(count, 1)
+
+    def test_real_executable_failure_modes(self):
+        import json
+        from delivery.dialog import process_handoffs
+        fake = self.root / 'codex'
+        log = self.root / 'invocation.json'
+        fake.write_text('#!/usr/bin/python3\nimport json, os, sys, time\njson.dump([sys.argv, os.getcwd()], open(os.environ["FAKE_LOG"], "w"))\nmode=os.environ["FAKE_MODE"]\nif mode == "timeout": time.sleep(2)\nif mode == "stdout": print("Warning: secret stderr")\nif mode == "stderr": print("Warning: secret stderr", file=sys.stderr)\nsys.exit(7 if mode == "exit" else 0)\n')
+        fake.chmod(0o755)
+        cases = [('success', None, 0), ('exit', 'exit_error', 7), ('stdout', 'resume_warning', 0), ('stderr', 'resume_warning', 0), ('timeout', 'timeout', None), ('missing', 'missing_executable', None)]
+        for mode, category, code in cases:
+            key = self.question()
+            self.box.answer(key, '1 secret-answer', 'CLI')
+            with patch.dict(os.environ, {'PATH': str(self.root) if mode != 'missing' else str(self.root / 'absent'), 'FAKE_LOG': str(log), 'FAKE_MODE': mode}), patch('delivery.dialog.QUEUE_TIMEOUT', .1):
+                process_handoffs(self.box, 100)
+            with self.box.edit() as state:
+                h = state['questions'][key]['handoff']
+                self.assertEqual((h.get('error_category'), h.get('exit_code')), (category, code))
+                self.assertEqual(state['questions'][key]['answer']['guidance'], 'secret-answer')
+                self.assertNotIn('secret stderr', str(h))
+                h['state'] = 'acknowledged'
+            if mode != 'missing':
+                argv, cwd = json.loads(log.read_text())
+                self.assertEqual(argv[1:4], ['queue', '--thread', self.thread])
+                self.assertEqual(argv[-1], '--resume')
+                self.assertIn(key, argv[5])
+                self.assertNotIn('secret-answer', str(argv))
+                self.assertEqual(cwd, str(self.root))
+
+    def test_crash_persists_attempt_and_restart_limit(self):
+        from delivery.dialog import process_handoffs
+        key = self.question()
+        self.box.answer(key, '1', 'CLI')
+        def crash(*args, **kwargs):
+            with Mailbox(self.root).edit() as state:
+                h = state['questions'][key]['handoff']
+                self.assertEqual((h['attempts'], h['last_attempt']), (1, 100))
+            raise RuntimeError('crash')
+        with patch('delivery.dialog.subprocess.run', side_effect=crash):
+            with self.assertRaises(RuntimeError):
+                process_handoffs(self.box, 100)
+        fake = type('Result', (), {'returncode': 1, 'stdout': '', 'stderr': ''})()
+        with patch('delivery.dialog.subprocess.run', return_value=fake) as run:
+            for now in (129, 130, 160, 190):
+                process_handoffs(Mailbox(self.root), now)
+            self.assertEqual(run.call_count, 2)
+
+    def test_close_or_claim_between_booking_and_recheck(self):
+        from delivery.dialog import process_handoffs, claim_answer
+        for operation in ('close', 'claim'):
+            key = self.question()
+            self.box.answer(key, '1', 'CLI')
+            original = self.box.edit
+            calls = [0]
+            import contextlib
+            @contextlib.contextmanager
+            def edit():
+                calls[0] += 1
+                if calls[0] == 3:
+                    if operation == 'close':
+                        self.box.close_session(self.session)
+                    else:
+                        with original() as state:
+                            claim_answer(state, key, self.session)
+                with original() as state:
+                    yield state
+            with patch.object(self.box, 'edit', side_effect=edit), patch('delivery.dialog.subprocess.run') as run:
+                process_handoffs(self.box, 100)
+                run.assert_not_called()
+            if operation == 'close':
+                self.session = self.box.open_session(self.thread, self.root)
+
+    def test_reopen_requested_claimed_and_acknowledged(self):
+        from delivery.dialog import claim_answer, process_handoffs
+        key = self.question()
+        self.box.answer(key, '1', 'CLI')
+        fake = type('Result', (), {'returncode': 0, 'stdout': '', 'stderr': ''})()
+        with patch('delivery.dialog.subprocess.run', return_value=fake):
+            process_handoffs(self.box, 100)
+        restarted = Mailbox(self.root)
+        with restarted.edit() as state:
+            self.assertEqual(state['questions'][key]['handoff']['state'], 'requested')
+            claim = claim_answer(state, key, self.session)['claim']
+        with Mailbox(self.root).edit() as state:
+            self.assertIsNone(claim_answer(state, key, self.session))
+            self.assertEqual(state['questions'][key]['handoff']['state'], 'claimed')
+        self.operation('ack-answer', key, '--session', self.session, '--claim', claim)
+        with Mailbox(self.root).edit() as state:
+            self.assertEqual(state['questions'][key]['handoff']['state'], 'acknowledged')
+            self.assertIsNone(claim_answer(state, key, self.session))
+        with patch('delivery.dialog.subprocess.run') as run:
+            process_handoffs(Mailbox(self.root), 1000)
+            run.assert_not_called()
+
+    def test_local_and_telegram_status_hints(self):
+        import json
+        from delivery.dialog import claim_answer, process_handoffs
+        key = self.question()
+        self.box.answer(key, '1', 'CLI')
+        with self.box.edit() as state:
+            state['pair'] = {'chat': 7, 'user': 7}
+        with patch('delivery.dialog.subprocess.run', side_effect=FileNotFoundError):
+            for now in (100, 130, 160):
+                process_handoffs(self.box, now)
+        for index, (step, expected) in enumerate([('pending', 'retry'), ('requested', 'claim'), ('claimed', 'reconcile'), ('acknowledged', 'bestätigt')]):
+            with self.box.edit() as state:
+                state['questions'][key]['handoff']['state'] = step
+            with patch('builtins.print') as out:
+                self.operation('status')
+            local = json.loads(out.call_args.args[0])['questions'][key]['handoff']
+            self.assertEqual(local['error_category'], 'missing_executable')
+            self.assertIn(expected, local['hint'])
+            incoming(self.box, {'update_id': 100 + index, 'message': {'text': '/status', 'chat': {'id': 7, 'type': 'private'}, 'from': {'id': 7}}})
+            with self.box.edit() as state:
+                telegram = state['outbox'][-1]['text']
+            self.assertIn(expected, telegram)
+            self.assertIn('missing_executable', telegram)
+
+class DialogProcessTests(unittest.TestCase):
+    def test_claim_and_wait_publish_only_after_durable_commit(self):
+        import json
+        import select
+        import subprocess
+
+        scripts = Path(__file__).resolve().parents[1] / '.agents/skills/delegate-change/scripts'
+        child = '''
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from delivery import dialog
+from delivery.cli import parser
+root, operation, key, session, outcome = sys.argv[2:]
+original = dialog.atomic_json
+def delayed(path, state):
+    print("commit reached", file=sys.stderr, flush=True)
+    sys.stdin.readline()
+    if outcome == "fail":
+        raise OSError("simulated commit failure")
+    original(path, state)
+dialog.atomic_json = delayed
+repo = type("Repo", (), {"data": Path(root), "root": Path(root)})()
+dialog.command(repo, parser().parse_args(["dialog", operation, key, "--session", session]))
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            box = Mailbox(root)
+            with patch.dict(os.environ, {'CODEX_THREAD_ID': '12345678-1234-4234-8234-123456789abc'}):
+                session = box.open_session('12345678-1234-4234-8234-123456789abc', root)
+            for operation in ('claim', 'wait'):
+                for outcome in ('fail', 'success'):
+                    with self.subTest(operation=operation, outcome=outcome):
+                        key = box.ask('run', 'Question', ['Yes'], session)['id']
+                        box.answer(key, '1', 'CLI')
+                        process = subprocess.Popen(
+                            [sys.executable, '-u', '-c', child, str(scripts), str(root),
+                             operation, key, session, outcome],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                        self.addCleanup(lambda p=process: p.kill() if p.poll() is None else None)
+                        self.assertTrue(select.select([process.stderr], [], [], 5)[0], 'commit not reached')
+                        self.assertEqual(process.stderr.readline(), b'commit reached\n')
+                        self.assertEqual(read_json(box.path)['questions'][key]['handoff']['state'], 'pending')
+                        self.assertFalse(select.select([process.stdout], [], [], .2)[0], 'claim published before commit')
+                        output, error = process.communicate(b'continue\n', timeout=5)
+                        if outcome == 'fail':
+                            self.assertNotEqual(process.returncode, 0)
+                            self.assertEqual(output, b'')
+                            self.assertIn(b'simulated commit failure', error)
+                            self.assertEqual(read_json(box.path)['questions'][key]['handoff']['state'], 'pending')
+                        else:
+                            self.assertEqual(process.returncode, 0, error)
+                            result = json.loads(output)
+                            self.assertEqual(read_json(box.path)['questions'][key]['handoff']['claim'], result['claim'])
+                            from delivery.dialog import claim_answer
+                            with box.edit() as state:
+                                self.assertIsNone(claim_answer(state, key, session))
+
+    def test_cli_protocol_in_independent_git_repository(self):
+        import json
+        import re
+        import subprocess
+        script = Path(__file__).resolve().parents[1] / '.agents/skills/delegate-change/scripts/agent-delivery'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(['git', 'init', '-q', str(root)], check=True)
+            env = dict(os.environ, CODEX_THREAD_ID='12345678-1234-4234-8234-123456789abc', CODEX_HOME=str(root / 'home-a'))
+            def run(*args):
+                result = subprocess.run([sys.executable, str(script), 'dialog', *args], cwd=root, env=env, text=True, capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip()
+            session = run('open', '--codex-thread', env['CODEX_THREAD_ID'], '--profile', 'work')
+            binding = json.loads(run('status'))['binding']
+            self.assertEqual((binding['codex_home'], binding['profile']), (str(root / 'home-a'), 'work'))
+            def ask():
+                process = subprocess.Popen([sys.executable, str(script), 'dialog', 'ask', '--run-id', 'run', '--text', 'Question', '--option', 'Yes', '--session', session], cwd=root, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self.addCleanup(lambda: process.kill() if process.poll() is None else None)
+                first = process.stdout.readline()
+                key = re.search(r'Frage ([0-9a-f]+):', first).group(1)
+                question_lines = [first]
+                while 'vollständige Nachricht' not in question_lines[-1]:
+                    question_lines.append(process.stdout.readline())
+                self.assertIn('Andere Weisung', ''.join(question_lines))
+                return process, key
+            process, key = ask()
+            self.assertEqual(run('answer', key, '1'), 'angenommen')
+            remaining, error = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0, error)
+            claim = json.loads(remaining.splitlines()[-1])['claim']
+            self.assertEqual(json.loads(run('wait', key, '--session', session))['state'], 'claimed')
+            run('ack-answer', key, '--session', session, '--claim', claim)
+            self.assertEqual(json.loads(run('claim', key, '--session', session)), None)
+            process, key = ask()
+            process.terminate()
+            process.communicate(timeout=5)
+            self.assertEqual(run('answer', key, '1'), 'angenommen')
+            argv = [sys.executable, str(script), 'dialog', 'claim', key, '--session', session]
+            processes = [subprocess.Popen(argv, cwd=root, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(2)]
+            results = []
+            for competitor in processes:
+                output, error = competitor.communicate(timeout=5)
+                self.assertEqual(competitor.returncode, 0, error)
+                results.append(json.loads(output))
+            winners = [result for result in results if result]
+            self.assertEqual(len(winners), 1)
+            actions = sum(1 for result in results if result and result.get('claim'))
+            self.assertEqual(actions, 1)
+            run('ack-answer', key, '--session', session, '--claim', winners[0]['claim'])
+            run('close', '--session', session)
+            unbound = run('open')
+            process = subprocess.Popen([sys.executable, str(script), 'dialog', 'ask', '--run-id', 'run', '--text', 'Unbound', '--option', 'Yes'], cwd=root, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.addCleanup(lambda: process.kill() if process.poll() is None else None)
+            first = process.stdout.readline()
+            key = re.search(r'Frage ([0-9a-f]+):', first).group(1)
+            line = first
+            while 'vollständige Nachricht' not in line:
+                line = process.stdout.readline()
+            run('answer', key, '1 extra')
+            output, error = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0, error)
+            self.assertEqual(json.loads(output.splitlines()[-1])['guidance'], 'extra')
+            mailbox = Mailbox(root / '.git' / 'agent-delivery')
+            with mailbox.edit() as state:
+                state['messages'] = [{'id': 'free-message', 'text': 'hello', 'session': unbound}]
+            self.assertEqual(json.loads(run('receive', '--session', unbound))['id'], 'free-message')
+            run('ack', 'free-message', '--session', unbound)
+            self.assertEqual(json.loads(run('messages')), [])
+            run('close', '--session', unbound)
+
+    def test_prompt_contract(self):
+        root = Path(__file__).resolve().parents[1] / '.agents/skills/delegate-change'
+        for file in ('prompts/supervisor.md', 'SKILL.md'):
+            text = (root / file).read_text()
+            self.assertIn('Nach Resume dieselbe SESSION-ID wiederverwenden', text)
+            self.assertIn('ein erneutes `open` widerruft die alte Bindung', text)
+            self.assertIn('Nur mit erhaltenem Claim', text)
+            self.assertIn('danach `dialog ack-answer', text)
+            self.assertIn('keine zweite', text)
+            self.assertIn('Warteablauf fortsetzen', text)
+            self.assertIn('Freigaben und Budget prüfen', text)
+            self.assertIn('keine zweite Empfängerinstanz', text) if file.startswith('prompts/') else self.assertIn('starte keine zweite Instanz', text)
+        text = (root / 'prompts/supervisor.md').read_text()
+        self.assertNotIn('Im Detached-Modus', text)
+        self.assertIn('Freier Dialog und ungebundene Fragen', text)
+
+
 if __name__ == '__main__':
     unittest.main()

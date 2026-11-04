@@ -36,6 +36,91 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.runner.s['counters']['calls'], 0)
         self.assertTrue(list((self.runner.journal.path/'decisions').glob('rejected-*.json')))
 
+    def test_explicit_replan_supersedes_rejected_writer_without_import(self):
+        import json
+        from delivery.runner import Runner, new_state
+        from delivery.storage import Journal
+        fixture=self.fixture
+        folder=fixture.root/'openspec/changes/fixture'; folder.mkdir(parents=True)
+        spec=folder/'tasks.md'; spec.write_text('- [ ] Original requirement\n')
+        task=copy.deepcopy(fixture.task); task['context_files']=['openspec/changes/fixture/tasks.md']
+        config=copy.deepcopy(fixture.config); config['execution']['mode']='direct'
+        state=new_state(fixture.repo,config,task,'replan-rejected')
+        runner=Runner(fixture.repo,Journal(fixture.repo,'replan-rejected'),state,adapter_module=fixture.runner().adapters)
+        code='''import json,sys
+from pathlib import Path
+t=json.loads(sys.stdin.read().rsplit('\\n',1)[-1])['task']
+Path('openspec/changes/fixture/tasks.md').write_text('- [ ] Original requirement\\nEvidence appended\\n')
+r={'task_id':t['task_id'],'run_id':t['run_id'],'snapshot':t['base_snapshot'],'status':'completed','summary':'bad','changed_files':['openspec/changes/fixture/tasks.md'],'checks':[],'findings':[],'blockers':[],'acceptance':[]}
+print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps(r)}}))
+print(json.dumps({'type':'turn.completed','usage':{}}))
+'''
+        with patch.object(runner.adapters,'argv',return_value=[sys.executable,'-c',code]):
+            with self.assertRaisesRegex(DeliveryError,'authoritative requirements'):
+                runner.invoke('implementer',task)
+        candidate=copy.deepcopy(runner.s['writer_candidate'])
+        retained=runner.journal.path/candidate['source']/'openspec/changes/fixture/tasks.md'
+        evidence=runner.journal.path/'evidence'/candidate['invocation']
+        evidence_files={p.relative_to(evidence):p.read_bytes() for p in evidence.rglob('*') if p.is_file()}
+        self.assertTrue(evidence_files)
+        runner.s.update(status='NEEDS_SUPERVISOR',next_phase='REPAIR')
+        runner.s['counters'].update(repairs=2,final_repairs=1)
+        counters=copy.deepcopy(runner.s['counters']); seconds=runner.s['seconds']
+        plan={'action':'plan','snapshot':runner.s['snapshot'],'reason':'Repair with frozen requirements',
+              'packages':[copy.deepcopy(task)]}
+        invalid=copy.deepcopy(plan); invalid['packages'][0]['acceptance_criteria']=[]
+        with self.assertRaises(DeliveryError): runner.decision(invalid)
+        self.assertEqual(runner.s['writer_candidate'],candidate)
+        # Exercise the normal resume path after the repository advances.
+        runner.s['status']='BLOCKED'
+        runner.save()
+        (fixture.root/'value.txt').write_text('external change\n')
+        with patch.object(Runner,'preflight'):
+            fixture.cli('resume','replan-rejected')
+        runner.s=runner.journal.load()
+        self.assertEqual(runner.s['status'],'NEEDS_SUPERVISOR')
+        self.assertNotEqual(runner.s['snapshot'],candidate['snapshot'])
+        self.assertEqual(runner.s['writer_candidate'],candidate)
+        plan['snapshot']=runner.s['snapshot']
+        runner.decision(plan)
+        self.assertIsNone(runner.s['writer_candidate'])
+        self.assertEqual(runner.journal.load()['writer_candidate'],None)
+        self.assertEqual(runner.s['counters'],counters)
+        self.assertGreaterEqual(runner.s['seconds'],seconds)
+        self.assertEqual(spec.read_text(),'- [ ] Original requirement\n')
+        self.assertEqual(retained.read_text(),'- [ ] Original requirement\nEvidence appended\n')
+        self.assertEqual({p.relative_to(evidence):p.read_bytes() for p in evidence.rglob('*') if p.is_file()},evidence_files)
+        events=[json.loads(line) for line in (runner.journal.path/'events.jsonl').read_text().splitlines()]
+        self.assertEqual(events[-2]['superseded_writer_candidate']['invocation'],candidate['invocation'])
+        report={'status':'partial','blockers':[],'summary':'remaining','findings':[]}
+        with patch.object(runner,'preflight'), patch.object(runner,'invoke',return_value=report) as invoke, \
+                patch.object(runner,'recover_writer') as recover:
+            runner.drive()
+        recover.assert_not_called()
+        self.assertFalse(invoke.call_args.kwargs.get('report_only',False))
+        self.assertEqual(invoke.call_args.args[0],'implementer')
+
+    def test_replan_cannot_supersede_conflicting_candidate(self):
+        from delivery.runner import copy_source, copy_manifest
+        from delivery.storage import files
+        runner=self.runner; source=runner.journal.path/'retained'; source.mkdir(parents=True)
+        before=files(self.fixture.root); copy_source(self.fixture.root,source,before)
+        candidate={'source':'retained','snapshot':runner.s['snapshot'],'manifest':copy_manifest(source),
+                   'task':copy.deepcopy(self.fixture.task),'invocation':'old','settled':True}
+        runner.s['writer_candidate']=candidate
+        plan={'action':'plan','snapshot':runner.s['snapshot'],'reason':'New plan',
+              'packages':[copy.deepcopy(self.fixture.task)]}
+        for conflict in ('pending','owner','snapshot','candidate'):
+            with self.subTest(conflict=conflict):
+                runner.s['pending_import']={'invocation':'old'} if conflict=='pending' else None
+                if conflict=='snapshot': (self.fixture.root/'value.txt').write_text('user edit')
+                if conflict=='candidate': (source/'value.txt').write_text('late edit')
+                with patch('delivery.runner.alive',return_value=conflict=='owner'):
+                    with self.assertRaises(DeliveryError): runner.decision(copy.deepcopy(plan))
+                self.assertEqual(runner.s['writer_candidate'],candidate)
+                (self.fixture.root/'value.txt').write_text('0\n')
+                (source/'value.txt').write_text('0\n')
+
 
     def test_preserved_writer_report_repairs_without_new_code_or_repair_counter(self):
         import json

@@ -14,7 +14,7 @@ Nur der gekoppelte private Chat und Benutzer darf antworten und Einstellungen ä
 Lokale Dialogdaten liegen privat unter dem Git-common-dir in `agent-delivery/dialog`;
 Tokens werden dort nicht gespeichert. Ohne Token funktioniert die CLI weiterhin;
 `serve` baut dann keine Netzwerkverbindung auf. Der Empfänger muss für Zustellung
-laufen. Er startet keine eigene Supervisorinstanz und weckt keine beendete Sitzung.
+laufen. Er startet keine eigene Supervisorinstanz. Freier Dialog und ungebundene Fragen wecken keine beendete Sitzung; eine gebundene Antwort kann dieselbe Unterhaltung gezielt wiederaufnehmen.
 
 ## Fragen
 
@@ -103,8 +103,9 @@ Nach BLOCKED oder einem Gesprächsbeitrag halte dieselbe Sitzung mit
 den Prozess in kurzen Abständen; ein Werkzeug-Zeitlimit beendet nicht den Dialog.
 Untersuche bei Nachrichten den aktuellen Lauf, antworte und höre weiter zu.
 BLOCKED wird durch Empfang allein nicht aufgehoben. Beende auf Nutzerwunsch.
-Während des Wartens keine Runner- oder Modellaufrufe starten. Telegram kann keine
-beendete CLI-Sitzung wecken und keinen laufenden Werkzeugaufruf unterbrechen.
+Während des Wartens keine Runner- oder Modellaufrufe starten. Freier Dialog und
+ungebundene Fragen wecken keine beendete CLI-Sitzung; Telegram kann keinen
+laufenden Werkzeugaufruf unterbrechen.
 
 Nach einem Prozessverlust zeigt `dialog messages` alle unbestätigten Nachrichten
 mit Sitzungszuordnung und Bearbeitungsstatus. Prüfe bereits ausgeführte Aktionen,
@@ -123,3 +124,36 @@ für verspätet zugestellte Nachrichten nach einem Empfängerausfall und für al
 Registrierungen ohne gespeicherten Startzeitpunkt. Sie bleiben mit `dialog messages`
 sichtbar. Bei einer neuen Nachricht in der Startsekunde kann der Nutzer alternativ
 nach Ablauf dieser Sekunde erneut senden.
+
+
+## Optionale Codex-Wiederaufnahme
+
+Bei erstmaliger Registrierung im lokalen Codex-Kontext mit `dialog open --codex-thread UUID` ausdrücklich
+binden und die zurückgegebene Sitzung bei `ask` und `wait` mit `--session`
+angeben. Nach Resume dieselbe SESSION-ID wiederverwenden; ein erneutes `open` widerruft die alte Bindung. UUID und Projekt werden lokal festgelegt, niemals durch Telegram.
+Bei `open` wird das effektive `CODEX_HOME` kanonisch gespeichert (ohne gesetztes
+`CODEX_HOME`: `~/.codex`); der Empfänger verwendet genau dieses Home, auch wenn
+seine Umgebung ein anderes angibt. Ein Profil wird nur lokal und ausdrücklich
+mit `dialog open --codex-thread UUID --profile NAME` registriert und als
+`--profile NAME` an Codex weitergegeben. Ohne Option wird kein Profil geraten.
+Für einen bestehenden Thread das zu seiner Erstellung verwendete Home und, falls
+nötig, Profil wählen. Alte Bindungen ohne gespeichertes Home müssen nach Abgleich
+offener Antworten lokal neu registriert werden; ein neues `open` widerruft die
+alte Bindung und löscht keine Antworten.
+`dialog serve` muss unabhängig weiterlaufen; es installiert keinen Dienst und
+startet keinen Daemon. Ein erreichbarer Codex-Daemon und eine CLI mit `queue
+--thread ... --message ... --resume` sind erforderlich. `dialog status` zeigt
+Bindung, letzte Empfängeraktivität und gespeicherte Antworten mit Übergabezustand,
+Versuchen und Fehlern. Alte Aktivität belegt keinen laufenden Empfänger.
+
+Ein erfolgreicher Queue-Aufruf bestätigt keine Übernahme. Nach höchstens drei
+Versuchen im Abstand von mindestens 30 Sekunden erlaubt `dialog retry FRAGE
+--session SESSION` weitere Versuche ohne erneute Antwort. Zur manuellen Übernahme
+`dialog claim FRAGE --session SESSION` ausführen, Laufzustand, Freigaben und
+Budget prüfen, dann mit `dialog ack-answer FRAGE --session SESSION --claim CLAIM`
+bestätigen. Ein bereits vergebener Claim wird nicht automatisch freigegeben.
+Bei Prozessverlust `dialog reconcile FRAGE --session SESSION` ausführen, mögliche
+bereits ausgeführte Aktionen abgleichen und nur nach dieser Prüfung denselben
+Befehl mit `--checked` ausführen. Danach erneut claimen: Ist die fachliche Aktion nachweislich bereits erfolgt, ausschließlich mit dem neuen Claim bestätigen und die Aktion nicht erneut ausführen. Ist sie nachweislich noch nicht erfolgt, nach Prüfung genau einmal ausführen und anschließend bestätigen. Vor einem Downgrade ungeklärte Claims abgleichen
+und aktive Waiter beenden; Antworten nicht löschen. Beim Schließen oder Ersetzen
+der Sitzung entfällt die Bindung, gespeicherte Antworten bleiben erhalten.

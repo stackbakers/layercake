@@ -1,0 +1,13 @@
+# Lokale Verifikation
+
+Stand: lokales Implementierungspaket, 2026-11-03. Diese Ergebnisse sind keine Gesamtfreigabe und ersetzen weder den Pflichtlauf des Runners noch die Live-Abnahme in `live-abnahme.md` (Task 4.3).
+
+- `python3 tests/test_agent_delivery_dialog.py`: 52 Tests bestanden.
+- `python3 -m unittest discover -s tests -p test_agent_delivery_dialog.py`: dieselben 52 Tests bestanden. Vor Ergänzung der drei Home-/Profiltests bestanden beide Aufrufarten mit den 48 übernommenen Tests.
+- `PYTHONPATH=tests python3 -m unittest -v test_agent_delivery.AdapterPathTests test_agent_delivery.DeliveryTests.test_external_harness_versions_are_accepted_when_capabilities_match test_agent_delivery.DeliveryTests.test_budget_reservation_keeps_final_reserve test_agent_delivery.DeliveryTests.test_invalid_plan_is_rejected_by_attached_supervisor_contract test_agent_delivery.DeliveryTests.test_attached_budget_profile_and_removed_supervisor_option`: fünf Tests bestanden.
+- `PYTHONPATH=tests python3 -m unittest -v test_agent_delivery_config_split.AttachedContractTests.test_removed_configuration_and_cli_are_rejected`: ein Test bestanden; prüft auch `--background`.
+- Die Dialogtests umfassen den echten CLI-Protokollablauf, Prompt-/Skillvertrag, freien und ungebundenen Betrieb, konkurrierende Claims, Recovery vor Ack, persistierte Versuche und Fake-CLI-Fehlerfälle. Ein Fake-Executable belegt Home A beim Öffnen und Home B beim Empfang, explizites Profil und das Fehlen der Antwort in Argumenten und gespeicherter Fehlermeldung.
+- Ein ungepufferter Unterprozess prüft für `claim` und `wait` jeweils einen angehaltenen, einen fehlgeschlagenen und einen erfolgreichen Schreibvorgang: Vor erfolgreicher Speicherung wird keine Übernahmeerlaubnis ausgegeben, danach ist kein zweiter Claim möglich. Ein erster Testlauf scheiterte an einem vorhandenen `CODEX_THREAD_ID`; der Test setzt diesen Kontext nun explizit und beide Aufrufarten bestehen.
+- `codex --help` und `codex queue --help` nennen `--profile`; die lokale CLI beschreibt Warnungen bei fehlgeschlagener Wiederaufnahme trotz Exit 0. Dies ist kein Live-Nachweis.
+
+Der Runner-Pflichtlauf für den früheren Snapshot `67e0147199e48304a1903db4de2a8490a57313321b1670bab2a933d0cb71f67d` bestand mit 452 Tests (Evidenz `d05ef97a-b114-4468-b35a-015345873a47`). Für die anschließende Claim-Korrektur ist der erneute Pflichtlauf dem Runner zugeordnet und wurde hier nicht gestartet. Ein noch früherer Bericht nennt 21 Fehler unter einer Worker-Rekursionssperre; deren Ursachen wurden hier nicht erneut untersucht. Die echte Telegram-/Daemon-Abnahme bleibt ein gesondertes Folgepaket mit offenen Voraussetzungen und ist nicht als bestanden bewertet.
