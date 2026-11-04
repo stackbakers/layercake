@@ -34,16 +34,29 @@ Projektname ist in `.env.example` voreingestellt; `.env` bleibt lokale Konfigura
 
 Für Updates Python >=3.10, Git >=2.27 und Copier **9.19.1** installieren,
 beispielsweise `pipx install 'copier==9.19.1'`. Die gespeicherte Quelle und Tags
-müssen erreichbar sein. Vorher lokale Anpassungen prüfen und bewusst committen;
-der Arbeitsbaum muss sauber sein. Danach das Zielrelease ausdrücklich wählen,
-beispielsweise `copier update --vcs-ref v1.1.0 --defaults` (Beispielversion).
-Kein `--trust` erforderlich; die Vorlage führt keine automatischen Tasks aus.
-`git status --short`, `git diff`, `git diff --check` und `git ls-files --unmerged`
-prüfen. Copier kann auch bei sichtbaren Inline-Konflikten erfolgreich beenden;
-Konflikte manuell auflösen, bevor das Update committed wird. Vereinbare lokale
-Anpassungen bleiben erhalten. Ein Wiederholungsupdate auf dasselbe Release
-bleibt nach bewusster Integration unverändert. Der frühere `template-update`-Skill
-wird nicht mitgeliefert; bestehende Projekte benötigen eine eigene Migration.
+müssen erreichbar sein. Für den Skill `COPIER_PYTHON` auf den Pythoninterpreter
+mit installiertem Copier setzen; bei pipx ist dies der Interpreter seiner
+Copier-Umgebung, nicht automatisch das System-Python. Sowohl das Prüfwerkzeug
+als auch `-m copier` müssen mit diesem Interpreter laufen. Der mitgelieferte
+[template-update-Skill](.agents/skills/template-update/SKILL.md) prüft die Basis
+und wählt ein ausdrückliches Zielrelease oder das neueste kompatible stabile
+Release derselben Major-Linie. Er berichtet den aufgelösten Zielcommit vor dem
+Schreiben. Keine automatische Auswahl von HEAD und kein Downgrade.
+
+Vorher lokale Anpassungen bewusst committen; Worktree und Index müssen sauber
+sein. Der Skill aktualisiert einmal mit Copier auf einem eigenen Updatebranch,
+prüft Inline-Konflikte, `.rej`, unmerged Index und Herkunftsmetadaten gemeinsam
+mit dem gesamten Diff. Erst nach erfolgreichen projektspezifischen Checks werden
+die nötigen lokalen Commits erstellt und lokal integriert. Bei Konflikten oder
+fehlgeschlagenen Checks bleiben Branch und Lösungen für die dokumentierte
+Wiederaufnahme erhalten. Hauptbranchänderungen blockieren die Integration.
+Ein Copier-Exitcode allein beweist keinen Updateerfolg. Keine festen Tests der
+Template-Entwicklung im Projekt voraussetzen und kein `--trust` verwenden.
+
+Ein Updateauftrag erlaubt keine Pushes, Veröffentlichung oder Containerneustarts.
+Ohne gültige Metadaten stoppt der Skill; Altprojekte benötigen eine ausdrücklich
+beauftragte [Migration](.agents/skills/template-update/references/migration.md)
+mit belegter Altbasis und Schutz fachlicher Inhalte sowie lokaler Freigaben.
 
 Reproduzierbarkeit bezieht sich auf den Vorlagendateibaum. Bewegliche Images wie
 `devenv/core:latest` und externe Paketquellen erlauben daraus keine Aussage über
@@ -68,8 +81,9 @@ einen reproduzierbaren Imagebau.
 OpenSpec bei Bedarf im Projekt selbst initialisieren. `agent-delivery` wird im
 Image aus dem mitgelieferten Skill installiert; seine Projektkonfiguration,
 Budgets, Rollen und lokalen Freigaben werden erst im Projekt eingerichtet.
-Die ausgewählten Skills `commit`, `delegate-change` und `provision-vm` sind lokal
-vorhanden. Der reguläre Claude-Skill-Einstieg verweist innerhalb des Projekts auf die kanonische
+Die ausgewählten Skills `commit`, `delegate-change`, `provision-vm` und
+`template-update` sind lokal vorhanden. Der reguläre Claude-Skill-Einstieg
+verweist innerhalb des Projekts auf die kanonische
 `delegate-change`-Anleitung; es werden keine Symlinks benötigt.
 Weitere providerspezifische OpenSpec-Skills erzeugt das Projekt bei Einrichtung.
 

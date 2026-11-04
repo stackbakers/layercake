@@ -6,8 +6,10 @@ Die kanonische Projektvorlage liegt unter `template/`; `copier.yml` verwendet
 Artefakte her und veröffentlicht nichts. Ein konsumierbares Release darf erst
 nach Abschluss von `separate-template-source`, `add-copier-template-releases`
 und `adapt-template-update-to-copier` freigegeben werden. Insbesondere bleiben
-Hostnachweis und Anpassung des bisherigen `template-update`-Skills eigenständige
-Aufträge. Bestehende Projekte werden hier nicht migriert.
+Hostnachweis und Veröffentlichung eigenständige Aufträge. Der
+[Copier-Update-Skill](../template/.agents/skills/template-update/SKILL.md) ist
+ausgeliefert; seine lokalen Nachweise sind keine Releasefreigabe. Bestehende
+Projekte werden hier nicht migriert.
 
 ## Installation und Versionsgrenzen
 
@@ -128,26 +130,15 @@ git commit -m "Initialize generated project"
 `.copier-answers.yml` versionieren, nicht löschen oder von Hand ändern. Vor dem
 Update lokale Anpassungen bewusst committen; `git status --short` muss leer sein.
 Die gespeicherte Quelladresse und beide Release-Tags müssen erreichbar sein.
-Dann mit installiertem Copier **9.19.1** ausdrücklich das Ziel wählen:
-
-```sh
-copier update --vcs-ref v1.1.0 --defaults
-git status --short
-git diff
-git diff --check
-git ls-files --unmerged
-```
-
-Copier übernimmt neue/entfernte Vorlagendateien und erhält lokale Anpassungen,
-soweit sie vereinbar sind. Überlappende Änderungen werden standardmäßig als
-Inline-Konflikt mit Git-Konfliktstatus sichtbar; ein erfolgreicher Prozessstatus
-allein bedeutet keinen konfliktfreien Updateerfolg. Konflikte fachlich auflösen
-und Änderungen prüfen, bevor sie bewusst committed werden. Ein wiederholtes
-Update auf dasselbe Tag lässt danach den Dateibaum und Git-Status unverändert.
-Die Tests prüfen auch eine lokal gelöschte Datei und eine upstream entfernte Datei.
-Bei fehlerhaften Updates den Diagnosebranch erhalten; integrierte Änderungen
-gegebenenfalls durch einen geprüften Revert zurücknehmen. Dies führt keinen
-eigenen Mergealgorithmus und keine Migration des bisherigen Update-Skills ein.
+Der [kanonische Update-Skill](../template/.agents/skills/template-update/SKILL.md)
+führt Vorprüfung, Releasewahl, einmaliges Update auf separatem Branch,
+Konfliktprüfung, Projektchecks und lokale Integration aus. Er verwendet den
+aufgelösten vollständigen Zielcommit. Wiederaufnahme rendert nicht erneut.
+Ein nacktes `copier update` umgeht diese zusätzlichen Prozessprüfungen und ist
+keine vollständige Updateanleitung. Bei fehlerhaften Updates den Diagnosebranch
+erhalten; integrierte Änderungen gegebenenfalls durch geprüften Revert zurücknehmen.
+Die [Altprojektmigration](../template/.agents/skills/template-update/references/migration.md)
+ist ein gesonderter Auftrag mit belegter alter Basis und echter Generierung.
 
 ## Gezielte Verifikation
 

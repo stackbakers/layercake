@@ -1,0 +1,22 @@
+base_snapshot: c75106590062a5603741fc82a44d9da1b00275d257c16566ff9837299f1034d2
+PASS: changed/new Python syntax, Markdown file links, no new symlinks, protected OpenSpec/AGENTS/delivery files unchanged
+PASS: complete delivery inventory including documented generator inputs
+PASS: .agents/skills/template-update Skill is valid!
+PASS: template/.agents/skills/template-update Skill is valid!
+PASS: git diff --check
+Changed/new files reviewed:
+.agents/skills/template-update/SKILL.md
+.agents/skills/template-update/agents/openai.yaml
+.agents/skills/template-update/scripts/check-update.py
+README.md
+docs/checks/template-update-static.log
+docs/checks/template-update-targeted.log
+docs/checks/template-update-verification.md
+docs/template-boundary.md
+docs/template-releases.md
+template/.agents/skills/template-update/SKILL.md
+template/.agents/skills/template-update/agents/openai.yaml
+template/.agents/skills/template-update/references/migration.md
+template/.agents/skills/template-update/scripts/check-update.py
+template/README.md
+tests/test_template_update.py

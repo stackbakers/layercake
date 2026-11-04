@@ -1,0 +1,568 @@
+"""Execute the documented update/migration workflow in isolated Git/Copier fixtures."""
+import importlib.util
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import yaml
+
+from test_copier_releases import REPO, commit, contents, git, release
+
+
+CHECK = Path('.agents/skills/template-update/scripts/check-update.py')
+spec = importlib.util.spec_from_file_location('update_check', REPO / 'template' / CHECK)
+check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check)
+
+
+class TemplateUpdateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temporary = tempfile.TemporaryDirectory(prefix='template-update-fixtures-')
+        cls.addClassCleanup(temporary.cleanup)
+        cls.root = Path(temporary.name)
+        cls.source = cls.root / 'source'
+        cls.source.mkdir()
+        shutil.copyfile(REPO / 'copier.yml', cls.source / 'copier.yml')
+        shutil.copytree(REPO / 'template', cls.source / 'template',
+                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        for name, text in {'keep.txt': 'base\n', 'change.txt': 'release A\n',
+                           'conflict.txt': 'base\n', 'delete.txt': 'delete upstream\n'}.items():
+            (cls.source / 'template/project' / name).write_text(text)
+        git(cls.source, 'init', '-q', '-b', 'main')
+        commit(cls.source, 'Fixture A')
+        cls.source_a = git(cls.source, 'rev-parse', 'HEAD')
+        git(cls.source, 'tag', 'v1.0.0')
+        (cls.source / 'template/project/change.txt').write_text('release B\n')
+        (cls.source / 'template/project/conflict.txt').write_text('upstream B\n')
+        (cls.source / 'template/project/delete.txt').unlink()
+        commit(cls.source, 'Fixture B')
+        cls.source_b = git(cls.source, 'rev-parse', 'HEAD')
+        git(cls.source, 'tag', '-a', 'v1.1.0', '-m', 'Annotated B')
+        git(cls.source, 'tag', 'v1.9.0-rc1')
+        git(cls.source, 'tag', 'v2.0.0')
+        (cls.source / 'copier.yml').write_text('_min_copier_version: "999.0.0"\n_subdirectory: template\n')
+        commit(cls.source, 'Incompatible future fixture')
+        git(cls.source, 'tag', 'v1.2.0')
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(dir=self.root, prefix='case-')
+        self.addCleanup(temporary.cleanup)
+        self.case = Path(temporary.name)
+        self.project = self.case / 'project'
+        release.create_output('generate', str(self.source), 'v1.0.0', 'sample', self.project)
+        git(self.project, 'init', '-q', '-b', 'main')
+        commit(self.project, 'Independent generated project history')
+
+    def plan(self, ref='v1.1.0'):
+        return check.plan(self.project, ref=ref)
+
+    def start(self, state):
+        git(self.project, 'switch', '-c', state['update_branch'], state['base_commit'])
+        # Exactly the documented command, isolated umask as in release fixtures.
+        result = subprocess.run([sys.executable, '-m', 'copier', 'update',
+                                 '--vcs-ref', state['target_commit'], '--defaults'],
+                                cwd=self.project, text=True, capture_output=True, umask=0o022)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def integrate(self, state):
+        check.inspect(state, ready=True)
+        self.assertEqual(git(self.project, 'status', '--porcelain'), '')
+        update_commit = git(self.project, 'rev-parse', 'HEAD')
+        state['integration_commit'] = update_commit
+        git(self.project, 'switch', state['target_branch'])
+        git(self.project, 'merge', '--ff-only', state['update_branch'])
+        git(self.project, 'merge-base', '--is-ancestor', update_commit, state['target_branch'])
+        self.assertEqual(git(self.project, 'rev-parse', state['target_branch']), update_commit)
+        self.assertEqual(check.inspect(state, ready=True)['phase'], 'integrated')
+        git(self.project, 'branch', '-d', state['update_branch'])
+        git(self.project, 'switch', state['original_branch'])
+        return update_commit
+
+    def assert_unchanged_failure(self, operation, pattern=None):
+        before = contents(self.project)
+        refs = git(self.project, 'show-ref')
+        status = git(self.project, 'status', '--porcelain')
+        head = git(self.project, 'rev-parse', 'HEAD')
+        with self.assertRaisesRegex(ValueError, pattern or '.'):
+            operation()
+        self.assertEqual(contents(self.project), before)
+        self.assertEqual(git(self.project, 'show-ref'), refs)
+        self.assertEqual(git(self.project, 'status', '--porcelain'), status)
+        self.assertEqual(git(self.project, 'rev-parse', 'HEAD'), head)
+
+    def test_clean_update_preserves_customization_and_original_feature_branch(self):
+        (self.project / 'project/keep.txt').write_text('own customization\n')
+        (self.project / 'openspec').mkdir()
+        (self.project / 'openspec/spec.md').write_text('domain specification\n')
+        (self.project / '.agent-delivery').mkdir()
+        (self.project / '.agent-delivery/approval.json').write_text('{"local": true}\n')
+        commit(self.project, 'Customize project and local approvals')
+        git(self.project, 'branch', 'chore/template-update')
+        git(self.project, 'switch', '-c', 'feature/work')
+        (self.project / 'feature.txt').write_text('feature only\n')
+        commit(self.project, 'Unrelated feature')
+        feature_commit = git(self.project, 'rev-parse', 'HEAD')
+        state = self.plan()
+        self.assertEqual(state['original_branch'], 'feature/work')
+        self.assertEqual(state['update_branch'], 'chore/template-update-1')
+        self.assertEqual(state['source_commit'], self.source_a)
+        self.assertEqual(state['target_commit'], self.source_b)
+        self.start(state)
+        self.assertFalse((self.project / 'feature.txt').exists())
+        self.assertEqual(git(self.project, 'rev-parse', 'main'), state['base_commit'])
+        self.assertEqual((self.project / 'project/change.txt').read_text(), 'release B\n')
+        self.assertEqual((self.project / 'project/keep.txt').read_text(), 'own customization\n')
+        self.assertFalse((self.project / 'project/delete.txt').exists())
+        self.assertEqual((self.project / 'openspec/spec.md').read_text(), 'domain specification\n')
+        self.assertEqual((self.project / '.agent-delivery/approval.json').read_text(), '{"local": true}\n')
+        check.inspect(state, ready=True)
+        # A real project-owned check, not template-development test selection.
+        result = subprocess.run([sys.executable, '-c',
+            'from pathlib import Path; assert Path("project/keep.txt").read_text() == "own customization\\n"'],
+            cwd=self.project)
+        self.assertEqual(result.returncode, 0)
+        commit(self.project, 'chore(template): update to v1.1.0')
+        self.integrate(state)
+        self.assertEqual(git(self.project, 'symbolic-ref', '--short', 'HEAD'), 'feature/work')
+        self.assertEqual(git(self.project, 'rev-parse', 'HEAD'), feature_commit)
+        self.assertEqual(git(self.project, 'show', 'main:project/change.txt'), 'release B')
+        git(self.project, 'show-ref', '--verify', 'refs/heads/chore/template-update')
+
+    def test_default_selects_latest_compatible_stable_same_major(self):
+        state = check.plan(self.project)
+        self.assertEqual(state['target_ref'], 'v1.1.0')
+        self.assertEqual(state['target_commit'], self.source_b)
+        self.assertEqual(state['skipped_releases'][0]['ref'], 'v1.2.0')
+        self.assertEqual(release.COPIER_VERSION, check.COPIER_VERSION)
+        self.assert_unchanged_failure(lambda: self.plan('v1.2.0'), 'inkompatibel')
+        for ref in ('HEAD', 'main', 'v1.9.0-rc1', 'v9.0.0'):
+            self.assert_unchanged_failure(lambda: self.plan(ref))
+
+    def test_dirty_tracked_staged_and_untracked_abort_without_changes(self):
+        (self.project / 'project/keep.txt').write_text('dirty\n')
+        self.assert_unchanged_failure(self.plan, 'Dirty')
+        git(self.project, 'add', 'project/keep.txt')
+        self.assert_unchanged_failure(self.plan, 'Dirty')
+        commit(self.project, 'Record deliberate adjustment')
+        (self.project / 'untracked.txt').write_text('do not overwrite\n')
+        self.assert_unchanged_failure(self.plan, 'Dirty')
+
+    def test_missing_invalid_and_unproven_metadata_abort(self):
+        path = self.project / '.copier-answers.yml'
+        path.unlink()
+        commit(self.project, 'Legacy project without Copier basis')
+        self.assert_unchanged_failure(self.plan, 'Migration')
+        for text in ('[]', 'bad: [', '_src_path: 17', yaml.safe_dump(dict(
+                _src_path=str(self.source), _commit='v1.0.0',
+                _source_commit='a' * 40, project_name='sample'))):
+            path.write_text(text)
+            commit(self.project, 'Fixture invalid basis')
+            self.assert_unchanged_failure(self.plan)
+
+    def test_unreachable_source_and_moved_basis_are_rejected(self):
+        path = self.project / '.copier-answers.yml'
+        data = yaml.safe_load(path.read_text())
+        data['_src_path'] = str(self.case / 'nonexistent-source')
+        path.write_text(yaml.safe_dump(data))
+        commit(self.project, 'Unavailable origin')
+        self.assert_unchanged_failure(self.plan)
+        # A separate source proves a moved tag is rejected without changing shared fixtures.
+        moved = self.case / 'moved-source'
+        git(self.case, 'clone', '--quiet', str(self.source), str(moved))
+        git(moved, 'tag', '-f', 'v1.0.0', self.source_b)
+        data['_src_path'] = str(moved)
+        path.write_text(yaml.safe_dump(data))
+        commit(self.project, 'Moved source tag fixture')
+        self.assert_unchanged_failure(self.plan, 'Basis-Tag verändert')
+
+    def test_detached_foreign_operations_and_ambiguous_main_abort(self):
+        git(self.project, 'switch', '--detach')
+        self.assert_unchanged_failure(self.plan)
+        git(self.project, 'switch', 'main')
+        for name in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge',
+                     'rebase-apply', 'sequencer', 'BISECT_START'):
+            path = self.project / '.git' / name
+            path.write_text(git(self.project, 'rev-parse', 'HEAD') + '\n')
+            with self.subTest(operation=name):
+                self.assert_unchanged_failure(self.plan, 'Git-Vorgang')
+            path.unlink()
+        git(self.project, 'branch', 'master')
+        self.assert_unchanged_failure(self.plan, 'mehrdeutig')
+        self.assertEqual(check.plan(self.project, target_branch='main', ref='v1.1.0')['target_branch'], 'main')
+        git(self.project, 'update-ref', 'refs/remotes/origin/main', 'main')
+        git(self.project, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+        self.assertEqual(self.plan()['target_branch'], 'main')
+        self.assert_unchanged_failure(lambda: check.plan(self.project, target_branch='main~0', ref='v1.1.0'))
+
+    def test_branch_namespace_collisions_choose_free_regular_branch(self):
+        git(self.project, 'branch', 'chore/template-update/archive')
+        state = self.plan()
+        self.assertEqual(state['update_branch'], 'chore/template-update-1')
+        git(self.project, 'switch', '-c', state['update_branch'], state['base_commit'])
+        git(self.project, 'switch', 'main')
+        git(self.project, 'branch', '-d', state['update_branch'])
+        git(self.project, 'branch', '-d', 'chore/template-update/archive')
+        git(self.project, 'branch', 'chore')
+        state = self.plan()
+        self.assertEqual(state['update_branch'], 'chore-template-update')
+        git(self.project, 'switch', '-c', state['update_branch'], state['base_commit'])
+
+    def test_conflict_resume_preserves_resolution_without_second_render(self):
+        (self.project / 'project/conflict.txt').write_text('local conflicting decision\n')
+        commit(self.project, 'Local overlapping adjustment')
+        state = self.plan()
+        self.start(state)
+        text = (self.project / 'project/conflict.txt').read_text()
+        self.assertIn('<<<<<<<', text)
+        self.assertIn('local conflicting decision', text)
+        self.assertIn('upstream B', text)
+        self.assertTrue(check.inspect(state)['unmerged'])
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
+        # Even a content-bound literal review can never waive an unmerged index.
+        literal = dict(path='project/conflict.txt',
+                       sha256=hashlib.sha256(text.encode()).hexdigest(),
+                       reason='Deliberate negative test; index conflict must remain blocked.')
+        self.assert_unchanged_failure(
+            lambda: check.inspect(dict(state, literal_marker_reviews=[literal]), ready=True), 'Konflikte')
+        self.assertEqual(git(self.project, 'rev-parse', 'main'), state['base_commit'])
+        (self.project / 'project/conflict.txt').write_text('reviewed local decision plus B\n')
+        git(self.project, 'add', 'project/conflict.txt')
+        before = contents(self.project)
+        with patch.object(check, 'plan', side_effect=AssertionError('No new update selection')):
+            result = check.inspect(state, ready=True)
+            self.assertEqual(result['metadata_state'], 'target')
+            self.assertEqual(contents(self.project), before)
+        commit(self.project, 'chore(template): resolve Copier conflict')
+        self.integrate(state)
+        self.assertEqual((self.project / 'project/conflict.txt').read_text(), 'reviewed local decision plus B\n')
+
+    def test_staged_markers_and_reject_files_block_even_without_unmerged_index(self):
+        state = self.plan()
+        self.start(state)
+        path = self.project / 'project/unresolved.txt'
+        path.write_text('<<<<<<< ours\nold\n=======\nnew\n>>>>>>> theirs\n')
+        git(self.project, 'add', 'project/unresolved.txt')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
+        path.write_text('resolved\n')
+        git(self.project, 'add', 'project/unresolved.txt')
+        reject = self.project / 'project/leftover.rej'
+        reject.write_text('rejected hunk\n')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
+        reject.write_text('<<<<<<< rejected\nold\n=======\nnew\n>>>>>>> patch\n')
+        literal = dict(path='project/leftover.rej',
+                       sha256=hashlib.sha256(reject.read_bytes()).hexdigest(),
+                       reason='Deliberate negative test; rejected patches cannot be exempted.')
+        self.assert_unchanged_failure(
+            lambda: check.inspect(dict(state, literal_marker_reviews=[literal]), ready=True), 'Konflikte')
+        reject.unlink()
+        check.inspect(state, ready=True)
+        (self.project / '.gitignore').write_text('*.rej\n')
+        reject.write_text('ignored rejected hunk\n')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
+
+    def test_rst_underlines_preserve_unchanged_docs_and_allow_local_integration(self):
+        text = 'Heading\n=======\nOrdinary project documentation.\n'
+        (self.project / 'manual.rst').write_text(text)
+        commit(self.project, 'Project RST documentation')
+        state = self.plan()
+        self.start(state)
+        self.assertEqual(check.inspect(state)['suspicious_paths'], [])
+        check.inspect(state, ready=True)
+        # New or staged underlines also trigger git diff --check's generic
+        # marker warning; that must not hide a real whitespace error.
+        (self.project / 'new-manual.rst').write_text(text + 'trailing whitespace \n')
+        git(self.project, 'add', 'new-manual.rst')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Whitespace')
+        (self.project / 'new-manual.rst').write_text(text)
+        git(self.project, 'add', 'new-manual.rst')
+        check.inspect(state, ready=True)
+        commit(self.project, 'chore(template): update with RST documentation')
+        self.integrate(state)
+        self.assertEqual((self.project / 'manual.rst').read_text(), text)
+        self.assertEqual((self.project / 'new-manual.rst').read_text(), text)
+
+    def test_literal_marker_reviews_bind_path_hash_and_reason_without_hiding_whitespace(self):
+        state = self.plan()
+        self.start(state)
+        path = self.project / 'marker-example.txt'
+        text = '<<<<<<< ours\nold\n||||||| base\nbase\n=======\nnew\n>>>>>>> theirs\n'
+        path.write_text(text)
+        git(self.project, 'add', path.name)
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
+        proof = dict(path=path.name, sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                     reason='Reviewed teaching example; these are intentional literal markers.')
+        state['literal_marker_reviews'] = [proof]
+        self.assertEqual(check.inspect(state, ready=True)['literal_marker_reviews'], [path.name])
+        # A different path, missing rationale or stale content cannot use the approval.
+        for invalid in (dict(proof, path='other.txt'), dict(proof, reason=''),
+                        dict(proof, sha256='0' * 64)):
+            self.assert_unchanged_failure(
+                lambda: check.inspect(dict(state, literal_marker_reviews=[invalid]), ready=True))
+        path.write_text(text + 'changed after review\n')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
+        # Reviewing the worktree version must not approve different staged markers.
+        state['literal_marker_reviews'] = [dict(proof, sha256=hashlib.sha256(path.read_bytes()).hexdigest())]
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
+        path.write_text(text + 'trailing whitespace \n')
+        git(self.project, 'add', path.name)
+        state['literal_marker_reviews'] = [dict(proof, sha256=hashlib.sha256(path.read_bytes()).hexdigest())]
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Whitespace')
+        path.write_text(text)
+        git(self.project, 'add', path.name)
+        state['literal_marker_reviews'] = [proof]
+        check.inspect(state, ready=True)
+        commit(self.project, 'chore(template): update with reviewed literal example')
+        self.integrate(state)
+
+    def test_staged_conflict_cannot_be_hidden_by_resolved_worktree_or_literal_review(self):
+        state = self.plan()
+        self.start(state)
+        path = self.project / 'unresolved.txt'
+        path.write_text('<<<<<<< ours\nold\n=======\nnew\n>>>>>>> theirs\n')
+        git(self.project, 'add', path.name)
+        path.write_text('resolved only in worktree\n')
+        self.assertIn(path.name, check.inspect(state)['suspicious_paths'])
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
+        git(self.project, 'add', path.name)
+        check.inspect(state, ready=True)
+
+    def test_integrated_resume_on_main_and_restored_feature_without_render_or_new_branch(self):
+        for original in ('main', 'feature/original'):
+            with self.subTest(original=original):
+                # Each iteration needs an actual A -> B update.
+                if original == 'main':
+                    project_main = self.project
+                else:
+                    self.project = self.case / 'second-project'
+                    release.create_output('generate', str(self.source), 'v1.0.0', 'sample', self.project)
+                    git(self.project, 'init', '-q', '-b', 'main')
+                    commit(self.project, 'Second independent project')
+                    git(self.project, 'switch', '-c', original)
+                    (self.project / 'feature.txt').write_text('feature content\n')
+                    commit(self.project, 'Original feature work')
+                state = self.plan()
+                with patch.object(self, 'start', wraps=self.start) as render:
+                    self.start(state)
+                    check.inspect(state, ready=True)
+                    commit(self.project, 'chore(template): update to B')
+                    state['integration_commit'] = git(self.project, 'rev-parse', 'HEAD')
+                    check.inspect(state, ready=True)
+                    git(self.project, 'switch', 'main')
+                    git(self.project, 'merge', '--ff-only', state['update_branch'])
+                    before = contents(self.project)
+                    refs = git(self.project, 'show-ref')
+                    self.assertEqual(check.inspect(state)['phase'], 'integrated')
+                    self.assertEqual(check.inspect(state, ready=True)['integration_commit'], state['integration_commit'])
+                    self.assertEqual(contents(self.project), before)
+                    self.assertEqual(git(self.project, 'show-ref'), refs)
+                    if original != 'main':
+                        tree = git(self.project, 'rev-parse', f'{original}^{{tree}}')
+                        moved = git(self.project, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                                    'commit-tree', tree, '-p', state['original_commit'], '-m', 'Concurrent feature work')
+                        git(self.project, 'update-ref', f'refs/heads/{original}', moved)
+                        self.assert_unchanged_failure(lambda: check.inspect(state), 'Originalbranch verändert')
+                        git(self.project, 'update-ref', f'refs/heads/{original}', state['original_commit'])
+                    git(self.project, 'branch', '-d', state['update_branch'])
+                    git(self.project, 'switch', original)
+                    self.assertEqual(check.inspect(state, ready=True)['phase'], 'integrated')
+                    self.assertEqual(git(self.project, 'rev-parse', original),
+                                     state['original_commit'] if original != 'main' else state['integration_commit'])
+                    render.assert_called_once()
+                # Exercise the public root adapter on the completed state too.
+                state_path = self.case / 'integrated.json'
+                state_path.write_text(json.dumps(state))
+                for command in ('inspect', 'review'):
+                    result = subprocess.run([sys.executable, str(REPO / CHECK), command,
+                                             '--state', str(state_path)], text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)['phase'], 'integrated')
+        self.project = project_main
+
+    def test_integrated_resume_rejects_unproven_dirty_or_advanced_target(self):
+        state = self.plan()
+        self.start(state)
+        commit(self.project, 'chore(template): update to B')
+        recorded = git(self.project, 'rev-parse', 'HEAD')
+        git(self.project, 'switch', 'main')
+        git(self.project, 'merge', '--ff-only', state['update_branch'])
+        self.assert_unchanged_failure(lambda: check.inspect(state), 'Hauptbranch verändert')
+        state['integration_commit'] = recorded
+        self.assert_unchanged_failure(lambda: check.inspect(dict(state, integration_commit='0' * 40)),
+                                      'Hauptbranch verändert')
+        (self.project / 'untracked.txt').write_text('new unrelated work\n')
+        self.assert_unchanged_failure(lambda: check.inspect(state), 'sauberen')
+        (self.project / 'untracked.txt').unlink()
+        # A repointed update branch must not be interpreted as the reviewed update.
+        git(self.project, 'update-ref', f"refs/heads/{state['update_branch']}", state['base_commit'])
+        self.assert_unchanged_failure(lambda: check.inspect(state), 'Updatebranch passt nicht')
+        git(self.project, 'update-ref', f"refs/heads/{state['update_branch']}", recorded)
+        (self.project / 'later.txt').write_text('later unchecked work\n')
+        commit(self.project, 'Unreviewed commit after integration')
+        self.assert_unchanged_failure(lambda: check.inspect(state), 'Hauptbranch verändert')
+
+    def test_failed_project_check_resume_and_moved_main_preserve_update(self):
+        state = self.plan()
+        self.start(state)
+        result = subprocess.run([sys.executable, '-c',
+            'from pathlib import Path; assert Path("project/change.txt").read_text() == "reviewed B\\n"'],
+            cwd=self.project, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)  # This deliberately failing project check blocks integration.
+        self.assertEqual(git(self.project, 'rev-parse', 'main'), state['base_commit'])
+        (self.project / 'project/change.txt').write_text('reviewed B\n')
+        before = contents(self.project)
+        check.inspect(state, ready=True)  # Resume, no second Copier invocation.
+        self.assertEqual(contents(self.project), before)
+        result = subprocess.run([sys.executable, '-c',
+            'from pathlib import Path; assert Path("project/change.txt").read_text() == "reviewed B\\n"'],
+            cwd=self.project)
+        self.assertEqual(result.returncode, 0)
+        commit(self.project, 'chore(template): reviewed B after check failure')
+        check.inspect(state, ready=True)  # Also resumes after update commit.
+        # A concurrent main update can be simulated without switching/overwriting the current tree.
+        tree = git(self.project, 'rev-parse', 'main^{tree}')
+        advanced = git(self.project, 'commit-tree', tree, '-p', state['base_commit'], '-m', 'Concurrent main')
+        git(self.project, 'update-ref', 'refs/heads/main', advanced, state['base_commit'])
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Hauptbranch verändert')
+        self.assertEqual(git(self.project, 'symbolic-ref', '--short', 'HEAD'), state['update_branch'])
+
+    def test_resume_rejects_wrong_branch_state_and_incomplete_render(self):
+        state = self.plan()
+        self.assert_unchanged_failure(lambda: check.inspect(state), 'Updatebranch')
+        git(self.project, 'switch', '-c', state['update_branch'], state['base_commit'])
+        self.assertEqual(check.inspect(state)['metadata_state'], 'base')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Zielmetadaten fehlen')
+        invalid = dict(state, source_commit='a' * 40)
+        self.assert_unchanged_failure(lambda: check.inspect(invalid), 'Ausgangsbasis')
+
+    def test_already_current_and_downgrade_leave_project_unchanged(self):
+        state = self.plan()
+        self.start(state)
+        commit(self.project, 'chore(template): update to B')
+        self.integrate(state)
+        before = contents(self.project)
+        refs = git(self.project, 'show-ref')
+        self.assertTrue(self.plan()['already_current'])
+        self.assertEqual(contents(self.project), before)
+        self.assertEqual(git(self.project, 'show-ref'), refs)
+        self.assert_unchanged_failure(lambda: self.plan('v1.0.0'), 'Downgrade')
+
+    def test_root_adapter_and_delivered_cli_use_same_checks_from_unrelated_cwd(self):
+        outputs = []
+        for script in (REPO / CHECK, self.project / CHECK):
+            result = subprocess.run([sys.executable, str(script), 'plan',
+                                     '--project', str(self.project), '--ref', 'v1.1.0'],
+                                    cwd=self.case, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            outputs.append(json.loads(result.stdout))
+        self.assertEqual(outputs[0], outputs[1])
+        state = self.case / 'update.json'
+        state.write_text(json.dumps(outputs[0]))
+        self.start(outputs[0])
+        for command in ('inspect', 'review'):
+            result = subprocess.run([sys.executable, str(REPO / CHECK), command, '--state', str(state)],
+                                    cwd=self.case, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['metadata_state'], 'target')
+
+    def test_wrong_tool_version_stops_before_changes(self):
+        with patch.object(check, 'version', return_value='10.0.0'):
+            self.assert_unchanged_failure(self.plan, 'Copier exakt')
+
+    def test_explicit_legacy_migration_then_update_retains_domain_and_approvals(self):
+        # Old Git-merge style source: one independently versioned old template tree.
+        legacy_source = self.case / 'legacy-source'
+        legacy_source.mkdir()
+        (legacy_source / 'project').mkdir()
+        for name in ('keep.txt', 'change.txt', 'conflict.txt'):
+            (legacy_source / 'project' / name).write_text('base\n')
+        git(legacy_source, 'init', '-q', '-b', 'main')
+        commit(legacy_source, 'Verifiable legacy template base')
+        legacy_commit = git(legacy_source, 'rev-parse', 'HEAD')
+        legacy = self.case / 'legacy-project'
+        git(self.case, 'clone', '--quiet', str(legacy_source), str(legacy))
+        (legacy / 'project/keep.txt').write_text('legacy own customization\n')
+        (legacy / 'openspec').mkdir()
+        (legacy / 'openspec/domain.md').write_text('irreplaceable domain data\n')
+        (legacy / '.agent-delivery').mkdir()
+        (legacy / '.agent-delivery/approval.json').write_text('{"approved": true}\n')
+        commit(legacy, 'Legacy domain work and local approval')
+        base = git(legacy, 'rev-parse', 'HEAD')
+        before = contents(legacy)
+        with self.assertRaisesRegex(ValueError, 'Migration'):
+            check.plan(legacy)
+        self.assertEqual(contents(legacy), before)
+        # Actual old tree export and ancestry evidence, not guessed metadata.
+        git(legacy, 'merge-base', '--is-ancestor', legacy_commit, base)
+        proof = check.legacy_basis(legacy, legacy_commit)
+        self.assertEqual(proof['legacy_commit'], legacy_commit)
+        self.assertEqual(proof['project_commit'], base)
+        archive = self.case / 'old.tar'
+        git(legacy_source, 'archive', '--output', str(archive), legacy_commit)
+        old_tree = self.case / 'old-tree'
+        with tarfile.open(archive) as tar:
+            tar.extractall(old_tree, filter='data')
+        self.assertEqual((old_tree / 'project/keep.txt').read_text(), 'base\n')
+        # Render new base with existing release functions, then pathwise transfer.
+        rendered = self.case / 'rendered-base'
+        release.create_output('generate', str(self.source), 'v1.0.0', 'sample', rendered)
+        self.assertEqual(yaml.safe_load((rendered / '.copier-answers.yml').read_text())['_source_commit'], self.source_a)
+        git(legacy, 'switch', '-c', 'chore/template-migration', base)
+        for name, (data, mode) in contents(rendered).items():
+            target = legacy / name
+            old = old_tree / name
+            if target.exists() and (not old.exists() or target.read_bytes() != old.read_bytes()):
+                continue  # Explicit fixture mapping: project-owned local deviations preserved.
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            target.chmod(mode)
+        # Metadatas are taken byte-for-byte from genuine generation.
+        self.assertEqual((legacy / '.copier-answers.yml').read_bytes(), (rendered / '.copier-answers.yml').read_bytes())
+        self.assertEqual((legacy / 'project/keep.txt').read_text(), 'legacy own customization\n')
+        commit(legacy, 'chore(template): establish rendered Copier basis with project deviations')
+        # Required trial update on an isolated clone, before integrating migration.
+        trial = self.case / 'migration-trial'
+        git(self.case, 'clone', '--quiet', '--branch', 'chore/template-migration', str(legacy), str(trial))
+        git(trial, 'branch', 'main')
+        git(trial, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+        state = check.plan(trial, target_branch='main', ref='v1.1.0')
+        previous = self.project
+        self.project = trial
+        try:
+            self.start(state)
+            check.inspect(state, ready=True)
+            self.assertEqual((trial / 'project/keep.txt').read_text(), 'legacy own customization\n')
+            self.assertEqual((trial / 'project/change.txt').read_text(), 'release B\n')
+            self.assertEqual((trial / 'openspec/domain.md').read_text(), 'irreplaceable domain data\n')
+            self.assertEqual((trial / '.agent-delivery/approval.json').read_text(), '{"approved": true}\n')
+        finally:
+            self.project = previous
+        self.assertEqual(git(legacy, 'rev-parse', 'main'), base)
+        git(legacy, 'switch', 'main')
+        git(legacy, 'merge', '--ff-only', 'chore/template-migration')
+        self.assertEqual(git(legacy, 'status', '--porcelain'), '')
+        self.assertEqual((legacy / 'openspec/domain.md').read_text(), 'irreplaceable domain data\n')
+
+    def test_unproven_legacy_origin_cannot_start_migration_or_invent_metadata(self):
+        # No authoritative old source or integrated commit: stop at provenance check.
+        answers_path = self.project / '.copier-answers.yml'
+        answers_path.unlink()
+        commit(self.project, 'Legacy with unknown origin')
+        self.assert_unchanged_failure(self.plan, 'Migration')
+        for unproven in (None, 'HEAD', 'f' * 40):
+            self.assert_unchanged_failure(lambda: check.legacy_basis(self.project, unproven))
+        self.assertFalse(answers_path.exists())
+        self.assertEqual(git(self.project, 'branch', '--format=%(refname:short)'), 'main')
+
+
+if __name__ == '__main__':
+    unittest.main()

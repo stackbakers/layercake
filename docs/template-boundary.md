@@ -7,12 +7,12 @@
 | `openspec/`, `tests/`, `requirements-dev.txt`, `copier.yml`, `tools/` | Nur Template-Entwicklung und Releasewerkzeuge; nicht ausgeliefert. |
 | `.agent-delivery/`, `.local/`, `.env`, `.venv`, `node_modules` | Entwicklungs-/Laufdaten und lokale Freigaben; nicht ausgeliefert. |
 | Root `AGENTS.md`, `.devcontainer/`, `.github/`, `.opencode/`, `.claude/` | Entwicklungsrichtlinien und Integrationen; nicht als Ganzes kopiert. |
-| Root `.agents/skills/openspec-*`, `template-update`, `.openspec-target` | Entwicklungswerkzeuge; Projekte richten OpenSpec/Updates später eigenständig ein. |
+| Root `.agents/skills/openspec-*`, `.openspec-target` | Entwicklungswerkzeuge; Projekte richten OpenSpec später eigenständig ein. |
 | Root `Makefile`, `docker-compose.yml`, `infra/` | Reguläre Entwicklungsadapter: Make-Include, Compose-extends und Python-/Shell-Weiterleitungen auf kanonische Laufzeitquellen. Workspace bleibt Root. |
 | Root `.env.example`, `.dockerignore`, `.gitignore`, `.gitattributes`, `opencode.json`, `README.md` | Entwicklungsbesitz; explizit ausgewählte neutrale Vorlagendateien separat unter template/. |
 | `template/infra/`, Basis-Compose, `Makefile` | Zentral gepflegte Auslieferung. |
 | `template/project/`, `.devcontainer/`, `.env.example`, `AGENTS.md` | Ausgelieferter Projektbesitz; projektspezifisch anpassbar, ohne zentrale Quellen zu ändern. |
-| `template/.agents/skills/{commit,delegate-change,provision-vm}` | Ausgewählte generische Laufzeit-Skills; kanonisch hier. Root-Skillanweisungen bleiben Entwicklungswerkzeuge; ihre Python-Einstiege sind reguläre Adapter. Tests und Image-Build verwenden die ausgelieferten Quellen. Keine Projekt-Delivery-Konfiguration wird kopiert. |
+| `template/.agents/skills/{commit,delegate-change,provision-vm,template-update}` | Ausgewählte generische Laufzeit-Skills; kanonisch hier. Root-Skillanweisungen bleiben Entwicklungswerkzeuge; ihre Python-Einstiege sind reguläre Adapter. Tests und Image-Build verwenden die ausgelieferten Quellen. Keine Projekt-Delivery-Konfiguration wird kopiert. |
 | `template/.claude/skills/delegate-change/SKILL.md` | Regulärer Provider-Einstieg mit relativem Verweis auf `../../../.agents/skills/delegate-change/SKILL.md` innerhalb der Vorlage. |
 
 Weitere Root-Provider-Skills/Commands bleiben Entwicklungsdateien. `.opencode/node_modules`
@@ -40,7 +40,9 @@ bleibt ausschließlich am Root: Er enthält alte Run- und Reviewnachweise sowie
 Links auf nicht ausgelieferte Tests und ist keine Laufzeitreferenz des Skills.
 Alle übrigen lokalen Markdown-Verweise werden in der isolierten Kopie auf
 vorhandene Ziele innerhalb des Projekts geprüft.
-Root-AGENTS.md, Skill-Anweisungen, Delivery-Steuerung und OpenSpec bleiben unverändert.
+Root-AGENTS.md, Delivery-Steuerung und OpenSpec bleiben unverändert. Der Root-
+`template-update`-Einstieg verweist auf den kanonischen ausgelieferten Skill;
+sein lesendes Prüfwerkzeug ist ein regulärer Python-Adapter ohne Symlink.
 
 ## Docker-COPY und externe Voraussetzungen
 
@@ -125,6 +127,10 @@ prüfen zusätzlich den tatsächlich ausgelieferten Renderbaum.
 - `.agents/skills/provision-vm/SKILL.md` — Z
 - `.agents/skills/provision-vm/agents/openai.yaml` — Z
 - `.agents/skills/provision-vm/scripts/provision-vm.py` — Z
+- `.agents/skills/template-update/SKILL.md` — Z
+- `.agents/skills/template-update/agents/openai.yaml` — Z
+- `.agents/skills/template-update/references/migration.md` — Z
+- `.agents/skills/template-update/scripts/check-update.py` — Z; nur lesende Prüfungen
 - `.claude/skills/delegate-change/SKILL.md` — Z; Verweis auf den kanonischen Skill
 - `.devcontainer/devcontainer.json` — P
 - `.dockerignore` — Z

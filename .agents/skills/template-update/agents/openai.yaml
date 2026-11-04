@@ -1,4 +1,4 @@
 interface:
   display_name: "Template Update"
-  short_description: "Template-Updates per Fetch und Merge übernehmen"
-  default_prompt: "Nutze $template-update, um das Projekt mit dem Template zu aktualisieren, die Änderungen zu prüfen und lokal per Merge zu übernehmen."
+  short_description: "Copier-Release prüfen und lokal integrieren"
+  default_prompt: "Nutze $template-update, um die Copier-Basis und das Zielrelease zu prüfen, das Projekt auf einem Updatebranch zu aktualisieren und nach erfolgreichen Checks lokal zu integrieren."

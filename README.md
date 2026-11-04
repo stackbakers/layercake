@@ -123,12 +123,25 @@ Reopen in Container** verwenden.
 
 ## Template-Updates
 
-Der bisherige [Git-Merge-Skill](.agents/skills/template-update/SKILL.md) verbleibt
-für bestehende Projekte im Entwicklungsrepository. Er wird nicht ausgeliefert:
-ein Merge des neuen Root würde Entwicklungsdateien in Projekte übernehmen.
-Release-Erzeugung und der neue Updatepfad sind separate nachfolgende Changes
-(`add-copier-template-releases`, `adapt-template-update-to-copier`). Bis dahin
-kein konsumierbares Release freigeben und bestehende Projekte nicht migrieren.
+Der [Root-Einstieg](.agents/skills/template-update/SKILL.md) verweist auf den
+[kanonischen ausgelieferten Copier-Skill](template/.agents/skills/template-update/SKILL.md).
+Er prüft `.copier-answers.yml`, unveränderte Herkunftstags, Copier **9.19.1**,
+sauberen Git-Zustand und ein stabiles Zielrelease. Ohne explizites Ziel wird das
+neueste kompatible stabile Release derselben Major-Linie ausgewählt und vor dem
+Schreiben samt Commit berichtet. Kein HEAD, Downgrade oder Root-Git-Merge.
+
+Updates erfolgen einmal auf einem separaten Branch. Konflikte, Projektchecks,
+Wiederaufnahme und lokale Fast-forward-Integration sind im Skill beschrieben.
+Ein Updateauftrag umfasst nötige lokale Commits; Push, Veröffentlichung und
+Containerneustart benötigen separate Aufträge. Ohne gültige Basis wird unverändert
+angehalten. Die [explizite Altprojektmigration](template/.agents/skills/template-update/references/migration.md)
+verlangt belegte Herkunft, temporären Render und den Erhalt fachlicher Dateien.
+Der Entwicklungsroot selbst wird nicht migriert oder aktualisiert.
+
+[Releasewerkzeuge](docs/template-releases.md) und
+[gezielte Fixture-Nachweise](docs/checks/template-update-verification.md)
+bleiben Entwicklungswerkzeuge. Ein lokaler Test ersetzt weder den Runner-Pflichtcheck
+noch eine gesonderte Release-/Hostfreigabe.
 
 ## Docker im Entwicklungscontainer
 
