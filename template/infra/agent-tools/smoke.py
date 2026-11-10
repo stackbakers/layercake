@@ -10,6 +10,7 @@ with tempfile.TemporaryDirectory(prefix='harness-smoke-') as home:
            'DISABLE_AUTOUPDATER': '1', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}
     for binary, help_args, flags in (
         ('codex', ['exec', '--help'], ['--json', '--output-schema', '--sandbox']),
+        ('codex', ['queue', '--help'], ['--thread', '--message', '--resume']),
         ('claude', ['--help'], ['--json-schema', '--permission-mode', '--tools']),
         ('dsh', ['--profile', 'headless', '--help'], ['--json', '--session-id']),
     ):
@@ -20,3 +21,8 @@ with tempfile.TemporaryDirectory(prefix='harness-smoke-') as home:
         help_text = subprocess.run([path, *help_args], env=env, capture_output=True, text=True, check=True, timeout=30).stdout
         assert all(flag in help_text for flag in flags), binary
         print(binary + ': ' + result.stdout.strip() + ', headless help OK')
+
+    helper = shutil.which('delegate-telegram', path=env['PATH'])
+    assert helper, 'delegate-telegram not found in PATH'
+    subprocess.run([helper, '--help'], env=env, capture_output=True, text=True, check=True)
+    print('delegate-telegram: help OK (no network call)')

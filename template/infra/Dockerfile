@@ -14,7 +14,7 @@ RUN set -eu; \
     id "$USER_NAME"; \
     test "$(id -u "$USER_NAME")" != 0; \
     apt-get update; \
-    apt-get install -y --no-install-recommends procps jq ca-certificates curl sudo socat util-linux python3 python3-jsonschema bubblewrap; \
+    apt-get install -y --no-install-recommends procps jq ca-certificates curl sudo socat util-linux python3 bubblewrap; \
     install -m 0755 -d /etc/apt/keyrings; \
     curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc; \
     chmod a+r /etc/apt/keyrings/docker.asc; \
@@ -39,10 +39,10 @@ RUN npm install -g \
     @deepseek-ai/dsh@latest
 
 # The skill supplies only its helper; harness installation belongs to this image.
-COPY infra/agent-tools/smoke.py infra/agent-tools/sandbox-smoke.py /opt/agent-tools/
+COPY infra/agent-tools/smoke.py infra/agent-tools/sandbox-smoke.py infra/agent-tools/sandbox.py /opt/agent-tools/
 COPY infra/security/runtime-check.py /opt/agent-tools/runtime-check.py
-COPY .agents/skills/delegate-change /opt/agent-delivery/skill
-RUN ln -s /opt/agent-delivery/skill/scripts/agent-delivery /usr/local/bin/agent-delivery
+COPY .agents/skills/delegate-change /opt/delegate-change/skill
+RUN ln -s /opt/delegate-change/skill/scripts/delegate-telegram.py /usr/local/bin/delegate-telegram
 ENV DISABLE_AUTOUPDATER=1 \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 USER ${USER_NAME}

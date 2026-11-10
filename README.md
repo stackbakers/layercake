@@ -96,25 +96,24 @@ Migration mit belegter alter Templatebasis.
 [Update-Skill](template/.agents/skills/template-update/SKILL.md) ·
 [Migration](template/.agents/skills/template-update/references/migration.md)
 
-### Agent-Delivery
+### Delegation
 
-```sh
-agent-delivery help
-agent-delivery doctor
-agent-delivery config
-agent-delivery run --change mein-change
-agent-delivery status RUN --follow
-```
+`$delegate-change` nimmt Klartextaufträge und vorhandene OpenSpec-Changes an.
+Die aktive Sitzung koordiniert Implementierung → gezieltes Staging → `commit` →
+frisches unabhängiges `review-agent`-Review bis keine offenen Befunde bleiben.
+Supervisor-Empfehlung: GPT-6.1 Sol High; Implementierer: Terra/Sol Low bis High;
+erstes Review: Astra High. Native Delegation, Modelle, `commit` und `review-agent`
+müssen verfügbar sein; fehlende Voraussetzungen werden vor Beginn gemeldet.
 
-Rollen, Budgets und Zustimmungen im Projekt konfigurieren. Die aufrufende Sitzung
-bleibt Supervisor. `execution.mode: direct` verwendet deren Umgebung und
-Docker-Zugang; `sandbox` bleibt separat konfigurierbar. Modellanmeldungen erfolgen
-zur Laufzeit, nicht beim Build. Der Root-CLI-Adapter verwendet den aktuellen
-Quellstand; die globale Image-Installation entspricht dem letzten Imagebau.
+Der alte `agent-delivery`-Runner samt Konfiguration, Ressourcenregister, Budgets,
+Receipt-Prüfungen und persistenter Wiederaufnahme entfällt. Private Altdaten
+bleiben erhalten. Es gibt keine Zeit- oder Rundengrenzen und keinen zweiten Modus.
+Telegram bietet Status und beliebige Nachrichten an denselben Supervisor;
+Queuefehler und offene Übernahmen bleiben sichtbar. Bestehende Images benötigen
+einen separat beauftragten Neubau für die globale Helferinstallation.
 
-[CLI-Referenz](template/.agents/skills/delegate-change/references/help.md) ·
-[Telegram](template/.agents/skills/delegate-change/references/telegram.md) ·
-[Worker-Protokoll](template/.agents/skills/delegate-change/references/worker-protocol.md)
+[Skill](template/.agents/skills/delegate-change/SKILL.md) ·
+[Telegram-Einrichtung und Fehlerbehandlung](template/.agents/skills/delegate-change/references/telegram.md)
 
 ### Dokumentgrenzen
 

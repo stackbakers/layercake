@@ -62,3 +62,18 @@ Erfolg SHALL ein vollständiges Review ohne handlungsrelevante Befunde sowie tat
 - **WHEN** Review und relevante Prüfungen für den unveränderten Stand erfolgreich sind
 - **THEN** werden Prüfungen nicht allein für eine zusätzliche Abschlussphase wiederholt
 
+
+### Requirement: Commit vor jedem Review
+Jede Implementierungs- und Reparaturrunde SHALL nach gezieltem Staging eigener Änderungen durch den Implementierer mit dem commit-Skill committed und anschließend unabhängig geprüft werden. commit SHALL ausschließlich den geprüften bestehenden Index verwenden. Fremde Änderungen SHALL erhalten bleiben.
+
+#### Scenario: Erfolgreiche Runde
+- **WHEN** eine Implementierung mit Änderungen fertig ist
+- **THEN** werden eigene Änderungen gestagt, mit commit committed und Commit-ID sowie Gesamtchange an review-agent übergeben
+
+#### Scenario: Fremder Index oder fehlgeschlagener Hook
+- **WHEN** fremde Änderungen gestagt sind oder der Commit fehlschlägt
+- **THEN** wird vor Review angehalten, ohne fremde Änderungen zu committen, Hooks zu umgehen oder automatisch erneut zu stagen
+
+#### Scenario: Kein Code geändert
+- **WHEN** ein Befund ausschließlich durch belegte Klarstellung geklärt werden soll
+- **THEN** erfolgt kein leerer Commit und der Reviewer prüft dieselbe Commitbasis mit der neuen Evidenz

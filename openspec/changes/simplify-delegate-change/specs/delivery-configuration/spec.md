@@ -24,18 +24,20 @@
 
 ## ADDED Requirements
 
-### Requirement: Konfiguration ohne Einrichtung
-Der Skill SHALL Klartextaufträge und vorhandene OpenSpec-Changes ohne Runner-Einrichtung annehmen. Er SHALL die Rundengrenze und ausdrücklich gewünschte verfügbare Rollenmodelle berücksichtigen; er SHALL keine alten Runner-Konfigurationen als Freigabe verwenden.
+### Requirement: Aufwandsbezogene Rollenwahl
+Der Supervisor SHALL Implementierer je Runde aus GPT-6.1 Terra oder Sol Low/Medium/High nach Aufwand wählen. Das erste Review SHALL GPT-6 Astra High ausführen; spätere Reviews SHALL Astra Low/Medium/High nach Aufwand ausführen. GPT-6.1 Sol High SHALL als Supervisor empfohlen werden, ohne einen Modellwechsel vorzutäuschen.
 
-#### Scenario: Standardaufruf
-- **WHEN** ein Auftrag ohne Optionen vorliegt
-- **THEN** gelten fünf Reviewrunden und die verfügbaren Agentenressourcen der Sitzung
+#### Scenario: Fehlerbehebung
+- **WHEN** Reviewbefunde zur Reparatur vorliegen
+- **THEN** wählt und begründet der Supervisor Implementierermodell und Aufwand erneut
 
-#### Scenario: Fehlende Voraussetzung
-- **WHEN** Agentendelegation oder review-agent nicht verfügbar ist
-- **THEN** wird vor Implementierungsbeginn die fehlende Voraussetzung gemeldet; es gibt keinen stillen Ersatzreviewer
+#### Scenario: Nicht verfügbares Modell
+- **WHEN** ein erforderliches Modell nicht verfügbar ist
+- **THEN** wird die Einschränkung gemeldet und kein anderes Modell stillschweigend eingesetzt
 
-#### Scenario: OpenSpec-Auftrag
-- **WHEN** ein vorhandener Change zur Umsetzung übergeben wird
-- **THEN** werden dessen Anforderungen und Aufgaben berücksichtigt; Archivierung oder Commit erfolgen nur bei entsprechendem Auftrag
+### Requirement: Einstieg ohne Runner-Konfiguration
+Der Skill SHALL Klartextaufträge und vorhandene OpenSpec-Changes ohne Runner-Einrichtung annehmen und commit, review-agent sowie Agentenwerkzeuge vor Implementierung prüfen. Telegram SHALL ausschließlich lokal konfiguriert werden; alte Runnerfreigaben gelten nicht weiter.
 
+#### Scenario: Fehlender Skill
+- **WHEN** commit oder review-agent nicht verfügbar ist
+- **THEN** wird vor Implementierungsbeginn die fehlende Voraussetzung gemeldet

@@ -151,40 +151,42 @@ DSH-Key optional in `~/.config/dsh/key.env` auf dem Host, Modus 0600:
 `DEEPSEEK_API_KEY=…`. Kein zusätzlicher Compose-`environment`-Eintrag gleichen
 Namens, auch kein leerer. Fehlende Datei lässt den Key ungesetzt.
 Nach Änderung `make stop`, `make recreate`, Reopen; kein Rebuild nötig.
-`agent-delivery doctor`: `auth: present` bestätigt die Variable, keine API-Anfrage.
 Inspect/Compose-Ausgaben und `.local/dev-container/` können Secrets enthalten.
 
 ## Delegation und Telegram
 
-```sh
-agent-delivery doctor
-agent-delivery config
-agent-delivery run --change mein-change
-agent-delivery status RUN --follow
-```
+`$delegate-change` koordiniert Klartextaufträge oder vorhandene OpenSpec-Changes
+in der aktiven Sitzung. Genau ein Implementierer schreibt, führt relevante Checks
+aus, stagt eigene Änderungen und verwendet `commit`. Ein frischer Reviewer prüft
+mit `review-agent` den gesamten Change gegen die feste Ausgangsbasis. Alle Befunde
+gehen zurück in die Korrekturschleife; Abschluss erst ohne offene Befunde und mit
+erfolgreichen erforderlichen Prüfungen. Keine Zeit- oder Rundengrenzen.
 
-Projektregeln: `.agent-delivery/config.json`; lokale Verfügbarkeit/Zustimmungen:
-ignorierte `config.local.json`. Bestehende Konfiguration bewusst mit `config migrate`
-aufteilen. Aufrufende Sitzung bleibt Supervisor; Updates und interne Handoffs über
-`resume --decision FILE`. `direct` nutzt deren Umgebung/Docker-Zugang; `sandbox`
-benötigt die separate Sandboxeinrichtung. Budgets und Reviews gelten in beiden Modi.
+Supervisor empfohlen: GPT-6.1 Sol High. Implementierer je Runde Terra/Sol
+Low/Medium/High; erstes Review Astra High, weitere Astra Low/Medium/High nach Aufwand.
+Native Agentenwerkzeuge, passende Modelle sowie `commit` und `review-agent` sind
+Voraussetzung. `review-agent` muss in der Zielumgebung separat verfügbar sein;
+der Skill meldet fehlende Voraussetzungen vor Implementierungsbeginn.
 
-Neue Runs: private SQLite-Metadaten; ältere JSON-Runs behalten Backend und Budgets.
-`outcome.json` dokumentiert regulären Halt, `completion.json` nur geprüften Erfolg
-für denselben Snapshot. Diagnoseexporte ersetzen keine SQLite-Wiederherstellung.
-Optimierte Prüfplanung und Receipt-Reuse sind getrennte Opt-ins; unbekannte/externe
-Eingaben erzwingen Ausführung. Retention löscht nur freigegebene ganze Runs;
-aktiver/recoverbarer Zustand bleibt geschützt.
+**Breaking Change:** `agent-delivery`, Ressourcenregister, persistente Runs,
+Budgets, Premiumverwaltung, Prüfbelege und Runner-Konfiguration entfallen.
+Private alte Daten bleiben unangetastet; keine Migration oder Wiederaufnahme.
+Aktive alte Prozesse vor dem Umstieg prüfen und nur autorisiert beenden.
+Allgemeine Container-Schutzmechanismen und Runtimechecks bleiben erhalten.
 
-Telegram: `AGENT_DELIVERY_TELEGRAM_TOKEN` lokal konfigurieren, `dialog pair`,
-`dialog serve` unabhängig betreiben. Erste vollständige gültige Antwort gewinnt.
-`/tools off` bzw. `/tools 5`, `/verbosity kurz|normal|ausführlich` steuern Meldungen.
-Automatische Wiederaufnahme benötigt ausdrückliche Bindung derselben Unterhaltung;
-Empfängerstart allein garantiert keinen Agentenempfang.
+Telegram nutzt den eigenständigen `delegate-telegram`-Helfer: lokale explizite
+Bot-/Chat-/Benutzer-/Threadbindung, dauerhafte Inbox/Outbox, freie Nachrichten.
+Token ausschließlich lokal über `AGENT_DELIVERY_TELEGRAM_TOKEN`; Compose lädt
+optional `.agent-delivery/telegram.env`. Vor/nach jedem Schritt und beim Warten
+Inbox prüfen, mit `claim` übernehmen, nach Bearbeitung `ack` bestätigen.
+Queue-Annahme bedeutet keine Bearbeitung. Stop/Pause gelten an sicheren
+Werkzeuggrenzen, Plattformfreigaben bleiben erforderlich. Fehlende Queue/Daemon-
+Unterstützung verhindert keine manuelle Inboxübernahme und wird sichtbar gemeldet.
+Bestehende Images benötigen einen separat beauftragten Neubau für den globalen
+Helfer; lokal kann das Python-Skript aus dem Skillpfad verwendet werden.
 
-[CLI](.agents/skills/delegate-change/references/help.md) ·
-[Telegram](.agents/skills/delegate-change/references/telegram.md) ·
-[Worker-Protokoll](.agents/skills/delegate-change/references/worker-protocol.md)
+[Skill](.agents/skills/delegate-change/SKILL.md) ·
+[Telegram: Einrichtung, Befehle und Wiederanlauf](.agents/skills/delegate-change/references/telegram.md)
 
 ## Virtuelle Maschinen
 

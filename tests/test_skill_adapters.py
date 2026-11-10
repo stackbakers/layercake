@@ -26,64 +26,32 @@ class SkillAdapterTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
-    def test_root_imports_all_delivery_modules_from_template(self):
-        modules = sorted(path.stem for path in (REPO / 'template' / DELIVERY / 'delivery').glob('*.py')
-                         if path.stem != '__init__')
-        for scripts in (REPO / DELIVERY, REPO / 'template' / DELIVERY):
-            with self.subTest(scripts=scripts):
-                origins = self.python('''
-import importlib, json, sys
-sys.path.insert(0, sys.argv[1])
-print(json.dumps({name: importlib.import_module('delivery.' + name).__file__
-                  for name in json.loads(sys.argv[2])}))
-''', scripts, json.dumps(modules))
-                for name, origin in origins.items():
-                    self.assertEqual(Path(origin), REPO / 'template' / DELIVERY / 'delivery' / (name + '.py'))
-
-    def test_root_delivery_package_has_no_parallel_module_implementations(self):
-        package = REPO / DELIVERY / 'delivery'
-        self.assertEqual(sorted(path.name for path in package.glob('*.py')), ['__init__.py'])
-        for path in (package / '__init__.py', REPO / DELIVERY / 'agent-delivery', REPO / VM):
-            self.assertTrue(path.is_file())
-            self.assertFalse(path.is_symlink())
-
-    def test_root_cli_dispatches_to_canonical_main_with_original_arguments_and_cwd(self):
-        document = self.python('''
-import json, os, runpy, sys
-sys.path.insert(0, sys.argv[1])
-from delivery import cli
-def main():
-    print(json.dumps({'source': cli.__file__, 'cwd': os.getcwd(), 'argv': sys.argv[1:]}))
-    return 37
-cli.main = main
-entry = sys.argv[2]
-sys.argv = [entry, 'help', 'literal value;$(false)']
-try:
-    runpy.run_path(entry, run_name='__main__')
-except SystemExit as error:
-    assert error.code == 37, error.code
-else:
-    raise AssertionError('CLI did not propagate its exit status')
-''', REPO / DELIVERY, REPO / DELIVERY / 'agent-delivery')
-        self.assertEqual(Path(document['source']), REPO / 'template' / DELIVERY / 'delivery/cli.py')
+    def test_root_telegram_entry_preserves_arguments_cwd_and_exit_status(self):
+        entry = DELIVERY / 'delegate-telegram.py'
+        target = self.root / entry
+        target.parent.mkdir(parents=True)
+        shutil.copy2(REPO / entry, target)
+        canonical = self.root / 'template' / entry
+        canonical.parent.mkdir(parents=True)
+        canonical.write_text("import json,os,sys\nprint(json.dumps({'argv':sys.argv[1:],'cwd':os.getcwd(),'source':__file__}))\nraise SystemExit(37)\n")
+        result = subprocess.run([sys.executable, str(target), 'literal value;$(false)'],
+                                cwd=self.root, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 37, result.stderr)
+        document = json.loads(result.stdout)
+        self.assertEqual(document['argv'], ['literal value;$(false)'])
+        self.assertEqual(Path(document['source']), canonical)
         self.assertEqual(Path(document['cwd']), self.root)
-        self.assertEqual(document['argv'], ['help', 'literal value;$(false)'])
 
-    def test_root_delivery_cli_uses_calling_project_config_and_canonical_resources(self):
-        subprocess.run(['git', 'init', '-q', str(self.root)], check=True)
-        policy = self.root / '.agent-delivery/config.json'
-        policy.parent.mkdir()
-        policy.write_text('{}')
-        nested = self.root / 'application'
-        nested.mkdir()
-        result = subprocess.run([sys.executable, str(REPO / DELIVERY / 'agent-delivery'),
-                                 'config', 'show', '--json'], cwd=nested, text=True, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        sources = json.loads(result.stdout)['sources']
-        self.assertEqual(Path(sources['team']), policy)
-        self.assertEqual(Path(sources['defaults']),
-                         REPO / 'template/.agents/skills/delegate-change/config/defaults.json')
-        self.assertFalse((self.root / 'template').exists())
+    def test_both_telegram_entries_use_calling_project_state(self):
+        for prefix in ('', 'template/'):
+            with self.subTest(prefix=prefix):
+                result = subprocess.run([sys.executable, str(REPO / prefix / DELIVERY / 'delegate-telegram.py'),
+                                         '--project', str(self.root), 'status',
+                                         '--thread', '00000000-0000-0000-0000-000000000001'],
+                                        cwd=self.root, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertTrue((self.root / '.local/delegate-telegram/transport.sqlite3').is_file())
+                self.assertFalse((self.root / 'template').exists())
 
     def copy_vm_entries(self):
         for relative in (VM, Path('template') / VM):

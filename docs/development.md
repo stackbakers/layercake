@@ -14,9 +14,10 @@
 - Copier verwendet `_subdirectory: template`; neue Projekte erhalten keine Quellhistorie.
 - Root-Compose: `extends` auf den kanonischen Service, Build-Kontext `./template`, Workspace Root.
 - Root-Make: Include `template/infra/devenv.mk`; `bootstrap` installiert Testabhängigkeiten.
-- Python-Adapter laden kanonischen Code. Delivery entdeckt das Projekt über CWD;
+- Python-Adapter laden kanonischen Code. Telegram bindet den expliziten Projektroot;
   VM- und Entwicklungscontaineradapter übergeben den Entwicklungsroot explizit.
-- Neue Projekte initialisieren OpenSpec und Delivery-Konfiguration selbst.
+- Neue Projekte initialisieren OpenSpec selbst; Delegation benötigt native Agentenwerkzeuge,
+  commit und separat verfügbares review-agent.
 - `.env.example.jinja` bindet den Klartext ein und setzt den Projektnamen.
   Nur `.jinja` wird gerendert; Go-/Docker-Templateklammern bleiben unverändert.
 - Projektanpassungen: `project/packages.txt`, `project.mk`, `compose.project.yml`.
@@ -28,9 +29,9 @@ Kontext: `template/`; Dockerfile: `infra/Dockerfile`.
 
 | COPY-Quelle relativ zum Kontext | Ziel |
 | --- | --- |
-| `infra/agent-tools/{smoke,sandbox-smoke}.py` | `/opt/agent-tools/` |
+| `infra/agent-tools/{smoke,sandbox-smoke,sandbox}.py` | `/opt/agent-tools/` |
 | `infra/security/runtime-check.py` | `/opt/agent-tools/runtime-check.py` |
-| `.agents/skills/delegate-change` | `/opt/agent-delivery/skill` |
+| `.agents/skills/delegate-change` | `/opt/delegate-change/skill` |
 | `project/packages.txt` | `/tmp/project-packages.txt` |
 | `infra/entrypoint.sh` | `/usr/local/bin/dev-entrypoint` |
 | `infra/docker-session.sh` | `/usr/local/libexec/docker-session` |
@@ -127,6 +128,16 @@ sichtbare `/tmp`-Interpreter sind im [Prüfarchiv](checks/history.md) dokumentie
 Private Testabhängigkeiten gegebenenfalls per `PYTHONPATH` einbinden; nicht den
 externen venv-Interpreter über PATH in Bubblewrap-Tests einschleusen. Keine
 Rekursionssperre oder Sicherheitskontrolle zum Bestehen eines Tests abschwächen.
+
+Die generische Bubblewrap-Policy liegt unabhängig vom Delegations-Skill unter
+`template/infra/agent-tools/sandbox.py`; Runtimechecks verwenden den eigenständigen
+Sandbox-Smoke. Transporttests testen Telegram isoliert ohne Credentials/Provideraufrufe.
+Bei dieser Umstellung wurden Botidentität, fehlender Webhook, explizite neue
+Threadbindung und eine tatsächlich versandte Statusmeldung live geprüft.
+Eine neue freie Nutzernachricht und deren reale Codex-Queueübernahme wurden
+nicht live beobachtet; diese Fälle sind lokal mit simuliertem Transport geprüft.
+Ein Imagebau und der privilegierte Container-Laufzeitnachweis wurden nicht ausgeführt. Der alte Runner und seine ausschließlich zugehörigen Tests
+sind entfernt; private Altdaten und historische Prüfprotokolle bleiben erhalten.
 
 ## Dokumentpflege
 

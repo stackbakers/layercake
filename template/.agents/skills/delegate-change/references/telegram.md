@@ -1,159 +1,117 @@
-# Telegram für Attached-Sitzungen
+# Telegram-Brücke
 
-Erstelle einen eigenen Bot bei BotFather und hinterlege dessen Token lokal als
-`AGENT_DELIVERY_TELEGRAM_TOKEN` in der Umgebung des Supervisors/Empfängers.
-Den Token weder als CLI-Argument noch in Chat, Projektkonfiguration oder Logs schreiben.
-Ein dedizierter Bot je Repository ist erforderlich: Telegram hat einen gemeinsamen
-Update-Cursor pro Bot. Bestehende Webhooks müssen für Long Polling entfernt sein.
+`delegate-telegram` transportiert Status und freie Texte zur bereits laufenden
+Supervisorunterhaltung. Python-Standardbibliothek, keine Runner-Datenbank,
+keine Provideraufrufe. Im Quellprojekt vor einem Image-Neubau verwenden:
+`python3 .agents/skills/delegate-change/scripts/delegate-telegram.py`.
+In generierten Projekten liegt derselbe Helfer unter diesem relativen Pfad.
+Die globale Installation entspricht dem letzten Imagebau.
 
-1. `agent-delivery dialog pair` erzeugt einen zehn Minuten gültigen Verbindungscode.
-2. `agent-delivery dialog serve` in einem separaten Terminal/aktiven Werkzeugprozess starten.
-3. Den angezeigten `/start CODE` im privaten Bot-Chat senden.
+## Lokal einrichten
 
-Nur der gekoppelte private Chat und Benutzer darf antworten und Einstellungen ändern.
-Lokale Dialogdaten liegen privat unter dem Git-common-dir in `agent-delivery/dialog`;
-Tokens werden dort nicht gespeichert. Ohne Token funktioniert die CLI weiterhin;
-`serve` baut dann keine Netzwerkverbindung auf. Der Empfänger muss für Zustellung
-laufen. Er startet keine eigene Supervisorinstanz. Freier Dialog und ungebundene Fragen wecken keine beendete Sitzung; eine gebundene Antwort kann dieselbe Unterhaltung gezielt wiederaufnehmen.
+Bot bei Telegram anlegen und ausschließlich lokal
+`AGENT_DELIVERY_TELEGRAM_TOKEN` setzen. Compose lädt optional
+`.agent-delivery/telegram.env` (ignoriert, Modus 0600):
+`AGENT_DELIVERY_TELEGRAM_TOKEN=…`. Keine Tokens in Git, Ausgaben oder Chat kopieren.
+Nach Änderung der Compose-Umgebung ist eine gesondert beauftragte Neuerstellung
+des Containers erforderlich. Der Helfer liest keine alten Runner-Dateien.
 
-## Fragen
+Explizit den autorisierten privaten Chat, Benutzer und bestehenden Codex-Thread
+binden. IDs aus einer vertrauenswürdigen lokalen Quelle entnehmen; nie den ersten
+beliebigen Absender automatisch autorisieren. Thread ist die UUID der aufrufenden
+Supervisorunterhaltung, beispielsweise deren `CODEX_THREAD_ID`.
 
 ```sh
-agent-delivery dialog ask --run-id RUN --text 'Wie weiter?' --option 'Reparieren' --option 'Abbrechen'
-agent-delivery dialog answer FRAGE-ID '1 Zusätzliche Weisung'
-agent-delivery dialog pending
-agent-delivery dialog wait FRAGE-ID
+delegate-telegram --project /absoluter/projektroot bind \
+  --thread SUPERVISOR-UUID --chat PRIVATER-CHAT-ID --user BENUTZER-ID
+delegate-telegram --project /absoluter/projektroot serve --thread SUPERVISOR-UUID
 ```
 
-`ask` zeigt die Frage und wartet unbegrenzt; interaktiv genügt `1` oder `1 Weisung`.
-In Telegram sende `/answer FRAGE-ID 1 Weisung`. Die letzte Option ist automatisch
-„Andere Weisung“ und benötigt Freitext. Eine komplette Nachricht wird sofort als
-Antwort gewertet. Textantworten erlauben jede Option zusammen mit einer Weisung,
-ohne einen vorzeitigen Button-Klick als Entscheidung zu behandeln.
-Die erste gültige Antwort gewinnt unter Dateisperre. Späte Antworten bleiben ohne
-Wirkung; Telegram erhält eine Erledigt-Meldung. Alte Nachrichten bleiben sichtbar.
-Neustarts behalten offene Fragen und Antworten. Ein abgebrochener wait-Prozess
-kann mit `wait` fortgesetzt werden; währenddessen wird kein Runnerbudget verbraucht.
-Die aktive Attached-Sitzung muss den Prozess verfolgen und danach fortfahren.
-Antworten im aufrufenden CLI/Chat übermittelt der Supervisor mit `dialog answer`
-an dieselbe Ablage. Eine zusätzliche native, blockierende Plattformabfrage wird
-nicht geöffnet, da diese durch Telegram nicht geschlossen werden kann.
+`bind` prüft den Bot mit `getMe`, bevor die bestehende Bindung geändert wird.
+Das Projekt, der Thread, Bot, Chat, Benutzer und das aktuelle `CODEX_HOME` sind
+lokal gebunden. Verwende dieselbe OS-Benutzerumgebung für Einrichtung und Betrieb;
+ein abweichendes Codex-Profil muss vor der Bindung im passenden `CODEX_HOME`
+konfiguriert sein. Fehlendes Token oder fehlgeschlagene Prüfung erlauben keine
+Zustellungsbehauptung. Alte Runner/Empfänger zuvor lesend prüfen und nur autorisiert
+beenden. Nicht beide Empfänger für denselben Bot betreiben.
 
-## Ereignisse und Tool-Berichte
+Der Empfänger bleibt unabhängig von Agentenwerkzeugen aktiv. Eine Dateisperre
+verhindert mehrere Empfänger je Bot und Projekt desselben OS-Benutzers. Vor einer
+neuen Bindung den bisherigen Empfänger autorisiert beenden. Alte Inbox-/Outbox-
+Einträge bleiben erhalten und werden einer neuen Bindung nicht angeboten.
+Noch nicht empfangene Telegram-Nachrichten mit Zeitstempel vor der Bindung werden
+übersprungen. Telegram liefert Sekundenzeitstempel; Nachrichten aus derselben
+Sekunde sind zeitlich nicht genauer zuzuordnen. Nicht während der Bindungssekunde
+Aufträge senden; mit der bestätigten Bindung und der nächsten Sekunde beginnen.
 
-`dialog event 'Start/Phasenwechsel/Blockade/Abschluss …'` stellt eine feste Meldung
-in die Zustellwarteschlange. `dialog event --tool 'Werkzeug: Zweck und Ergebnis'`
-erfasst explizit bereinigte Zusammenfassungen. Fremde Werkzeuge der Attached-Sitzung
-können nicht automatisch abgefangen werden; der Supervisor muss diese Ereignisse
-melden. Tool-Berichte enthalten die gesammelten Beschreibungen, ohne zusätzliche
-Modellaufrufe. Detailgrade begrenzen die Länge pro Ereignis.
+## Nachrichten bearbeiten
 
-Telegram-Befehle:
+Vor und nach jedem Arbeitsschritt sowie während Wartephasen:
 
-- `/tools off`: Tool-Berichte abschalten (Standard).
-- `/tools 5`, `/tools 10`, `/tools 15`: Intervall in Minuten; 1–1440 möglich.
-- `/verbosity kurz`, `/verbosity normal`, `/verbosity ausführlich`: Detailgrad.
-- `/status`: Einstellungen und offene Fragen.
+```sh
+delegate-telegram --project /absoluter/projektroot inbox --thread SUPERVISOR-UUID
+delegate-telegram --project /absoluter/projektroot claim NACHRICHT-ID --thread SUPERVISOR-UUID
+# Inhalt verarbeiten; Claim-ID aus der privaten lokalen Ausgabe übernehmen.
+delegate-telegram --project /absoluter/projektroot ack NACHRICHT-ID \
+  --thread SUPERVISOR-UUID --claim CLAIM-ID
+```
 
-Intervalländerungen beginnen ein neues Zeitfenster und verwerfen den bisherigen
-Tool-Puffer. Leere Zeitfenster erzeugen keine Meldung. Feste Ereignisse bleiben
-unabhängig von diesen Einstellungen aktiv. Während Netzfehlern wird wiederholt;
-die CLI bleibt nutzbar. Zustellung ist mindestens einmal: Ein Absturz nach dem
-Senden und vor der lokalen Bestätigung kann eine Nachricht duplizieren. Antworten
-werden trotzdem nur einmal angenommen. Lange Meldungen werden aufgeteilt.
+Jeder freie Text wird unverändert gespeichert, inklusive Pause-/Stop-Wünschen.
+Nur der gebundene private Chat UND Benutzer werden akzeptiert. Text wird nie als
+Shellbefehl ausgeführt. `claim` liefert Text und eindeutige Übernahmekennung;
+konkurrierende Übernahmen scheitern. Nach tatsächlicher Bearbeitung `ack` ausführen;
+dann wird eine Bestätigung in die Outbox gestellt. Queue-Annahme ist keine
+Erledigung oder Nutzerfreigabe. Pause/Stop greifen an der nächsten sicheren
+Werkzeuggrenze; laufende Werkzeuge werden nicht garantiert sofort unterbrochen.
+Plattformfreigaben können durch Telegram nicht umgangen werden.
 
-## Übernahme älterer Mailboxen
+Status an den Nutzer dauerhaft vormerken:
 
-Ältere Mailboxen speichern keine einzelnen empfangenen Updates. Bei einer
-kleineren Telegram-ID lässt sich deshalb während der Umstellung nicht sicher
-feststellen, ob eine Nachricht schon verarbeitet wurde oder aus einer neuen
-ID-Sequenz stammt. Solche Nachrichten werden in den ersten 24 Stunden nach der
-Migration dauerhaft zur Klärung gespeichert und mit ihrem Inhalt gemeldet.
-Mit `/confirm ÜBERNAHME-ID` kannst du die gespeicherte Nachricht einmalig ausführen;
-`/status` zeigt die offenen Übernahmen. Nur der gekoppelte Benutzer darf bestätigen.
-Die Nachrichten bleiben über Neustarts und das Ende dieses Zeitfensters erhalten.
-Bereits beantwortete Fragen bleiben auch bei Bestätigung hinfällig. Normale neue
-Mailboxen benötigen diese einmalige Übernahme nicht.
+```sh
+delegate-telegram --project /absoluter/projektroot send --thread SUPERVISOR-UUID \
+  --text 'Implementierung committed; unabhängiges Review läuft.'
+delegate-telegram --project /absoluter/projektroot status --thread SUPERVISOR-UUID
+```
 
-## Freier Dialog in derselben aktiven Sitzung
+`send` meldet `pending`, niemals vorzeitig „gesendet“. `serve` pollt, queuet Hinweise
+und versendet Outbox-Einträge. `serve --once` führt einen einzelnen Transportversuch
+aus. `sent` bedeutet Telegram-API-Annahme, keinen menschlichen Lesenachweis.
 
-Registriere die aktive Attached-Sitzung einmal mit `dialog open` und bewahre die
-zurückgegebene SESSION-ID im Sitzungskontext auf. Verwende dieselbe ID bei allen
-Dialogaufrufen dieser Sitzung. Nur eine Sitzung pro Repository darf aktiv sein;
-`open` ersetzt die vorherige Registrierung, übernimmt aber keine alten Nachrichten.
-Bei Beendigung verwende `dialog close --session SESSION`.
+## Fehler und Wiederanlauf
 
-Frage vor/nach Arbeitsschritten mit `dialog receive --session SESSION` ab;
-`null` bedeutet keine neue Nachricht. Der Empfang markiert die Nachricht dauerhaft
-als in Bearbeitung. Weitere Empfangs- und Frageaufrufe überspringen sie, damit du
-während der Bearbeitung Rückfragen stellen und neue Antworten empfangen kannst.
-Freitext ist eine Nutzerweisung; prüfe Berechtigungen weiterhin. Sende Antworten
-mit `dialog event TEXT` und bestätige erledigte Nachrichten erst danach mit
-`dialog ack --session SESSION NACHRICHT-ID`.
+Privater Zustand: `PROJECT/.local/delegate-telegram/transport.sqlite3`, Verzeichnis
+0700, Datei 0600. SQLite-Transaktionen sichern Inbox, Offset und Outbox atomar.
+Keine alten Runnerdaten übernehmen; Zustand weder manuell löschen noch umkopieren,
+um Sitzungsgrenzen zu umgehen. Update-IDs deduplizieren Telegram-Wiederholungen.
+Nach längerer Pollingpause wird der Cursor neu ermittelt; alte Einträge bleiben
+dedupliziert. Die Sperren liegen privat unter `~/.cache/delegate-telegram/`.
 
-Verwende bei `dialog ask` und `dialog wait FRAGE-ID` ebenfalls `--session SESSION`.
-Sie können statt einer nummerierten Antwort ein Objekt mit `message` und
-`question_id` liefern. Bearbeite diese Rückfrage, bestätige ihre Nachrichten-ID
-und warte auf die weiterhin offene Frage. Ordne Freitext nur bei eindeutiger
-Nutzerentscheidung mittels `dialog answer` einer Option zu.
+Der lokal geprüfte Aufruf ist `codex queue --thread UUID --message HINWEIS --resume
+-C PROJEKT`. Der Hinweis enthält nur Nachrichten-ID und lokale Bindungsdaten,
+keinen Freitext. Es wird dieselbe Unterhaltung mit deren Modell angesprochen,
+keine neue Supervisorinstanz. Queue/Daemon müssen in dieser Codex-Installation
+verfügbar sein. `codex queue --help` prüft nur die Syntax, nicht die Zustellung.
+Ein CLI-Erfolg kann mit einer Warnung über gescheitertes Resume einhergehen;
+das bleibt als unbestätigte Reaktivierung sichtbar. Der aktive Supervisor kann
+jederzeit die Inbox selbst prüfen.
 
-Nach BLOCKED oder einem Gesprächsbeitrag halte dieselbe Sitzung mit
-`dialog receive --session SESSION --wait` als laufendem Werkzeugprozess erreichbar
-(bei offener Frage stattdessen `dialog wait FRAGE-ID --session SESSION`). Verfolge
-den Prozess in kurzen Abständen; ein Werkzeug-Zeitlimit beendet nicht den Dialog.
-Untersuche bei Nachrichten den aktuellen Lauf, antworte und höre weiter zu.
-BLOCKED wird durch Empfang allein nicht aufgehoben. Beende auf Nutzerwunsch.
-Während des Wartens keine Runner- oder Modellaufrufe starten. Freier Dialog und
-ungebundene Fragen wecken keine beendete CLI-Sitzung; Telegram kann keinen
-laufenden Werkzeugaufruf unterbrechen.
+Bei Queuefehlern bleibt die Nachricht `pending`; spätere Polls versuchen erneut.
+`notified` heißt nur Queue-Annahme. Ein nach Prozessabbruch verbliebenes
+`notifying`, `claimed` oder `sending` ist unklar und wird nicht blind wiederholt.
+Gleiche Sitzung öffnen, tatsächliche Queue-/Agentenaktionen bzw. Telegramversand
+abgleichen. Erst nach diesem Abgleich explizit wieder freigeben:
 
-Nach einem Prozessverlust zeigt `dialog messages` alle unbestätigten Nachrichten
-mit Sitzungszuordnung und Bearbeitungsstatus. Prüfe bereits ausgeführte Aktionen,
-bevor du mit `dialog recover --session SESSION` die in dieser Sitzung beanspruchten
-Nachrichten erneut freigibst. Verwende recover niemals während laufender Bearbeitung.
-Nachrichten alter Sitzungen, ältere Nachrichten ohne Sitzungszuordnung und während
-fehlender Registrierung empfangene Nachrichten werden nicht automatisch zugestellt.
-Übernimm sie erst nach ausdrücklicher Nutzerentscheidung mit
-`dialog adopt --session SESSION NACHRICHT-ID`. Eine neue Sitzung darf alte
-Weisungen nicht als Auftrag für ihre aktuelle Aufgabe behandeln.
+```sh
+delegate-telegram --project /absoluter/projektroot retry NACHRICHT-ID \
+  --thread SUPERVISOR-UUID --kind inbox --checked
+# Entsprechend für einen unklaren Statusversand: --kind outbox
+```
 
-Die Sitzungszuordnung berücksichtigt den Telegram-Sendezeitpunkt. Nachrichten von
-vor dem Sitzungsstart, aus derselben Sekunde wie der Start oder ohne verlässlichen
-Zeitstempel benötigen ausdrückliche Übernahme mit `dialog adopt`. Das gilt auch
-für verspätet zugestellte Nachrichten nach einem Empfängerausfall und für alte
-Registrierungen ohne gespeicherten Startzeitpunkt. Sie bleiben mit `dialog messages`
-sichtbar. Bei einer neuen Nachricht in der Startsekunde kann der Nutzer alternativ
-nach Ablauf dieser Sekunde erneut senden.
+Ein gespeicherter Claim kann nach abgeschlossenem Abgleich weiterhin mit `ack`
+bestätigt werden. Bei Netzwerkabbruch nach Versand sind doppelte Telegram-
+Statusmeldungen möglich. Kurze HTTP-Timeouts und Pollingintervalle begrenzen nur
+Transportversuche; es gibt keine Auftrags-, Warte- oder Rundendeadline.
 
-
-## Optionale Codex-Wiederaufnahme
-
-Bei erstmaliger Registrierung im lokalen Codex-Kontext mit `dialog open --codex-thread UUID` ausdrücklich
-binden und die zurückgegebene Sitzung bei `ask` und `wait` mit `--session`
-angeben. Nach Resume dieselbe SESSION-ID wiederverwenden; ein erneutes `open` widerruft die alte Bindung. UUID und Projekt werden lokal festgelegt, niemals durch Telegram.
-Bei `open` wird das effektive `CODEX_HOME` kanonisch gespeichert (ohne gesetztes
-`CODEX_HOME`: `~/.codex`); der Empfänger verwendet genau dieses Home, auch wenn
-seine Umgebung ein anderes angibt. Ein Profil wird nur lokal und ausdrücklich
-mit `dialog open --codex-thread UUID --profile NAME` registriert und als
-`--profile NAME` an Codex weitergegeben. Ohne Option wird kein Profil geraten.
-Für einen bestehenden Thread das zu seiner Erstellung verwendete Home und, falls
-nötig, Profil wählen. Alte Bindungen ohne gespeichertes Home müssen nach Abgleich
-offener Antworten lokal neu registriert werden; ein neues `open` widerruft die
-alte Bindung und löscht keine Antworten.
-`dialog serve` muss unabhängig weiterlaufen; es installiert keinen Dienst und
-startet keinen Daemon. Ein erreichbarer Codex-Daemon und eine CLI mit `queue
---thread ... --message ... --resume` sind erforderlich. `dialog status` zeigt
-Bindung, letzte Empfängeraktivität und gespeicherte Antworten mit Übergabezustand,
-Versuchen und Fehlern. Alte Aktivität belegt keinen laufenden Empfänger.
-
-Ein erfolgreicher Queue-Aufruf bestätigt keine Übernahme. Nach höchstens drei
-Versuchen im Abstand von mindestens 30 Sekunden erlaubt `dialog retry FRAGE
---session SESSION` weitere Versuche ohne erneute Antwort. Zur manuellen Übernahme
-`dialog claim FRAGE --session SESSION` ausführen, Laufzustand, Freigaben und
-Budget prüfen, dann mit `dialog ack-answer FRAGE --session SESSION --claim CLAIM`
-bestätigen. Ein bereits vergebener Claim wird nicht automatisch freigegeben.
-Bei Prozessverlust `dialog reconcile FRAGE --session SESSION` ausführen, mögliche
-bereits ausgeführte Aktionen abgleichen und nur nach dieser Prüfung denselben
-Befehl mit `--checked` ausführen. Danach erneut claimen: Ist die fachliche Aktion nachweislich bereits erfolgt, ausschließlich mit dem neuen Claim bestätigen und die Aktion nicht erneut ausführen. Ist sie nachweislich noch nicht erfolgt, nach Prüfung genau einmal ausführen und anschließend bestätigen. Vor einem Downgrade ungeklärte Claims abgleichen
-und aktive Waiter beenden; Antworten nicht löschen. Beim Schließen oder Ersetzen
-der Sitzung entfällt die Bindung, gespeicherte Antworten bleiben erhalten.
+Ohne echte Bot-/Chatprüfung nur die lokalen Tests als solche berichten. Eine
+Liveprüfung benötigt autorisierten Telegramzugriff und echte Nachricht/Antwort;
+fehlende externe Voraussetzungen transparent als Grenze nennen.

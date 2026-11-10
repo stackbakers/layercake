@@ -304,7 +304,7 @@ class RuntimeCheckTests(unittest.TestCase):
             doctor.assert_not_called()
 
     def test_sandbox_unavailable_or_missing_report_fails(self):
-        for report in ('', '{"filesystem_sandbox":false}'):
+        for report in ('', '{"status":"BLOCKED"}'):
             with self.subTest(report=report), \
                     patch.object(runtime.Path, 'read_text', return_value=dev.policy.NAME + ' (enforce)'), \
                     patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(stdout=report)):
@@ -312,12 +312,12 @@ class RuntimeCheckTests(unittest.TestCase):
                     runtime.main()
 
     def test_provider_auth_is_not_required_for_local_sandbox_verification(self):
-        report = '{"filesystem_sandbox":true,"harnesses":{"claude-code":{"auth":"missing"}}}'
+        report = '{"status":"PASSED","tests":[]}'
         with patch.object(runtime.Path, 'read_text', return_value=dev.policy.NAME + ' (enforce)'), \
                 patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(stdout=report)) as doctor, \
                 patch('builtins.print') as output:
             runtime.main()
-            self.assertEqual(doctor.call_args.args[0], ['agent-delivery', 'doctor', '--sandbox-only'])
+            self.assertEqual(doctor.call_args.args[0], [runtime.sys.executable, '/opt/agent-tools/sandbox-smoke.py'])
             self.assertTrue(json.loads(output.call_args.args[0])['filesystem_sandbox'])
 
 
