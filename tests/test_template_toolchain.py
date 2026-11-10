@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import selectors
 import time
 import tempfile
 import unittest
@@ -58,6 +59,7 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
         self.assertEqual(build, ['build', '--file', str(REPO / 'tools/toolchain.Dockerfile'),
                                  '--tag', 'devenv-template:toolchain', str(REPO)])
         self.assertIn('--rm', run)
+        self.assertIn('--init', run)
         self.assertEqual(run[run.index('--user') + 1], f'{os.getuid()}:{os.getgid()}')
         mounts = [next(csv.reader([run[i + 1]])) for i, arg in enumerate(run) if arg == '--mount']
         for path, readonly in ((REPO, True), (self.source, True), (self.parent, False)):
@@ -141,6 +143,40 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
         alias.symlink_to(self.source, target_is_directory=True)
         self.assertNotEqual(self.run_tool(OUT=str(alias / 'new')).returncode, 0)
         self.assertEqual(self.calls(), [])
+
+    def test_worktree_git_metadata_paths_are_readonly_without_host_git(self):
+        git_dir = self.root / 'external metadata, "$;' / 'worktree'
+        git_dir.mkdir(parents=True)
+        common_dir = self.root / 'common metadata, "$;'
+        common_dir.mkdir()
+        (self.source / '.git').write_text(f'gitdir: {os.path.relpath(git_dir, self.source)}\n')
+        (git_dir / 'commondir').write_text(os.path.relpath(common_dir, git_dir) + '\n')
+        result = self.run_tool()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.calls()[1]
+        mounts = [next(csv.reader([run[i + 1]])) for i, arg in enumerate(run) if arg == '--mount']
+        for path in (git_dir, common_dir):
+            self.assertIn(['type=bind', f'source={path}', f'target={path}', 'readonly'], mounts)
+        self.assertEqual(run[run.index('--source') + 1], str(self.source))
+        self.assertEqual(len(self.calls()), 2)  # build/run only; no host Git invocation
+        for parent in (git_dir, common_dir, git_dir.parent):
+            with self.subTest(parent=parent):
+                self.log.unlink(missing_ok=True)
+                self.assertNotEqual(self.run_tool(OUT=str(parent / 'new')).returncode, 0)
+                self.assertEqual(self.calls(), [])
+
+    def test_worktree_nested_gitdir_needs_only_common_metadata_mount(self):
+        common_dir = self.root / 'main repository metadata'
+        git_dir = common_dir / 'worktrees/linked'
+        git_dir.mkdir(parents=True)
+        (self.source / '.git').write_text(f'gitdir: {git_dir}\n')
+        (git_dir / 'commondir').write_text('../..\n')
+        result = self.run_tool()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.calls()[1]
+        mounts = [next(csv.reader([run[i + 1]])) for i, arg in enumerate(run) if arg == '--mount']
+        self.assertIn(['type=bind', f'source={common_dir}', f'target={common_dir}', 'readonly'], mounts)
+        self.assertFalse(any(f'source={git_dir}' in mount for mount in mounts))
 
     def test_build_and_run_failures_propagate_and_no_persistent_container(self):
         self.assertEqual(self.run_tool(BUILD_STATUS='17').returncode, 17)
@@ -234,3 +270,54 @@ class ToolchainDockerTests(unittest.TestCase):
                 checksum, name = line.split('  ')
                 self.assertEqual(hashlib.sha256((bundle / name).read_bytes()).hexdigest(), checksum)
             self.assertEqual(contents(source), before)
+            worktree = root / 'linked worktree space'
+            git(source, 'worktree', 'add', '--detach', str(worktree), 'v1.0.0')
+            worktree_before = contents(worktree)
+            git_pointer = (worktree / '.git').read_bytes()
+            env['SOURCE'] = str(worktree)
+            linked_project = parent / 'linked project'
+            result = run('generate', linked_project)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            answers = yaml.safe_load((linked_project / '.copier-answers.yml').read_text())
+            self.assertEqual(answers['_src_path'], str(worktree))
+            self.assertEqual(answers['_source_commit'], git(source, 'rev-parse', 'HEAD'))
+            self.assertEqual((linked_project / 'Makefile').read_bytes(), (project / 'Makefile').read_bytes())
+            self.assertEqual(contents(worktree), worktree_before)
+            self.assertEqual((worktree / '.git').read_bytes(), git_pointer)
+
+    def test_sigterm_stops_python_and_removes_container(self):
+        # An unhandled SIGTERM is ignored by Python when it is PID 1. Docker's
+        # init process must forward it to Python and reap it before --rm runs.
+        with tempfile.TemporaryFile() as errors:
+            process = subprocess.Popen(['sh', str(RUNNER), 'run', 'python', '-u', '-c',
+                'import socket,time; print("READY " + socket.gethostname(), flush=True); time.sleep(300)'],
+                cwd=REPO, stdout=subprocess.PIPE, stderr=errors, text=True)
+            self.addCleanup(lambda: process.kill() if process.poll() is None else None)
+            container = None
+            selector = selectors.DefaultSelector()
+            self.addCleanup(selector.close)
+            selector.register(process.stdout, selectors.EVENT_READ)
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline and process.poll() is None:
+                if not selector.select(timeout=1):
+                    continue
+                line = process.stdout.readline()
+                if line.startswith('READY '):
+                    container = line.strip().split()[1]
+                    break
+            self.assertIsNotNone(container, 'Toolchain Python did not become ready')
+            # Cleanup only the container created by this test if the regression
+            # prevents normal termination. No preexisting container is touched.
+            self.addCleanup(subprocess.run, ['docker', 'rm', '--force', container],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            process.terminate()
+            process.communicate(timeout=10)
+            self.assertNotEqual(process.returncode, 0)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                result = subprocess.run(['docker', 'inspect', container],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if result.returncode != 0:
+                    break
+                time.sleep(0.1)
+            self.assertNotEqual(result.returncode, 0, 'Cancelled toolchain container still exists')

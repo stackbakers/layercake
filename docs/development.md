@@ -75,11 +75,13 @@ sh tools/template-toolchain.sh check
 sh tools/template-toolchain.sh run python -m unittest tests.test_copier_releases -v
 ```
 
-Der Starter startet `docker run --rm --user UID:GID` ohne festen Containernamen,
-Docker-Socket, Geräte, zusätzliche Capabilities oder Host-Namensräume. Parallele
+Der Starter startet `docker run --rm --init --user UID:GID` ohne festen
+Containernamen, Docker-Socket, Geräte, zusätzliche Capabilities oder Host-Namensräume. Parallele
 Aufrufe verwenden getrennte Container; Dockerfehler und Prozessstatus bleiben
 sichtbar. Der Starter ersetzt sich durch die Docker-CLI, sodass Signale diese
-erreichen. HOME, Renderdaten und temporäre Dateien liegen unter `/tmp` im
+erreichen. Der Docker-Initprozess leitet Signale an Python weiter und räumt
+Kindprozesse auf; Python läuft dadurch nicht als signalignorierender PID 1.
+HOME, Renderdaten und temporäre Dateien liegen unter `/tmp` im
 entfernten Container; Bytecode wird nicht im Checkout geschrieben. Eine bestehende
 lokale `.venv` bleibt erhalten und wird vom Standardablauf nicht verwendet.
 
@@ -94,6 +96,12 @@ Argumente. Ein temporärer NSS-Benutzereintrag unterstützt beliebige Host-UIDs
 ohne Änderung von `/etc/passwd`. Dateibesitz entspricht der Host-UID/GID;
 der Hostbenutzer benötigt
 Zugriff auf die Quelle und Schreibrechte im Ausgabeparent.
+
+Lokale Git-Worktrees und getrennte Git-Verzeichnisse bleiben verwendbar: Der
+Starter liest `.git`-Verweisdateien und `commondir` ohne Host-Git und bindet die
+benötigten externen Metadaten unter ihren absoluten Pfaden readonly ein. Auch
+diese Verzeichnisse sind vor überlappenden Ausgabeparents geschützt. Der
+persistierte `_src_path` bleibt der lokale Quell- bzw. Worktreepfad.
 
 Git `safe.directory` gilt ausschließlich für die explizite lokale Quelle. Private
 Quellen werden als bereits authentifizierter lokaler Checkout verwendet. Öffentliche
@@ -188,7 +196,9 @@ sh tools/template-toolchain.sh run python -m unittest tests.test_template_update
   geeigneten Host ausdrücklich mit `TOOLCHAIN_DOCKER_TESTS=1 python3 -m unittest
   tests.test_template_toolchain.ToolchainDockerTests -v` starten (hierfür lokal die
   Testabhängigkeiten bereitstellen). Sie prüft Tags, Herkunft, UID/GID, vorhandene
-  Ziele, Quellschutz, Bundle und Prüfsummen über den echten Hoststarter.
+  Ziele, Quellschutz, Bundle und Prüfsummen einschließlich eines echten lokalen
+  Worktrees über den Hoststarter. Ein zweiter Livetest prüft SIGTERM bis zur
+  Containerentfernung mit einem laufenden Pythonprozess.
 - Bubblewrap-Livetests weisen fehlende Produktionspolicies als Skip aus. Diese
   Skips gelten nicht als Live-Sandboxnachweis; es werden keine Rechte hinzugefügt.
 - Compose-Konfigurationsprüfung ersetzt keinen Imagebau oder Live-Sandboxnachweis.
@@ -218,11 +228,16 @@ sind entfernt; private Altdaten und historische Prüfprotokolle bleiben erhalten
 
 Der Imagebau einschließlich Copier-Pinprüfung und ein Aufruf mit beliebiger
 UID/GID (`12345:12345`) samt Benutzerauflösung wurden erfolgreich geprüft.
-Elf isolierte Runner-Tests bestanden. Der direkte Lauf im Toolchain-Image
-mit readonly Checkout bestand mit 160 Tests und vier sichtbaren Skips: drei
-Bubblewrap-Prüfungen ohne verfügbare Produktionspolicies sowie die separate
-Hoststarter-Liveintegration. Die Shellsyntaxprüfung bestand; der Prüfcontainer
-wurde entfernt. Die Copier-Lebenszyklustests einschließlich Release A → B mit
+Der erste direkte Lauf im Toolchain-Image mit readonly Checkout bestand mit
+160 Tests und vier sichtbaren Skips: drei Bubblewrap-Prüfungen ohne verfügbare
+Produktionspolicies sowie die damalige Hoststarter-Liveintegration. Nach dem
+Review bestanden 13 isolierte Runner-Tests einschließlich Git-Metadatenmounts
+und deren Ausgabeschutz. Die zwei aktuellen Hoststarter-Livetests bleiben
+standardmäßig sichtbar ausgelassen. Ein direkter nichtprivilegierter Docker-
+Signaltest mit `--rm --init --user 1000:1000` und laufendem Pythonprozess
+bestätigte: SIGTERM an die Docker-CLI ergibt Status 143 innerhalb von zehn
+Sekunden; anschließend existiert der Container nicht mehr. Die Shellsyntaxprüfung
+bestand; der Prüfcontainer wurde entfernt. Die Copier-Lebenszyklustests einschließlich Release A → B mit
 lokaler Anpassung bestanden ebenfalls. Der direkte native Gesamtlauf in der
 restriktiven Agentensitzung scheiterte an fehlenden Python-Abhängigkeiten und
 verbotenen Unix-/TCP-Sockets; das sind keine erfolgreichen Containerprüfungen.

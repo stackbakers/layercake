@@ -8,6 +8,15 @@ operation=$1
 shift
 checkout=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 image=devenv-template:toolchain
+git_dir=
+git_common_dir=
+resolve_git_path() {
+    case "$2" in
+        /*) metadata_path=$2 ;;
+        *) metadata_path=$1/$2 ;;
+    esac
+    (CDPATH= cd -- "$metadata_path" && pwd -P)
+}
 case "$operation" in
     generate|release)
         [ -n "${NAME:-}" ] && [ -n "${REF:-}" ] && [ -n "${OUT:-}" ] || usage
@@ -17,6 +26,26 @@ case "$operation" in
             *://*|git@*:*) local_source= ;;
             *) source=$(CDPATH= cd -- "$source" && pwd -P) || fail 'Lokale Quelle fehlt'; local_source=$source ;;
         esac
+        if [ -n "$local_source" ]; then
+            if [ -f "$source/.git" ]; then
+                git_pointer=
+                IFS= read -r git_pointer < "$source/.git" || [ -n "$git_pointer" ]
+                case "$git_pointer" in
+                    'gitdir: '*) git_dir=$(resolve_git_path "$source" "${git_pointer#gitdir: }") || fail 'Git-Metadaten fehlen' ;;
+                    *) fail 'Ungültige .git-Verweisdatei' ;;
+                esac
+            elif [ -d "$source/.git" ]; then
+                git_dir=$(resolve_git_path "$source" .git)
+            fi
+            if [ -n "$git_dir" ]; then
+                git_common_dir=$git_dir
+                if [ -f "$git_dir/commondir" ]; then
+                    common_pointer=
+                    IFS= read -r common_pointer < "$git_dir/commondir" || [ -n "$common_pointer" ]
+                    git_common_dir=$(resolve_git_path "$git_dir" "$common_pointer") || fail 'Gemeinsame Git-Metadaten fehlen'
+                fi
+            fi
+        fi
         [ ! -e "$OUT" ] && [ ! -L "$OUT" ] || fail 'Ausgabe existiert bereits'
         output_parent=$(CDPATH= cd -- "$(dirname -- "$OUT")" && pwd -P) || fail 'Ausgabeparent fehlt'
         [ "$output_parent" != / ] || fail 'Ausgabeparent überlappt Quelle oder Checkout'
@@ -25,7 +54,7 @@ case "$operation" in
         output=$output_parent/$output_name
         # Reject both directions: an ancestor RW mount can expose a source,
         # while a child RW mount can overwrite part of a readonly source.
-        for protected in "$checkout" ${local_source:+"$local_source"}; do
+        for protected in "$checkout" ${local_source:+"$local_source"} ${git_dir:+"$git_dir"} ${git_common_dir:+"$git_common_dir"}; do
             [ "$protected" != / ] || fail 'Ausgabeparent überlappt Quelle oder Checkout'
             case "$output_parent/" in "$protected/"*) fail 'Ausgabeparent überlappt Quelle oder Checkout' ;; esac
             case "$protected/" in "$output_parent/"*) fail 'Ausgabeparent überlappt Quelle oder Checkout' ;; esac
@@ -53,7 +82,7 @@ case "$operation" in
 esac
 # Prepend options without joining command arguments into shell text.
 set -- "$image" "$@"
-set -- --rm --user "$(id -u):$(id -g)" \
+set -- --rm --init --user "$(id -u):$(id -g)" \
     --env HOME=/tmp/toolchain-home --env TMPDIR=/tmp \
     --env PYTHONDONTWRITEBYTECODE=1 --workdir "$checkout" \
     --mount "$(mount_spec "$checkout" ',readonly')" "$@"
@@ -63,6 +92,17 @@ if [ "$operation" = generate ] || [ "$operation" = release ]; then
         if [ "$local_source" != "$checkout" ]; then
             set -- --mount "$(mount_spec "$local_source" ',readonly')" "$@"
         fi
+        # Linked worktrees and separate Git directories can keep metadata outside
+        # the source. Preserve their absolute paths without requiring host Git.
+        for metadata in ${git_common_dir:+"$git_common_dir"} ${git_dir:+"$git_dir"}; do
+            case "$metadata/" in "$checkout/"*|"$local_source/"*) continue ;; esac
+            if [ "$metadata" = "$git_dir" ] && [ "$git_dir" != "$git_common_dir" ]; then
+                case "$git_dir/" in "$git_common_dir/"*) continue ;; esac
+            fi
+            # Equal gitdir/common-dir needs only one mount.
+            set -- --mount "$(mount_spec "$metadata" ',readonly')" "$@"
+            [ "$git_dir" != "$git_common_dir" ] || break
+        done
         set -- --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory \
             --env "GIT_CONFIG_VALUE_0=$local_source" "$@"
     fi
