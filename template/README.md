@@ -261,6 +261,19 @@ Unterstützung verhindert keine manuelle Inboxübernahme und wird sichtbar gemel
 Bestehende Images benötigen einen separat beauftragten Neubau für den globalen
 Helfer; lokal kann das Python-Skript aus dem Skillpfad verwendet werden.
 
+Bei jedem Aufruf Telegram prüfen und verwenden: bestehende Sitzung weiterverwenden
+oder nach geordnetem Empfängerübergang `adopt --thread UUID` ausführen. Die
+Projektbindung samt Nachrichten, Claims und Cursor bleibt erhalten. `bind` erzeugt
+eine neue Autorisierung und trennt alte Einträge. Ohne funktionierende Bridge
+mit ausdrücklichem Hinweis lokal weiterarbeiten; keine Zustellung behaupten.
+
+Eigene Implementierungen werden gezielt committed und nach Prüfungen sowie
+gegebenenfalls unabhängigem Review einmal lokal mit einem annotierten SemVer-Tag
+abgeschlossen. Inkompatible Änderungen erhöhen Major, Features Minor, übrige
+Änderungen Patch; ohne Basis gilt `v0.1.0`. Passende Abschlusstags wiederverwenden,
+Kollisionen niemals überschreiben. Reine Planung ist ausgenommen. Push,
+Veröffentlichung und Deployment benötigen gesonderte Aufträge; Details in AGENTS.md.
+
 [Skill](.agents/skills/delegate-change/SKILL.md) ·
 [Telegram: Einrichtung, Befehle und Wiederanlauf](.agents/skills/delegate-change/references/telegram.md)
 

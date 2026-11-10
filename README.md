@@ -124,6 +124,19 @@ Telegram bietet Status und beliebige Nachrichten an denselben Supervisor;
 Queuefehler und offene Übernahmen bleiben sichtbar. Bestehende Images benötigen
 einen separat beauftragten Neubau für die globale Helferinstallation.
 
+Bei jedem Aufruf Telegram prüfen und verwenden: bestehende Sitzung weiterverwenden
+oder nach geordnetem Empfängerübergang `adopt --thread UUID` ausführen. Die
+Projektbindung samt Nachrichten, Claims und Cursor bleibt erhalten. `bind` erzeugt
+eine neue Autorisierung und trennt alte Einträge. Ohne funktionierende Bridge
+mit ausdrücklichem Hinweis lokal weiterarbeiten; keine Zustellung behaupten.
+
+Eigene Implementierungen werden gezielt committed und nach Prüfungen sowie
+gegebenenfalls unabhängigem Review einmal lokal mit einem annotierten SemVer-Tag
+abgeschlossen. Inkompatible Änderungen erhöhen Major, Features Minor, übrige
+Änderungen Patch; ohne Basis gilt `v0.1.0`. Passende Abschlusstags wiederverwenden,
+Kollisionen niemals überschreiben. Reine Planung ist ausgenommen. Push,
+Veröffentlichung und Deployment benötigen gesonderte Aufträge; Details in AGENTS.md.
+
 [Skill](template/.agents/skills/delegate-change/SKILL.md) ·
 [Telegram-Einrichtung und Fehlerbehandlung](template/.agents/skills/delegate-change/references/telegram.md)
 

@@ -111,6 +111,39 @@ class Store:
                              str(Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')).resolve())))
         return binding
 
+    def adopt(self, thread, key):
+        # Same locks and acquisition order as bind/serve; never compete with a receiver.
+        with receiver_lock(bot_key('project:' + self.project)), receiver_lock(key), self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            binding = self.active()
+            if binding['bot'] != key:
+                raise BridgeError('Bot stimmt nicht mit der aktiven Bindung überein')
+            profile = str(Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')).resolve())
+            if binding['codex_home'] != profile:
+                raise BridgeError('Codex-Profil stimmt nicht mit der aktiven Bindung überein')
+            self.db.execute('UPDATE bindings SET thread=? WHERE id=? AND active=1',
+                            (thread, binding['id']))
+        return dict(binding, thread=thread)
+
+    @contextmanager
+    def current(self, binding):
+        # Serialize validation and mutation with adoption, including cached callers.
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            active = self.active(binding['thread'])
+            if active['id'] != binding['id']:
+                raise BridgeError('Bindung geändert; alte Sitzung nicht weiterverwenden')
+            yield
+
+    def send(self, binding, text):
+        if not 1 <= len(text) <= 4096:
+            raise BridgeError('Status muss 1 bis 4096 Zeichen enthalten')
+        identifier = uuid.uuid4().hex
+        with self.current(binding):
+            self.db.execute('INSERT INTO outbox (id,binding,text) VALUES (?,?,?)',
+                            (identifier, binding['id'], text))
+        return identifier
+
     def offset(self, key):
         row = self.db.execute('SELECT offset,polled FROM cursors WHERE bot=?', (key,)).fetchone()
         # Telegram may randomize update IDs after a week without updates.
@@ -120,10 +153,7 @@ class Store:
 
     def receive(self, binding, updates):
         # Inbox entries and cursor advance commit together before acknowledging Telegram.
-        with self.db:
-            self.db.execute('BEGIN IMMEDIATE')
-            if self.active()['id'] != binding['id']:
-                raise BridgeError('Bindung geändert; alte Nachrichten nicht übernehmen')
+        with self.current(binding):
             offset = self.offset(binding['bot'])
             received = False
             for update in updates:
@@ -151,6 +181,10 @@ class Store:
                                 (binding['bot'], offset, int(time.time())))
 
     def status(self, binding):
+        with self.current(binding):
+            return self._status(binding)
+
+    def _status(self, binding):
         return {'binding': binding['id'], 'thread': binding['thread'], 'project': self.project,
                 'inbox': [dict(row) for row in self.db.execute(
                     'SELECT id,state,error FROM inbox WHERE binding=? ORDER BY rowid', (binding['id'],))],
@@ -161,7 +195,7 @@ class Store:
 
     def claim(self, binding, identifier):
         claim = uuid.uuid4().hex
-        with self.db:
+        with self.current(binding):
             row = self.db.execute('SELECT * FROM inbox WHERE id=? AND binding=?',
                                   (identifier, binding['id'])).fetchone()
             if row is None or row['state'] not in ('pending', 'notifying', 'notified'):
@@ -172,7 +206,7 @@ class Store:
         return {'id': identifier, 'claim': claim, 'text': row['text']}
 
     def ack(self, binding, identifier, claim):
-        with self.db:
+        with self.current(binding):
             result = self.db.execute("UPDATE inbox SET state='handled',error=NULL WHERE id=? AND binding=? AND state='claimed' AND claim=?",
                                      (identifier, binding['id'], claim))
             if result.rowcount != 1:
@@ -183,7 +217,7 @@ class Store:
     def retry(self, binding, identifier, kind):
         # Explicit reconciliation only; the caller must inspect actual side effects first.
         table = 'inbox' if kind == 'inbox' else 'outbox'
-        with self.db:
+        with self.current(binding):
             row = self.db.execute(f'SELECT state FROM {table} WHERE id=? AND binding=?', (identifier, binding['id'])).fetchone()
             if row is None or row['state'] in ('handled', 'sent'):
                 raise BridgeError('Kein offener Eintrag zur erneuten Übergabe')
@@ -210,10 +244,11 @@ def telegram(value, method, payload):
 
 
 def notify(store, binding):
-    rows = store.db.execute("SELECT id FROM inbox WHERE binding=? AND state='pending' ORDER BY rowid", (binding['id'],)).fetchall()
+    with store.current(binding):
+        rows = store.db.execute("SELECT id FROM inbox WHERE binding=? AND state='pending' ORDER BY rowid", (binding['id'],)).fetchall()
     for row in rows:
         identifier = row['id']
-        with store.db:
+        with store.current(binding):
             result = store.db.execute("UPDATE inbox SET state='notifying',error='Queueübernahme unklar; vor Wiederholung abgleichen' WHERE id=? AND state='pending'", (identifier,))
         if result.rowcount != 1:
             continue
@@ -237,9 +272,10 @@ def notify(store, binding):
 
 
 def flush(store, binding, value, api=telegram):
-    rows = store.db.execute("SELECT id,text FROM outbox WHERE binding=? AND state='pending' ORDER BY rowid", (binding['id'],)).fetchall()
+    with store.current(binding):
+        rows = store.db.execute("SELECT id,text FROM outbox WHERE binding=? AND state='pending' ORDER BY rowid", (binding['id'],)).fetchall()
     for row in rows:
-        with store.db:
+        with store.current(binding):
             result = store.db.execute("UPDATE outbox SET state='sending',error='Versand unklar; vor Wiederholung abgleichen' WHERE id=? AND state='pending'", (row['id'],))
         if result.rowcount != 1:
             continue
@@ -266,6 +302,8 @@ def main(argv=None):
     bind.add_argument('--thread', required=True, type=lambda value: str(uuid.UUID(value)))
     bind.add_argument('--chat', required=True, type=int)
     bind.add_argument('--user', required=True, type=int)
+    adopt = commands.add_parser('adopt', help='Autorisierte Projektbindung verlustfrei für einen Supervisor übernehmen')
+    adopt.add_argument('--thread', required=True, type=lambda value: str(uuid.UUID(value)))
     for name in ('status', 'inbox', 'serve', 'send', 'claim', 'ack', 'retry'):
         command = commands.add_parser(name)
         command.add_argument('--thread', required=True, type=lambda value: str(uuid.UUID(value)))
@@ -289,7 +327,7 @@ def main(argv=None):
         if args.command == 'bind' and (args.chat <= 0 or args.user <= 0):
             raise BridgeError('Nur explizit autorisierte private Chat- und Benutzer-IDs > 0')
         # Validate bot credentials before touching an existing binding.
-        if args.command == 'bind':
+        if args.command in ('bind', 'adopt'):
             value = token()
             identity = telegram(value, 'getMe', {})
             if not isinstance(identity, dict) or identity.get('is_bot') is not True:
@@ -298,6 +336,10 @@ def main(argv=None):
         if args.command == 'bind':
             with receiver_lock(bot_key('project:' + store.project)), receiver_lock(bot_key(value)):
                 emit({'binding': store.bind(args.thread, args.chat, args.user, bot_key(value)), 'state': 'bound'})
+            return 0
+        if args.command == 'adopt':
+            binding = store.adopt(args.thread, bot_key(value))
+            emit({'binding': binding['id'], 'thread': binding['thread'], 'state': 'adopted'})
             return 0
         binding = store.active(args.thread)
         if args.command in ('status', 'inbox'):
@@ -311,11 +353,7 @@ def main(argv=None):
             store.retry(binding, args.id, args.kind)
             emit({'state': 'pending', 'id': args.id})
         elif args.command == 'send':
-            if not 1 <= len(args.text) <= 4096:
-                raise BridgeError('Status muss 1 bis 4096 Zeichen enthalten')
-            identifier = uuid.uuid4().hex
-            with store.db:
-                store.db.execute('INSERT INTO outbox (id,binding,text) VALUES (?,?,?)', (identifier, binding['id'], args.text))
+            identifier = store.send(binding, args.text)
             emit({'state': 'pending', 'id': identifier})
         elif args.command == 'serve':
             value = token()

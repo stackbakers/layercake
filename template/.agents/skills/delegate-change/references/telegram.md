@@ -7,6 +7,42 @@ keine Provideraufrufe. Im Quellprojekt vor einem Image-Neubau verwenden:
 In generierten Projekten liegt derselbe Helfer unter diesem relativen Pfad.
 Die globale Installation entspricht dem letzten Imagebau.
 
+## Bei jedem Aufruf
+
+Vor Implementierungsbeginn Tokenverfügbarkeit, aktive Projektbindung, Codex-Profil
+und laufende Empfänger lesend prüfen. Für die eigene Sitzung `status --thread UUID`
+verwenden; ist der Thread unbekannt, kann die bestehende Bindung privat lokal
+geprüft werden. IDs und Nachrichten nicht in öffentliche Ausgaben kopieren.
+Bereits gebundene Sitzung und funktionierenden Empfänger weiterverwenden; keinen
+zweiten Empfänger starten. Vor/nach jedem Schritt und während Wartephasen Inbox
+prüfen, auch wenn frühere Nachrichten bereits `notified` sind.
+
+Bei einem Sitzungswechsel die bestehende Autorisierung ohne erneute Chatfreigabe
+übernehmen. Einen bekannten kontrollierbaren Empfänger über dessen Prozesssitzung
+geordnet beenden und Sperrfreigabe abwarten; kein blindes PID-Killing. Danach:
+
+```sh
+delegate-telegram --project /absoluter/projektroot adopt --thread NEUE-SUPERVISOR-UUID
+delegate-telegram --project /absoluter/projektroot inbox --thread NEUE-SUPERVISOR-UUID
+delegate-telegram --project /absoluter/projektroot serve --thread NEUE-SUPERVISOR-UUID
+```
+
+`adopt` prüft Token über `getMe`, Bot-Fingerprint, Projekt und aufgelöstes
+`CODEX_HOME` und benötigt beide freien Empfängersperren. Unter einer Transaktion
+wird nur der Thread der aktiven Bindung geändert. Bindungs-ID, Erstellzeitpunkt,
+Chat, Benutzer, Cursor, Inbox/Outbox und Claims bleiben erhalten. Derselbe Thread
+ist idempotent; alte Supervisoraufrufe werden danach abgewiesen. Offene Claims
+und unklare Queue-/Versandzustände zuerst mit tatsächlichen Aktionen abgleichen,
+nicht blind erneut ausführen. `notified`-Nachrichten über die Inbox bearbeiten.
+
+`bind` richtet ausdrücklich eine neue Autorisierung mit neuer Bindungs-ID ein;
+alte Einträge bleiben getrennt. Es ersetzt keine Übernahme. Ohne bestehende
+Bindung nur bereits autorisierte Daten aus vertrauenswürdiger Quelle verwenden.
+Fehlen Token, solche Daten, Transport oder ein kontrollierbarer Prozessübergang,
+Einschränkung ausdrücklich melden und lokal fortsetzen. Keinen fremden Absender
+automatisch autorisieren und keinen konkurrierenden Empfänger starten. `status`
+belegt nur lokalen Zustand; Zustellung erst nach Transportbestätigung behaupten.
+
 ## Lokal einrichten
 
 Bot bei Telegram anlegen und ausschließlich lokal

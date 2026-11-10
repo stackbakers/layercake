@@ -197,6 +197,94 @@ finally: store.close()
         self.assertEqual(sorted(output), ['claimed', 'rejected'])
         self.assertTrue(all(process.returncode == 0 for process in processes))
 
+    def snapshot(self):
+        return {table: [tuple(row) for row in self.store.db.execute('SELECT * FROM ' + table)]
+                for table in ('bindings', 'cursors', 'inbox', 'outbox')}
+
+    def test_adopt_preserves_all_data_and_is_idempotent(self):
+        self.receive(self.update(1), self.update(2), self.update(3))
+        rows = self.store.status(self.binding)['inbox']
+        claim = self.store.claim(self.binding, rows[0]['id'])
+        with patch.object(bridge.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')):
+            bridge.notify(self.store, self.binding)
+        outgoing = self.store.send(self.binding, 'Status bleibt erhalten')
+        with self.store.db:
+            self.store.db.execute("UPDATE outbox SET state='sending' WHERE id=?", (outgoing,))
+        before = self.snapshot()
+        active = self.store.adopt(OTHER, 'fixture-bot')
+        after = self.snapshot()
+        expected = dict(self.binding, thread=OTHER)
+        self.assertEqual(active, expected)
+        self.assertEqual(after['bindings'][0], tuple(expected.values()))
+        for table in ('cursors', 'inbox', 'outbox'):
+            self.assertEqual(after[table], before[table])
+        self.assertEqual(self.store.status(active)['older_open'], 0)
+        self.assertEqual(self.store.adopt(OTHER, 'fixture-bot'), active)
+        self.assertEqual(self.snapshot(), after)
+        # Reconciled existing claims remain ackable, notified messages claimable.
+        self.store.ack(active, claim['id'], claim['claim'])
+        self.assertEqual(self.store.claim(active, rows[1]['id'])['id'], rows[1]['id'])
+
+    def test_adopt_rejects_cached_old_supervisor_operations_without_mutation(self):
+        identifier = self.receive()[0]['id']
+        claim = self.store.claim(self.binding, identifier)
+        self.store.adopt(OTHER, 'fixture-bot')
+        before = self.snapshot()
+        operations = [lambda: self.store.active(THREAD),
+                      lambda: self.store.status(self.binding),
+                      lambda: self.store.receive(self.binding, [self.update(2)]),
+                      lambda: self.store.claim(self.binding, identifier),
+                      lambda: self.store.ack(self.binding, identifier, claim['claim']),
+                      lambda: self.store.retry(self.binding, identifier, 'inbox'),
+                      lambda: self.store.send(self.binding, 'stale'),
+                      lambda: bridge.notify(self.store, self.binding),
+                      lambda: bridge.flush(self.store, self.binding, 'fake')]
+        for operation in operations:
+            with self.subTest(operation=operation), self.assertRaises(bridge.BridgeError):
+                operation()
+            self.assertEqual(self.snapshot(), before)
+
+    def test_adopt_wrong_bot_profile_or_busy_locks_keeps_binding_unchanged(self):
+        before = self.snapshot()
+        with self.assertRaises(bridge.BridgeError):
+            self.store.adopt(OTHER, 'different-bot')
+        with patch.dict(os.environ, {'CODEX_HOME': str(self.project / 'other-profile')}):
+            with self.assertRaises(bridge.BridgeError):
+                self.store.adopt(OTHER, 'fixture-bot')
+        for key in (bridge.bot_key('project:' + self.store.project), 'fixture-bot'):
+            with bridge.receiver_lock(key):
+                with self.assertRaises(bridge.BridgeError):
+                    self.store.adopt(OTHER, 'fixture-bot')
+            self.assertEqual(self.snapshot(), before)
+
+    def test_adopt_cli_checks_identity_and_only_requires_thread(self):
+        key = bridge.bot_key('fixture-token')
+        self.store.bind(THREAD, 12, 13, key)
+        command = ['--project', str(self.project), '--state', str(self.state),
+                   'adopt', '--thread', OTHER]
+        before = self.snapshot()
+        with patch.dict(os.environ, {'AGENT_DELIVERY_TELEGRAM_TOKEN': 'fixture-token'}), \
+                patch.object(bridge, 'telegram', return_value={'is_bot': False}) as api, \
+                patch('sys.stderr'):
+            self.assertEqual(bridge.main(command), 1)
+            api.assert_called_once_with('fixture-token', 'getMe', {})
+        self.assertEqual(self.snapshot(), before)
+        for value, response in (('', {'is_bot': True}),
+                                ('different-token', {'is_bot': True}),
+                                ('fixture-token', bridge.BridgeError('offline'))):
+            with self.subTest(value=value), \
+                    patch.dict(os.environ, {'AGENT_DELIVERY_TELEGRAM_TOKEN': value}), \
+                    patch.object(bridge, 'telegram', side_effect=(response if isinstance(response, Exception)
+                                                                 else lambda *args: response)), \
+                    patch('sys.stderr'):
+                self.assertEqual(bridge.main(command), 1)
+            self.assertEqual(self.snapshot(), before)
+        with patch.dict(os.environ, {'AGENT_DELIVERY_TELEGRAM_TOKEN': 'fixture-token'}), \
+                patch.object(bridge, 'telegram', return_value={'is_bot': True}), \
+                patch('sys.stdout'):
+            self.assertEqual(bridge.main(command), 0)
+        self.assertEqual(self.store.active(OTHER)['id'], before['bindings'][-1][0])
+
     def test_offset_recovers_after_long_inactivity_without_duplicate_instructions(self):
         self.receive(self.update(1000))
         with self.store.db:

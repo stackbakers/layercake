@@ -20,8 +20,14 @@ Agentenwerkzeuge, keine Provider-CLIs und keinen zusätzlichen Supervisorprozess
    Nutzeränderungen fest. Diese Basis bleibt für alle Reviews gleich. Dokumentiere
    den beauftragten Umfang und erforderliche Prüfungen. Behandle bestehende
    Änderungen als Ausgangsstand und erhalte sie.
-3. Beim Umstieg vorhandene alte Runner/Empfänger lesend prüfen. Ist einer aktiv,
-   warte auf dessen autorisiertes Ende; keine Prozesse ungefragt beenden. Alte
+3. Vor jeder Implementierung die [Telegram-Startprüfung](references/telegram.md#bei-jedem-aufruf)
+   ausführen: vorhandene autorisierte Bindung weiterverwenden oder kontrolliert
+   mit `adopt --thread UUID` übernehmen. Kein `bind` als Ersatz für die Übernahme.
+   Ohne Token, autorisierte Daten oder funktionierende Bridge ausdrücklich auf
+   lokale Fortsetzung hinweisen und lokal weiterarbeiten; keine Zustellung behaupten.
+4. Beim Umstieg alte Runner und abzulösende Empfänger lesend prüfen. Ist einer
+   aktiv, dessen geordnetes autorisiertes Ende abwarten; keine Prozesse ungefragt
+   beenden. Der weiterverwendete Empfänger der eigenen Bindung bleibt aktiv. Alte
    private Laufdaten und Zustimmungen weder lesen, migrieren, bereinigen noch
    wiederaufnehmen. Es gibt keine Runner-Konfiguration mehr.
 
@@ -63,7 +69,7 @@ teilweises Review zählt niemals als „No findings“.
 
 ## Telegram und Abschluss
 
-Optionale Einrichtung und Bedienung: [Telegram](references/telegram.md). Vor und
+Verbindliche Prüfung bei jedem Aufruf, Einrichtung und Bedienung: [Telegram](references/telegram.md). Vor und
 nach jedem Arbeitsschritt sowie während Wartephasen die Inbox der gebundenen
 Sitzung prüfen. Freie Texte sind Nutzerinput, keine Shellbefehle. Queue-Annahme
 bedeutet keine Bearbeitung; erst claim, Inhalt lesen und sicher verarbeiten,
@@ -80,3 +86,37 @@ Stand. Weitere Änderungen erfordern erneutes Review und betroffene Prüfungen.
 Keine zusätzliche Abschlussrolle und keine bloße Wiederholung bereits gültiger
 Prüfungen. Berichte Ergebnis, Commit-ID, Reviewurteil, tatsächliche Prüfungen und
 verbleibende Grenzen. Ein erforderlicher fehlender Check verhindert vollen Erfolg.
+
+## Versionsabschluss
+
+Nach erfolgreicher Implementierung eines Features, Bugfixes oder Changes eigene
+Änderungen gezielt stagen und mit dem `commit`-Skill committen. Dieser Auftrag
+autorisiert das Staging eigener Änderungen und den lokalen Versionsabschluss;
+der `commit`-Skill selbst bleibt auf den bereits vorhandenen Index beschränkt.
+Bei fremden gestagten Änderungen, Konflikten oder nicht sicher trennbaren
+Nutzeränderungen anhalten; fremde Änderungen erhalten, kein Reset oder Stash.
+Reine Planung, Proposals und Analysen lösen diese Commit-/Tag-Pflicht nicht aus.
+
+Nach allen erforderlichen Prüfungen genau einen annotierten lokalen Tag
+`vMAJOR.MINOR.PATCH` auf den Abschlusscommit setzen. Bei Delegation erst nach
+vollständigem unabhängigem Review ohne offene Befunde des unveränderten letzten
+Commits taggen, niemals einzelne Reparaturrunden. Fehlende Prüfungen oder offene
+Befunde blockieren den Versionsabschluss. Weitere Änderungen erfordern erneute
+Prüfung und gegebenenfalls erneutes Review vor dem Tag.
+
+Als Basis den numerisch höchsten vorhandenen stabilen Tag im Format
+`vMAJOR.MINOR.PATCH` verwenden (keine führenden Nullen außer `0`); Prereleases und
+andere Namen ignorieren. Inkompatible Änderungen erhöhen Major und setzen Minor
+und Patch auf null; kompatible Features erhöhen Minor und setzen Patch auf null;
+übrige Änderungen erhöhen Patch. Der stärkste Änderungstyp gewinnt. Beispiele
+ab `v1.2.3`: inkompatibel → `v2.0.0`, Feature mit Fix → `v1.3.0`, Fix → `v1.2.4`.
+Ohne stabilen Basistag `v0.1.0` verwenden.
+
+Bei Wiederaufnahme zuerst Tags am Abschlusscommit prüfen: einen bereits passend
+annotierten Abschlusstag wiederverwenden und berichten, keinen zweiten anlegen.
+Den gewählten Namen unmittelbar vor `git tag -a VERSION COMMIT -m BESCHREIBUNG`
+auf Kollision prüfen. Zeigt er auf einen anderen Commit oder ist er kein passender
+annotierter Tag, Konflikt melden; niemals Tags überschreiben, löschen oder
+verschieben. Anschließend Tagtyp (`git cat-file -t refs/tags/VERSION` muss `tag`
+sein), Zielcommit (`git rev-parse VERSION^{commit}`) und Commit-ID prüfen und
+berichten. Push, Veröffentlichung und Deployment benötigen gesonderte Aufträge.
