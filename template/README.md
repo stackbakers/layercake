@@ -116,6 +116,82 @@ Neue tmux-Fenster unterliegen zudem den eigenen tmux-Umgebungsregeln.
 Die interaktive Umgebung ändert keine Umgebungsfilter der isolierten Worker;
 deren Filter und Richtlinien bleiben unabhängig davon wirksam.
 
+## Codex-Defaults
+
+Das Image liefert `/etc/codex/config.toml` als systemweite, persönlich
+überschreibbare Defaults, auch für bereits vorhandene Home-Volumes:
+
+```toml
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+[tui]
+vim_mode_default = true
+alternate_screen = "never"
+copy_on_select = "never"
+
+[tui.keymap.global]
+copy = []
+```
+
+Vim startet den Composer im Normalmodus; `i` aktiviert Insert, `Esc` kehrt
+zurück. **YOLO** bedeutet hier vollen lokalen Codex-Zugriff ohne Codex-Sandbox
+und ohne technische Befehlsfreigabeabfragen. Containergrenzen, verwaltete
+Einschränkungen und die Freigaberegeln in `AGENTS.md` gelten weiterhin.
+
+Inline-Darstellung erhält den Terminal-Scrollback und gibt die Verlaufsbedienung
+an tmux ab; dafür entfällt die Codex-eigene Vollbild-Verlaufsbedienung. Automatisches
+Kopieren bei Auswahl und der globale Codex-Kopier-Shortcut sind deaktiviert.
+Das schaltet nicht sämtliche Codex-Maus- oder Clipboard-Funktionen ab.
+Bestehende tmux-/xclip-Bindungen für PRIMARY und CLIPBOARD sowie die
+Codex-Paste-Erkennung bleiben erhalten; tmux-Dotfiles werden nicht geändert.
+
+Persönliche Werte in `~/.codex/config.toml` haben Vorrang. Vorhandene Schlüssel
+gezielt ändern und keine doppelten TOML-Tabellen anlegen. Beispiel für klassische
+Sandbox-Overrides und eigene Bedienung (Top-Level-Schlüssel vor `[tui]`):
+
+```toml
+approval_policy = "on-request"
+sandbox_mode = "read-only"
+model_verbosity = "low"
+[tui]
+vim_mode_default = false
+alternate_screen = "always"
+copy_on_select = "always"
+[tui.keymap.global]
+copy = ["ctrl-y"]
+```
+
+Alternativ ein persönliches Permission-Profil verwenden; im persönlichen File
+hierzu die klassischen `sandbox_mode`-/`sandbox_workspace_write`-Werte entfernen:
+
+```toml
+approval_policy = "on-request"
+default_permissions = "personal-read-only"
+[permissions.personal-read-only]
+extends = ":read-only"
+```
+
+Das Image setzt selbst kein `default_permissions`. Der Build-Smoke prüft beide
+Override-Formen gegen die installierte Codex-Version, einschließlich effektiver
+Berechtigungen und unveränderter persönlicher Dateien. Er nutzt isolierte Homes,
+`--strict-config`, `config/read` sowie einen kurzlebigen `thread/start` ohne
+Modell-Turn und weist unbekannte Schlüssel zurück. Das ersetzt keine interaktive
+Clipboard-Abnahme.
+
+Aktivierung nach passender Freigabe: Image neu bauen, Container mit bestehendem
+Home neu erstellen (`make stop`, `make recreate`) und Codex neu starten. Laufende
+Sitzungen übernehmen die Defaults nicht rückwirkend. Es werden keine Home-Dateien
+migriert. Rollback: vorheriges Image verwenden und Container neu erstellen oder
+die gewünschten persönlichen Overrides setzen.
+
+Interaktive Abnahme in der tatsächlichen tmux-/xclip-Umgebung: Vim-Normalstart
+und `i`/`Esc`, Terminal-Scrollback und Mausauswahl im tmux-Copy-Modus prüfen;
+über die bestehenden Bindungen nach PRIMARY und CLIPBOARD kopieren und aus beiden
+einfügen. Mehrzeiligen Text einfügen und vor dem bewussten Absenden kontrollieren,
+dass er vollständig im Composer steht und keinen Turn ausgelöst hat. Erst nach
+dieser Abnahme ist der Clipboard-Konflikt als behoben nachgewiesen.
+
 ## Betrieb und Persistenz
 
 | Target | Wirkung |

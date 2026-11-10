@@ -38,6 +38,8 @@ RUN npm install -g \
     @anthropic-ai/claude-code@latest \
     @deepseek-ai/dsh@latest
 
+COPY infra/codex/config.toml /etc/codex/config.toml
+
 # The skill supplies only its helper; harness installation belongs to this image.
 COPY infra/agent-tools/smoke.py infra/agent-tools/sandbox-smoke.py infra/agent-tools/sandbox.py /opt/agent-tools/
 COPY infra/security/runtime-check.py /opt/agent-tools/runtime-check.py
