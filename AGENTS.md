@@ -47,6 +47,7 @@ Diese Regeln gelten für Arbeiten in diesem Verzeichnis und seinen Unterverzeich
 
 ## 5. Kommunikation
 
+- Die Telegram-Bindung gilt für das gesamte Repository, nicht nur für einen einzelnen Auftrag oder Agenten-Thread. Die bestehende autorisierte Chat-/Benutzerbindung darf bei einem Sitzungswechsel ohne erneute Rückfrage für die aktive Supervisor-Sitzung übernommen werden. Laufende Empfänger geordnet übergeben; keine konkurrierenden Empfänger starten und offene Nachrichten erhalten.
 - Antworte standardmäßig auf Deutsch, sofern der Nutzer keine andere Sprache vorgibt. Bewahre die Sprache und Konventionen bestehender Dateien, wenn der Auftrag keine Übersetzung verlangt.
 - Kommuniziere knapp, konkret und sachlich. Erläutere Entscheidungen und Auswirkungen, nicht jeden einzelnen Werkzeugaufruf.
 - Gib bei längeren Arbeiten kurze Fortschrittsmeldungen zu Erkenntnissen, Hindernissen und dem nächsten Arbeitsschritt.
