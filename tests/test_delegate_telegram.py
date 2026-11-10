@@ -285,6 +285,51 @@ finally: store.close()
             self.assertEqual(bridge.main(command), 0)
         self.assertEqual(self.store.active(OTHER)['id'], before['bindings'][-1][0])
 
+    def test_stale_receiver_start_exits_and_releases_both_locks(self):
+        key = bridge.bot_key('fixture-token')
+        command = ['--project', str(self.project), '--state', str(self.state),
+                   'serve', '--thread', THREAD]
+        for change in ('adopt', 'bind'):
+            with self.subTest(change=change):
+                self.store.bind(THREAD, 12, 13, key)
+
+                def change_binding_before_lock():
+                    if change == 'adopt':
+                        self.store.adopt(OTHER, key)
+                    else:
+                        self.store.bind(THREAD, 12, 13, key)
+                    return 'fixture-token'
+
+                with patch.object(bridge, 'token', side_effect=change_binding_before_lock), \
+                        patch.object(bridge, 'telegram') as api, \
+                        patch.object(bridge.time, 'sleep', side_effect=AssertionError('stale receiver retried')) as sleep, \
+                        patch('sys.stderr'):
+                    self.assertEqual(bridge.main(command), 1)
+                api.assert_not_called()
+                sleep.assert_not_called()
+                with bridge.receiver_lock(bridge.bot_key('project:' + self.store.project)), \
+                        bridge.receiver_lock(key):
+                    pass
+                # A replacement receiver can run on the surviving binding.
+                active = self.store.active()
+                with patch.object(bridge, 'token', return_value='fixture-token'), \
+                        patch.object(bridge, 'telegram', return_value=[]) as api, \
+                        patch('sys.stdout'):
+                    replacement = command[:-1] + [active['thread'], '--once']
+                    self.assertEqual(bridge.main(replacement), 0)
+                    self.assertEqual(api.call_args.args[1], 'getUpdates')
+
+    def test_receiver_still_retries_transient_transport_failure(self):
+        self.store.bind(THREAD, 12, 13, bridge.bot_key('fixture-token'))
+        with patch.object(bridge, 'token', return_value='fixture-token'), \
+                patch.object(bridge, 'telegram', side_effect=[bridge.BridgeError('offline'), KeyboardInterrupt]) as api, \
+                patch.object(bridge.time, 'sleep') as sleep, patch('sys.stderr'):
+            with self.assertRaises(KeyboardInterrupt):
+                bridge.main(['--project', str(self.project), '--state', str(self.state),
+                             'serve', '--thread', THREAD])
+        self.assertEqual(api.call_count, 2)
+        sleep.assert_called_once_with(2)
+
     def test_offset_recovers_after_long_inactivity_without_duplicate_instructions(self):
         self.receive(self.update(1000))
         with self.store.db:

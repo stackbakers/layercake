@@ -361,10 +361,11 @@ def main(argv=None):
                 raise BridgeError('Token gehört nicht zur gebundenen Botidentität; explizit neu binden')
             with receiver_lock(bot_key('project:' + store.project)), receiver_lock(binding['bot']):
                 while True:
+                    # A stale receiver must release its locks, not retry forever.
+                    # Keep binding validation outside the transport retry handler.
+                    if store.active(args.thread)['id'] != binding['id']:
+                        raise BridgeError('Bindung geändert; Empfänger neu starten')
                     try:
-                        # Recheck session before each transport operation.
-                        if store.active(args.thread)['id'] != binding['id']:
-                            raise BridgeError('Bindung geändert; Empfänger neu starten')
                         updates = telegram(value, 'getUpdates', {'offset': store.offset(binding['bot']),
                                             'timeout': 0 if args.once else 25, 'allowed_updates': ['message']})
                         store.receive(binding, updates)
