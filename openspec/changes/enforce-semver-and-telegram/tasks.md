@@ -11,4 +11,4 @@
 
 ## 3. Integration und Abschluss
 - [x] 3.1 Gesamte Telegram-Testsuite und Skill-Validierung ausführen; finalen Diff und OpenSpec-Change streng validieren. Live-Zustellung nur bei echtem Nachweis berichten.
-- [ ] 3.2 Eigene Implementierungsänderungen gezielt committen und nach erforderlichen Prüfungen sowie gegebenenfalls Delegationsreview lokal taggen; Tagziel, annotierten Tagtyp und Commit-ID verifizieren und berichten.
+- [x] 3.2 Eigene Implementierungsänderungen gezielt committen und nach erforderlichen Prüfungen sowie gegebenenfalls Delegationsreview lokal taggen; Tagziel, annotierten Tagtyp und Commit-ID verifizieren und berichten.
