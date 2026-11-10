@@ -15,7 +15,7 @@
 ## 3. Abnahme
 
 - [x] 3.1 Relevante Tests und make check ausführen; verbleibende Umgebungsgrenzen und tatsächliche Telegram-Liveverifikation präzise dokumentieren, keine nicht ausgeführte Prüfung behaupten.
-- [ ] 3.2 Erste Implementierungsrunde mit commit abschließen und durch GPT-6 Astra High mit review-agent prüfen lassen; Befunde durch passend gewählten Implementierer korrigieren, committen und unabhängig erneut prüfen bis No findings.
+- [x] 3.2 Erste Implementierungsrunde mit commit abschließen und durch GPT-6 Astra High mit review-agent prüfen lassen; Befunde durch passend gewählten Implementierer korrigieren, committen und unabhängig erneut prüfen bis No findings.
 - [x] 3.3 Finalen Change und Spezifikationen mit openspec validate --strict und Diffprüfung verifizieren; kein Push, Deployment oder Archivieren.
 
 ## Prüfstand der ersten Implementierungsrunde
@@ -37,3 +37,5 @@
 - Erste Reviewkorrektur: Leere Polls erneuern den Updatezeitpunkt nicht mehr;
   14 Telegram-Tests erfolgreich, einschließlich acht simulierter Tage leerer
   Polls mit anschließend niedrigerer Update-ID und Deduplizierung.
+
+Reviewabschluss: Erst-Review durch GPT-6 Astra High für `766af48..fd41470` mit einem P2-Cursorbefund. Reparatur durch GPT-6.1 Sol Low in `f563df1`; frisches GPT-6 Astra Medium Review für `766af48..f563df1`: **No findings.** Reviewer prüfte zusätzlich 23 Telegram-/Adapter-/Sandboxfälle erfolgreich. Kein Imagebau, privilegierter Containercheck oder Live-Resume einer beendeten Sitzung ausgeführt.
