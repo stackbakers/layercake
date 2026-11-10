@@ -13,7 +13,7 @@
 
 - Copier verwendet `_subdirectory: template`; neue Projekte erhalten keine Quellhistorie.
 - Root-Compose: `extends` auf den kanonischen Service, Build-Kontext `./template`, Workspace Root.
-- Root-Make: Include `template/infra/devenv.mk`; `bootstrap` installiert Testabhängigkeiten.
+- Root-Make: Include `template/infra/devenv.mk`; `bootstrap` baut das separate Toolchain-Image.
 - Python-Adapter laden kanonischen Code. Telegram bindet den expliziten Projektroot;
   VM- und Entwicklungscontaineradapter übergeben den Entwicklungsroot explizit.
 - Neue Projekte initialisieren OpenSpec selbst; Delegation benötigt native Agentenwerkzeuge,
@@ -42,44 +42,106 @@ OpenSpec, Codex, Claude Code und DeepSeek Harness. Bewegliche Images und Pakete
 machen den Imagebau nicht reproduzierbar; ein reproduzierbarer Renderbaum ist
 kein reproduzierbares Image.
 
+## Temporäre Host-Toolchain
+
+Unterstützter Einstieg: POSIX-Shell auf einem Linux-Host, vorhandener Checkout,
+Make, Docker-CLI und lokaler Docker-Daemon. Host-Python, Git und Copier sind für
+die Toolchainoperationen nicht nötig. Containeraufrufe mit abweichenden Hostpfaden
+und Remote-Daemons sind kein unterstützter Einstieg. Der Starter verwendet die
+POSIX-Hilfsprogramme `id`, `dirname`, `basename`, `sed` und `pwd`.
+
+| Hosttarget | Ausführung |
+| --- | --- |
+| `make bootstrap` | Toolchain-Image vorbereiten |
+| `make generate NAME=… REF=… OUT=… [SOURCE=…]` | Versioniertes Projekt erzeugen |
+| `make release NAME=… REF=… OUT=… [SOURCE=…]` | Releasebundle erzeugen |
+| `make check`, `make test`, `make test-plain` | Vorhandene Prüfungen im Toolchaincontainer |
+| `make build`, `make up`, `make init`, `make host-check` | Bestehende Entwicklungsumgebung; eigene Hostvoraussetzungen |
+
+Jede Toolchainoperation baut zuerst `devenv-template:toolchain` über den Docker-
+Buildcache. Das Dockerfile `tools/toolchain.Dockerfile` nutzt als Kontext den
+Checkoutroot; seine spezifische Ignore-Datei erlaubt ausschließlich die benötigten
+Buildinputs. `.git`, `.env`, lokale Secrets und Projektinhalte gehen nicht an den
+Builder. Downloads von Python-/Docker-Basisimages, Debian-Paketen und Python-
+Abhängigkeiten benötigen Netzwerk. Der Cache vermeidet wiederholte Installation;
+bewegliche Basisimages und Systempakete sind nicht vollständig reproduzierbar.
+
+Die entsprechenden direkten Hostaufrufe lauten:
+
+```sh
+sh tools/template-toolchain.sh bootstrap
+sh tools/template-toolchain.sh check
+# Einzelprüfung mit denselben Rechten und Mounts:
+sh tools/template-toolchain.sh run python -m unittest tests.test_copier_releases -v
+```
+
+Der Starter startet `docker run --rm --user UID:GID` ohne festen Containernamen,
+Docker-Socket, Geräte, zusätzliche Capabilities oder Host-Namensräume. Parallele
+Aufrufe verwenden getrennte Container; Dockerfehler und Prozessstatus bleiben
+sichtbar. Der Starter ersetzt sich durch die Docker-CLI, sodass Signale diese
+erreichen. HOME, Renderdaten und temporäre Dateien liegen unter `/tmp` im
+entfernten Container; Bytecode wird nicht im Checkout geschrieben. Eine bestehende
+lokale `.venv` bleibt erhalten und wird vom Standardablauf nicht verwendet.
+
+Checkout und lokale Quelle werden mit ihren aufgelösten absoluten Pfaden readonly
+eingebunden. Ausschließlich der vorhandene Ausgabeparent wird unter demselben
+Pfad read-write eingebunden. Der Starter lehnt Überlappungen in beiden Richtungen
+ab, auch über Symlinks. Ein separater Ausgabeparent außerhalb aller Quellen ist
+der Standard. Relative `OUT`-/`SOURCE`-Pfade beziehen sich auf den aufrufenden
+Repositoryroot; fehlende Parents werden nicht automatisch angelegt. Pfade mit
+Leerzeichen, Kommas, Anführungszeichen und Shellsonderzeichen bleiben einzelne
+Argumente. Ein temporärer NSS-Benutzereintrag unterstützt beliebige Host-UIDs
+ohne Änderung von `/etc/passwd`. Dateibesitz entspricht der Host-UID/GID;
+der Hostbenutzer benötigt
+Zugriff auf die Quelle und Schreibrechte im Ausgabeparent.
+
+Git `safe.directory` gilt ausschließlich für die explizite lokale Quelle. Private
+Quellen werden als bereits authentifizierter lokaler Checkout verwendet. Öffentliche
+Git-URLs sind erlaubt; Host-Credentials und SSH-Agent werden nicht weitergereicht.
+Für spätere Updates muss die gespeicherte Quelladresse dauerhaft verfügbar bleiben.
+
 ## Copier und Generierung
 
-Python ≥3.10, Git ≥2.27, Copier exakt **9.19.1**.
+Im Toolchain-Image: Python ≥3.10, Git ≥2.27, Copier exakt **9.19.1**.
 Pin: `requirements-dev.txt`, `copier.yml`, Releasewerkzeug und Updateprüfer.
 Versionsänderungen benötigen angepasste Pins und Lebenszyklustests.
 `_min_copier_version` sperrt ältere Versionen; nur der Wrapper erzwingt den exakten Pin.
 
 ```sh
 make bootstrap
-.venv/bin/python tools/template-release.py generate \
-  --source /absoluter/pfad/zur/quelle --ref v1.0.0 \
-  --project-name mein-projekt --output /tmp/mein-projekt
+mkdir -p /tmp/template-ausgaben
+make generate NAME=mein-projekt REF=v1.0.0 OUT=/tmp/template-ausgaben/mein-projekt
+# Dauerhafte öffentliche Quelle statt des lokalen Checkoutpfads:
+make generate NAME=anderes-projekt REF=v1.0.0 OUT=/tmp/template-ausgaben/anderes-projekt \
+  SOURCE=https://example.org/team/template.git
 ```
 
 | Eingabe | Vertrag |
 | --- | --- |
-| `--source` | Git-URL ohne Credentials oder lokales Repository; lokale Pfade werden absolut gespeichert |
-| `--ref` | Explizites stabiles `vMAJOR.MINOR.PATCH`; kein HEAD-Fallback |
-| `--project-name` | `[a-z0-9][a-z0-9_-]*`; mindestens ein Zeichen |
-| `--output` | Neuer Ordner, auch leere bestehende Ordner werden abgelehnt; Parent muss existieren |
+| `SOURCE` | Optional: Git-URL ohne Credentials oder lokales Repository; Standard ist der absolute Checkoutpfad |
+| `REF` | Explizites stabiles `vMAJOR.MINOR.PATCH`; kein HEAD-Fallback |
+| `NAME` | `[a-z0-9][a-z0-9_-]*`; mindestens ein Zeichen |
+| `OUT` | Neuer Ordner, auch leere bestehende Ordner oder Symlinks werden abgelehnt; Parent muss existieren |
 
+Fehlende Pflichtparameter werden vor dem Imagebau mit Aufrufhilfe abgewiesen.
 Ungültige Namen und falsche Generatorversionen werden vor Projektänderungen
-abgelehnt. Rendern erfolgt temporär außerhalb der Quelle; `TMPDIR` entsprechend
-wählen. `.copier-answers.yml` enthält `_src_path`, `_commit`, `_source_commit`
-und `project_name`. Keine Secrets als Antworten. Keine automatische Git-Initialisierung,
-Copier-Tasks, Migrationen, Jinja-Erweiterungen oder `--trust`.
+abgelehnt. Rendern erfolgt temporär außerhalb der Quelle. `.copier-answers.yml`
+enthält `_src_path`, `_commit`, `_source_commit` und `project_name`; lokale
+Quellpfade bleiben ohne nachträgliches Umschreiben der Metadaten erhalten.
+Keine Secrets als Antworten. Keine automatische Git-Initialisierung, Copier-Tasks,
+Migrationen, Jinja-Erweiterungen oder `--trust`.
 
 Tags sind unveränderlich. Fehler durch ein neues Release beheben, nie umtaggen.
-Für verteilte Archive eine dauerhaft erreichbare Quelladresse verwenden.
-Die Beispiele setzen vorhandene geprüfte Tags voraus und erstellen keine Releases.
+`v1.0.0` bleibt ein Beispieltag; die Beispiele setzen vorhandene geprüfte Tags
+voraus und veröffentlichen keine Releases. Die separate Initialisierung und der
+Start der generierten Entwicklungsumgebung stehen im [Root-Quickstart](../README.md).
 
 ## Releasebundle
 
 ```sh
-.venv/bin/python tools/template-release.py release \
-  --source /absoluter/pfad/zur/quelle --ref v1.0.0 \
-  --project-name mein-projekt --output /tmp/mein-projekt-release
-cd /tmp/mein-projekt-release
+mkdir -p /tmp/template-ausgaben
+make release NAME=mein-projekt REF=v1.0.0 OUT=/tmp/template-ausgaben/mein-projekt-release
+cd /tmp/template-ausgaben/mein-projekt-release
 sha256sum --check mein-projekt-v1.0.0.sha256
 mkdir ../mein-projekt-aus-archiv
 tar -xzf mein-projekt-v1.0.0.tar.gz -C ../mein-projekt-aus-archiv
@@ -107,9 +169,9 @@ Upload, Releaseveröffentlichung und reale Projektmigration sind separate Auftr�
 make bootstrap
 make check
 # Einzelne Bereiche:
-.venv/bin/python -m unittest discover -s tests -p test_template_boundary.py -v
-.venv/bin/python -m unittest discover -s tests -p test_copier_releases.py -v
-.venv/bin/python -m unittest discover -s tests -p test_template_update.py -v
+sh tools/template-toolchain.sh run python -m unittest tests.test_template_boundary -v
+sh tools/template-toolchain.sh run python -m unittest tests.test_copier_releases -v
+sh tools/template-toolchain.sh run python -m unittest tests.test_template_update -v
 ```
 
 - Boundary: isolierte Kopie, COPY-Eingaben, Links, Auslieferungsgrenzen, Adapter,
@@ -119,6 +181,16 @@ make check
 - Update: saubere Basis, Konflikte, Wiederaufnahme, Migration samt Probeupdate,
   Submodule, Releasealiase und Major-Grenzen.
 - Fixtures erstellen Commits und Tags ausschließlich in temporären Repositories.
+- `tools/toolchain-checks.mk` ist der interne Einstieg ohne Dockerrekursion.
+- Runner-Tests verwenden eine isolierte Docker-Attrappe für Argumente, Mounts,
+  Fehlerstatus und `--rm`. Dies beweist keine reale Containerentfernung.
+- Die Live-Toolchainintegration ist standardmäßig sichtbar ausgelassen; auf einem
+  geeigneten Host ausdrücklich mit `TOOLCHAIN_DOCKER_TESTS=1 python3 -m unittest
+  tests.test_template_toolchain.ToolchainDockerTests -v` starten (hierfür lokal die
+  Testabhängigkeiten bereitstellen). Sie prüft Tags, Herkunft, UID/GID, vorhandene
+  Ziele, Quellschutz, Bundle und Prüfsummen über den echten Hoststarter.
+- Bubblewrap-Livetests weisen fehlende Produktionspolicies als Skip aus. Diese
+  Skips gelten nicht als Live-Sandboxnachweis; es werden keine Rechte hinzugefügt.
 - Compose-Konfigurationsprüfung ersetzt keinen Imagebau oder Live-Sandboxnachweis.
 - Hostprüfung nach Freigabe: Build, Start, Runtimecheck, Socket-Rechte/GID,
   Shell/tmux, VS Code; VM-Konsole und Persistenz separat prüfen.
@@ -137,8 +209,27 @@ Threadbindung und eine tatsächlich versandte Statusmeldung live geprüft.
 Eine neue freie Nutzernachricht wurde live empfangen, von der Codex-Queue
 angenommen und in der aktiven Sitzung gelesen, beantwortet und bestätigt.
 Ein Resume nach beendeter Sitzung wurde nicht separat live geprüft.
-Ein Imagebau und der privilegierte Container-Laufzeitnachweis wurden nicht ausgeführt. Der alte Runner und seine ausschließlich zugehörigen Tests
+Für die frühere Delegationsumstellung wurden weder Entwicklungsimagebau noch
+privilegierter Container-Laufzeitnachweis ausgeführt. Der alte Runner und seine
+ausschließlich zugehörigen Tests
 sind entfernt; private Altdaten und historische Prüfprotokolle bleiben erhalten.
+
+### Toolchain-Prüfstand dieser Änderung
+
+Der Imagebau einschließlich Copier-Pinprüfung und ein Aufruf mit beliebiger
+UID/GID (`12345:12345`) samt Benutzerauflösung wurden erfolgreich geprüft.
+Elf isolierte Runner-Tests bestanden. Der direkte Lauf im Toolchain-Image
+mit readonly Checkout bestand mit 160 Tests und vier sichtbaren Skips: drei
+Bubblewrap-Prüfungen ohne verfügbare Produktionspolicies sowie die separate
+Hoststarter-Liveintegration. Die Shellsyntaxprüfung bestand; der Prüfcontainer
+wurde entfernt. Die Copier-Lebenszyklustests einschließlich Release A → B mit
+lokaler Anpassung bestanden ebenfalls. Der direkte native Gesamtlauf in der
+restriktiven Agentensitzung scheiterte an fehlenden Python-Abhängigkeiten und
+verbotenen Unix-/TCP-Sockets; das sind keine erfolgreichen Containerprüfungen.
+Die aktuelle Agentensitzung sieht den Checkout unter `/workspace`, der lokale
+Docker-Host verwendet einen anderen Quellpfad. Der vollständige dokumentierte
+Hostablauf mit realer Ausgabe, UID/GID und Containerentfernung bleibt daher
+auf einem passenden lokalen Host zu prüfen (Tasks 2.2 und 4.1).
 
 ## Dokumentpflege
 

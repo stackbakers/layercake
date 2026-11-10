@@ -5,27 +5,35 @@ Auslieferung: `template/`. Repository-Root: Template-Entwicklung.
 
 ## Quickstart: Template verwenden
 
-Voraussetzungen: Python ≥3.10, Git ≥2.27, Make, Docker Compose ≥2.24;
-lokaler Linux-x86_64-Docker-Host mit AppArmor ABI 4 und Usernamespaces.
-SSH-Agent mit gültigem `SSH_AUTH_SOCK` vor `make init` bereitstellen.
+Generierung auf dem Host: vorhandener Checkout, Make, POSIX-Shell, Docker-CLI
+und erreichbarer lokaler Docker-Daemon mit denselben absoluten Dateipfaden.
+Python, Git und Copier liefert die temporäre Toolchain. Der erste Imagebau
+benötigt Netzwerkzugriff; spätere Aufrufe verwenden den Buildcache.
+
+Für den anschließenden Projektbetrieb zusätzlich: Python ≥3.10, Git ≥2.27,
+Docker Compose ≥2.24, lokaler Linux-x86_64-Docker-Host mit AppArmor ABI 4 und
+Usernamespaces. SSH-Agent mit gültigem `SSH_AUTH_SOCK` vor `make init` bereitstellen.
 Basisimage: Debian mit vorhandenem Nicht-root-Benutzer, standardmäßig
 `devenv/core:latest` und `vscode`. UID/GID im Basisimage passend zum Host wählen.
 
 Aus einem Entwicklercheckout, mit geprüftem Release-Tag:
 
 ```sh
-make bootstrap
-.venv/bin/python tools/template-release.py generate \
-  --source /absoluter/pfad/zum/template-repository --ref v1.0.0 \
-  --project-name mein-projekt --output /tmp/mein-projekt
-cd /tmp/mein-projekt
+make bootstrap                  # optional: Toolchain-Image vorab bauen
+mkdir -p /tmp/template-ausgaben  # separater Parent außerhalb des Checkouts
+make generate NAME=mein-projekt REF=v1.0.0 OUT=/tmp/template-ausgaben/mein-projekt
+cd /tmp/template-ausgaben/mein-projekt
 make init
 # .env prüfen: COMPOSE_PROJECT_NAME, CORE_IMAGE, USER_NAME, USER_HOME, SSH_AUTH_SOCK
 ```
 
 `v1.0.0` ist ein Beispiel, kein veröffentlichtes Releaseversprechen.
 Ausgabeordner muss neu sein; Parent muss existieren. Quelladresse dauerhaft
-verfügbar halten. Kein eingebettetes Passwort oder Token.
+verfügbar halten. Optional `SOURCE=https://example.org/team/template.git` für
+eine dauerhafte öffentliche Git-Adresse setzen; Standard ist der absolute lokale
+Checkout. Kein eingebettetes Passwort oder Token. Der Starter erzeugt Host-Dateien
+mit der aufrufenden UID/GID und entfernt den Toolchaincontainer nach Ende.
+Ein Ausgabeparent innerhalb oder oberhalb der Quelle wird abgewiesen.
 
 Einmal pro Docker-Host nach administrativer Freigabe:
 
@@ -51,13 +59,17 @@ Details: [Projektbetrieb](template/README.md), [Sicherheitsprofile](template/doc
 Im Repository-Root:
 
 ```sh
-make bootstrap                  # .venv und requirements-dev.txt
+make bootstrap                  # devenv-template:toolchain bauen
 make check                      # unittest und Shellsyntax
 make init                       # lokale .env; vorhandene Werte bleiben
 # Auf dem geeigneten, eingerichteten Host:
 make host-check
 make up
 ```
+
+Die Root-Targets `bootstrap`, `generate`, `release`, `check`, `test` und
+`test-plain` laufen über die temporäre Toolchain. `make build` und `make up`
+betreiben weiterhin die interaktive Entwicklungsumgebung.
 
 Root-Compose baut aus `template/`, bindet aber den Repository-Root nach
 `/workspace`. Root-Adapter verwenden dieselben Laufzeitquellen wie neue Projekte.
@@ -86,8 +98,8 @@ verfügbar. Entwicklungsdokumentation bleibt unter `docs/` am Repository-Root.
 
 ### Template-Updates
 
-`$template-update` verwendet versionierte Copier-Metadaten, separate
-Updatebranches, Konfliktprüfung und Projektchecks. Copier exakt **9.19.1**;
+Im erzeugten Zielrepository verwendet `$template-update` versionierte
+Copier-Metadaten, separate Updatebranches, Konfliktprüfung und Projektchecks. Copier exakt **9.19.1**;
 `COPIER_PYTHON` muss auf dessen Pythoninterpreter zeigen. Lokale Commits und
 Integration gehören zum Updateauftrag; Push, Veröffentlichung und Neustart
 benötigen eigene Aufträge. Altprojekte benötigen eine ausdrücklich beauftragte

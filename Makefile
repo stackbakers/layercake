@@ -1,16 +1,13 @@
 include template/infra/devenv.mk
 
-# Dependencies for the template's own tests; applications define their own setup.
-bootstrap:
-	python3 -m venv .venv
-	.venv/bin/python -m pip install -r requirements-dev.txt
+# Freeze raw Make inputs before exporting them: dollar signs stay literal.
+override NAME := $(value NAME)
+override REF := $(value REF)
+override OUT := $(value OUT)
+override SOURCE := $(value SOURCE)
+export NAME REF OUT SOURCE
 
-test: test-plain
+bootstrap generate release check test test-plain:
+	@sh tools/template-toolchain.sh $@
 
-test-plain:
-	$(PYTHON) -m unittest discover -s tests -t . -v
-
-check: test-plain
-	sh -n infra/entrypoint.sh infra/docker-session.sh
-
-.PHONY: all init build rebuild up recreate stop host-check down config shell tmux bootstrap test test-plain check
+.PHONY: bootstrap generate release test test-plain check
