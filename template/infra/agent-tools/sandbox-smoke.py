@@ -28,7 +28,8 @@ def check_network_isolation(run, python):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args()
+    parser.add_argument('--sandbox-only', action='store_true', help='Check isolation without invoking provider CLIs')
+    args = parser.parse_args()
     from sandbox import Sandbox
     sandbox = Sandbox()
     diagnostics = sandbox.diagnose()
@@ -66,7 +67,8 @@ def main():
         for name, writable, checks in [('reviewer', (), False), ('implementer', ('.',), False), ('checks', (), True)]:
             run(name + '-dependencies-read-only', python('from pathlib import Path; Path("node_modules/injected").write_text("bad")'), writable, checks, expect=1)
         run('host-socket-hidden', python('from pathlib import Path; assert not Path("/var/run/docker.sock").exists(); assert not Path("/var/run/docker-host.sock").exists()'))
-        for binary, help_args in (('codex', ['exec', '--help']), ('claude', ['--help']), ('dsh', ['--profile', 'headless', '--help'])):
+        harnesses = () if args.sandbox_only else (('codex', ['exec', '--help']), ('claude', ['--help']), ('dsh', ['--profile', 'headless', '--help']))
+        for binary, help_args in harnesses:
             path = shutil.which(binary)
             if path:
                 run(binary + '-headless-help', [path, *help_args])

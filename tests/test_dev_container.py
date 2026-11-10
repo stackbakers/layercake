@@ -307,17 +307,24 @@ class RuntimeCheckTests(unittest.TestCase):
         for report in ('', '{"status":"BLOCKED"}'):
             with self.subTest(report=report), \
                     patch.object(runtime.Path, 'read_text', return_value=dev.policy.NAME + ' (enforce)'), \
-                    patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(stdout=report)):
+                    patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(stdout=report, returncode=0)):
                 with self.assertRaisesRegex(SystemExit, 'Bubblewrap sandbox unavailable'):
                     runtime.main()
+
+    def test_nonzero_probe_exit_is_rejected_even_with_success_report(self):
+        with patch.object(runtime.Path, 'read_text', return_value=dev.policy.NAME + ' (enforce)'), \
+                patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(
+                    stdout='{"status":"PASSED"}', returncode=1)):
+            with self.assertRaisesRegex(SystemExit, 'Bubblewrap sandbox unavailable'):
+                runtime.main()
 
     def test_provider_auth_is_not_required_for_local_sandbox_verification(self):
         report = '{"status":"PASSED","tests":[]}'
         with patch.object(runtime.Path, 'read_text', return_value=dev.policy.NAME + ' (enforce)'), \
-                patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(stdout=report)) as doctor, \
+                patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(stdout=report, returncode=0)) as doctor, \
                 patch('builtins.print') as output:
             runtime.main()
-            self.assertEqual(doctor.call_args.args[0], [runtime.sys.executable, '/opt/agent-tools/sandbox-smoke.py'])
+            self.assertEqual(doctor.call_args.args[0], [runtime.sys.executable, '/opt/agent-tools/sandbox-smoke.py', '--sandbox-only'])
             self.assertTrue(json.loads(output.call_args.args[0])['filesystem_sandbox'])
 
 

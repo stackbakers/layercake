@@ -31,7 +31,7 @@ Kontext: `template/`; Dockerfile: `infra/Dockerfile`.
 | --- | --- |
 | `infra/agent-tools/{smoke,sandbox-smoke,sandbox}.py` | `/opt/agent-tools/` |
 | `infra/security/runtime-check.py` | `/opt/agent-tools/runtime-check.py` |
-| `.agents/skills/delegate-change` | `/opt/delegate-change/skill` |
+| `.agents/skills/delegate-change/scripts/delegate-telegram.py` | `/usr/local/bin/delegate-telegram` (0755) |
 | `project/packages.txt` | `/tmp/project-packages.txt` |
 | `infra/entrypoint.sh` | `/usr/local/bin/dev-entrypoint` |
 | `infra/docker-session.sh` | `/usr/local/libexec/docker-session` |

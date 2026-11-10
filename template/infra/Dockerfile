@@ -41,8 +41,7 @@ RUN npm install -g \
 # The skill supplies only its helper; harness installation belongs to this image.
 COPY infra/agent-tools/smoke.py infra/agent-tools/sandbox-smoke.py infra/agent-tools/sandbox.py /opt/agent-tools/
 COPY infra/security/runtime-check.py /opt/agent-tools/runtime-check.py
-COPY .agents/skills/delegate-change /opt/delegate-change/skill
-RUN ln -s /opt/delegate-change/skill/scripts/delegate-telegram.py /usr/local/bin/delegate-telegram
+COPY --chmod=0755 .agents/skills/delegate-change/scripts/delegate-telegram.py /usr/local/bin/delegate-telegram
 ENV DISABLE_AUTOUPDATER=1 \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 USER ${USER_NAME}

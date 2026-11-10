@@ -1,5 +1,7 @@
 """Generic isolation checks retained independently of the retired delivery runner."""
 import importlib.util
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -54,6 +56,22 @@ class SandboxTests(unittest.TestCase):
         self.assertIn('--unshare-net', process.call_args_list[1].args[0])
         self.assertIn('--tmpfs', process.call_args_list[0].args[0])
         self.assertIn('Operation not permitted', info['policies']['checks']['diagnostic'])
+
+    def test_startup_probe_succeeds_without_provider_clis(self):
+        sandbox = Sandbox()
+        if not sandbox.probe():
+            self.skipTest('Bubblewrap production policies unavailable')
+        binaries = self.root / 'bin'
+        binaries.mkdir()
+        (binaries / 'bwrap').symlink_to(sandbox.binary)
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT.with_name('sandbox-smoke.py')), '--sandbox-only'],
+            env=dict(os.environ, PATH=str(binaries)), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        report = json.loads(result.stdout)
+        self.assertEqual(report['status'], 'PASSED')
+        self.assertEqual(len(report['tests']), 14)
+        self.assertFalse(any('headless-help' in item['test'] for item in report['tests']))
 
     def test_real_sandbox_rejects_shell_write(self):
         sandbox = Sandbox()
