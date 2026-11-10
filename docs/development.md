@@ -241,10 +241,22 @@ bestand; der Prüfcontainer wurde entfernt. Die Copier-Lebenszyklustests einschl
 lokaler Anpassung bestanden ebenfalls. Der direkte native Gesamtlauf in der
 restriktiven Agentensitzung scheiterte an fehlenden Python-Abhängigkeiten und
 verbotenen Unix-/TCP-Sockets; das sind keine erfolgreichen Containerprüfungen.
-Die aktuelle Agentensitzung sieht den Checkout unter `/workspace`, der lokale
-Docker-Host verwendet einen anderen Quellpfad. Der vollständige dokumentierte
-Hostablauf mit realer Ausgabe, UID/GID und Containerentfernung bleibt daher
-auf einem passenden lokalen Host zu prüfen (Tasks 2.2 und 4.1).
+Die anschließende manuelle Abnahme auf einem passenden lokalen Docker-Host
+wurde vom Nutzer als erfolgreich bestätigt: `make bootstrap` und `make check`
+bestanden mit 164 Tests, fünf sichtbaren Skips und erfolgreicher Shellsyntaxprüfung.
+Die opt-in Hoststarter-Livetests wurden dabei weiterhin ausgelassen.
+
+Für die manuelle Generierung und das Releasebundle verwendete der Nutzer ein
+temporäres Fixture-Tag `v1.0.0` mit Quellcommit
+`111ad70aef52e8aef0f0361b6c7bac2a31acc4cd`. Die erzeugten Antworten enthielten
+den korrekten lokalen Quellpfad und Commit; UID/GID `1000:1000` entsprachen dem
+Hostbenutzer. Das Projekt enthielt kein `.git`. Archiv und Manifest bestanden
+die SHA-256-Prüfung. Ein bestehendes Ausgabeziel wurde abgewiesen; die Datei
+mit dem Inhalt `Eigene Anpassung` blieb erhalten. Auch die Generierung aus einem
+verknüpften Worktree lieferte den korrekten Worktreepfad und denselben Commit;
+der Vergleich der erzeugten Makefiles mit `cmp` war erfolgreich. Die abschließende
+Containerliste für das Toolchain-Image war leer. Damit sind die manuellen
+Hostnachweise für Tasks 2.2 und 4.1 laut Nutzerabnahme abgeschlossen.
 
 ## Dokumentpflege
 
