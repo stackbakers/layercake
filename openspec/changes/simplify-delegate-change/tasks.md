@@ -26,9 +26,14 @@
 - Skillvalidierung, Markdown-Linkprüfung, `git diff --check` und
   `openspec validate simplify-delegate-change --strict`: erfolgreich.
 - Telegram live: Botidentität und fehlender Webhook geprüft, neue explizite
-  Threadbindung und Statusversand bestätigt. Keine neue freie Nutzernachricht
-  samt tatsächlicher Codex-Queueübernahme live beobachtet; isoliert getestet.
+  Threadbindung und Statusversand bestätigt. Eine neue freie Nutzernachricht
+  wurde tatsächlich empfangen, von der Codex-Queue angenommen und in der aktiven
+  Sitzung gelesen, beantwortet und bestätigt. Resume nach beendeter Sitzung
+  wurde nicht separat live geprüft.
 - Kein Imagebau, privilegierter Docker-Laufzeitnachweis, Push, Deployment oder
   Archivieren. Frühere lokale Testfehler betrafen eingeschränkte Socketrechte
   und fehlende Testabhängigkeiten; die Root-Prüfungen liefen erfolgreich.
 - Unabhängige Review-/Korrekturschleife (3.2) folgt nach dem Rundencommit.
+- Erste Reviewkorrektur: Leere Polls erneuern den Updatezeitpunkt nicht mehr;
+  14 Telegram-Tests erfolgreich, einschließlich acht simulierter Tage leerer
+  Polls mit anschließend niedrigerer Update-ID und Deduplizierung.

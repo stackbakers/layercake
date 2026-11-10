@@ -114,6 +114,8 @@ class Store:
     def offset(self, key):
         row = self.db.execute('SELECT offset,polled FROM cursors WHERE bot=?', (key,)).fetchone()
         # Telegram may randomize update IDs after a week without updates.
+        # Keep the existing column name: polled now means last received update,
+        # not last successful poll, so existing private databases remain usable.
         return row['offset'] if row and time.time() - row['polled'] < 6 * 86400 else 0
 
     def receive(self, binding, updates):
@@ -123,10 +125,12 @@ class Store:
             if self.active()['id'] != binding['id']:
                 raise BridgeError('Bindung geändert; alte Nachrichten nicht übernehmen')
             offset = self.offset(binding['bot'])
+            received = False
             for update in updates:
                 update_id = update.get('update_id')
                 if type(update_id) is not int:
                     continue
+                received = True
                 offset = max(offset, update_id + 1)
                 message = update.get('message', {})
                 if not isinstance(message, dict):
@@ -142,8 +146,9 @@ class Store:
                     continue
                 self.db.execute('INSERT OR IGNORE INTO inbox (id,binding,bot,update_id,text) VALUES (?,?,?,?,?)',
                                 (uuid.uuid4().hex, binding['id'], binding['bot'], update_id, message['text']))
-            self.db.execute('INSERT INTO cursors VALUES (?,?,?) ON CONFLICT(bot) DO UPDATE SET offset=excluded.offset,polled=excluded.polled',
-                            (binding['bot'], offset, int(time.time())))
+            if received:
+                self.db.execute('INSERT INTO cursors VALUES (?,?,?) ON CONFLICT(bot) DO UPDATE SET offset=excluded.offset,polled=excluded.polled',
+                                (binding['bot'], offset, int(time.time())))
 
     def status(self, binding):
         return {'binding': binding['id'], 'thread': binding['thread'], 'project': self.project,

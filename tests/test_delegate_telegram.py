@@ -205,6 +205,26 @@ finally: store.close()
         self.receive(self.update(1000), self.update(2))
         self.assertEqual(len(self.store.status(self.binding)['inbox']), 2)
 
+    def test_empty_polls_across_eight_days_allow_lower_update_id_and_keep_deduplication(self):
+        started = self.binding['created']
+        with patch.object(bridge.time, 'time', return_value=started):
+            self.receive(self.update(1000))
+        # An always-running receiver must expire the cursor even though every
+        # transport poll succeeds. Poll hourly across more than Telegram's week.
+        for hour in range(1, 8 * 24 + 1):
+            with patch.object(bridge.time, 'time', return_value=started + hour * 3600):
+                self.store.receive(self.binding, [])
+                self.assertEqual(self.store.offset('fixture-bot'),
+                                 1001 if hour < 6 * 24 else 0)
+        with patch.object(bridge.time, 'time', return_value=started + 8 * 86400):
+            self.receive(self.update(2, text='stop'))
+            self.assertEqual(self.store.offset('fixture-bot'), 3)
+            self.receive(self.update(2, text='stop'))
+            self.assertEqual(self.store.offset('fixture-bot'), 3)
+            rows = self.store.status(self.binding)['inbox']
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(self.store.claim(self.binding, rows[1]['id'])['text'], 'stop')
+
 
 if __name__ == '__main__':
     unittest.main()

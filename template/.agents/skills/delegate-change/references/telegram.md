@@ -83,8 +83,11 @@ Privater Zustand: `PROJECT/.local/delegate-telegram/transport.sqlite3`, Verzeich
 0700, Datei 0600. SQLite-Transaktionen sichern Inbox, Offset und Outbox atomar.
 Keine alten Runnerdaten übernehmen; Zustand weder manuell löschen noch umkopieren,
 um Sitzungsgrenzen zu umgehen. Update-IDs deduplizieren Telegram-Wiederholungen.
-Nach längerer Pollingpause wird der Cursor neu ermittelt; alte Einträge bleiben
-dedupliziert. Die Sperren liegen privat unter `~/.cache/delegate-telegram/`.
+Nach sechs Tagen ohne empfangenes Update wird der Cursor neu ermittelt, auch bei
+laufenden leeren Polls; alte Einträge bleiben dedupliziert. Die bestehende
+SQLite-Spalte `polled` speichert dafür den letzten Updateempfang statt des
+letzten Polls; vorhandene Datenbanken bleiben ohne Schemaänderung verwendbar.
+Die Sperren liegen privat unter `~/.cache/delegate-telegram/`.
 
 Der lokal geprüfte Aufruf ist `codex queue --thread UUID --message HINWEIS --resume
 -C PROJEKT`. Der Hinweis enthält nur Nachrichten-ID und lokale Bindungsdaten,

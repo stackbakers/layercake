@@ -134,8 +134,9 @@ Die generische Bubblewrap-Policy liegt unabhängig vom Delegations-Skill unter
 Sandbox-Smoke. Transporttests testen Telegram isoliert ohne Credentials/Provideraufrufe.
 Bei dieser Umstellung wurden Botidentität, fehlender Webhook, explizite neue
 Threadbindung und eine tatsächlich versandte Statusmeldung live geprüft.
-Eine neue freie Nutzernachricht und deren reale Codex-Queueübernahme wurden
-nicht live beobachtet; diese Fälle sind lokal mit simuliertem Transport geprüft.
+Eine neue freie Nutzernachricht wurde live empfangen, von der Codex-Queue
+angenommen und in der aktiven Sitzung gelesen, beantwortet und bestätigt.
+Ein Resume nach beendeter Sitzung wurde nicht separat live geprüft.
 Ein Imagebau und der privilegierte Container-Laufzeitnachweis wurden nicht ausgeführt. Der alte Runner und seine ausschließlich zugehörigen Tests
 sind entfernt; private Altdaten und historische Prüfprotokolle bleiben erhalten.
 
