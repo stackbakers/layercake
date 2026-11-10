@@ -89,7 +89,11 @@ Checkout und lokale Quelle werden mit ihren aufgelösten absoluten Pfaden readon
 eingebunden. Ausschließlich der vorhandene Ausgabeparent wird unter demselben
 Pfad read-write eingebunden. Der Starter lehnt Überlappungen in beiden Richtungen
 ab, auch über Symlinks. Ein separater Ausgabeparent außerhalb aller Quellen ist
-der Standard. Relative `OUT`-/`SOURCE`-Pfade beziehen sich auf den aufrufenden
+der Standard. Mounts direkt auf `/tmp` sowie auf oder unter
+`/tmp/toolchain-home` werden vor dem Build abgewiesen, damit interne temporäre
+Daten im Container bleiben. Für `OUT=/tmp/mein-projekt` stattdessen einen
+separaten Parent wie `/tmp/template-ausgaben` anlegen und
+`OUT=/tmp/template-ausgaben/mein-projekt` verwenden. Relative Pfade beziehen sich auf den
 Repositoryroot; fehlende Parents werden nicht automatisch angelegt. Pfade mit
 Leerzeichen, Kommas, Anführungszeichen und Shellsonderzeichen bleiben einzelne
 Argumente. Ein temporärer NSS-Benutzereintrag unterstützt beliebige Host-UIDs

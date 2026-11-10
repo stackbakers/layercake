@@ -10,6 +10,13 @@ checkout=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 image=devenv-template:toolchain
 git_dir=
 git_common_dir=
+check_internal_mount() {
+    case "$1" in
+        /|/tmp|/tmp/toolchain-home|/tmp/toolchain-home/*)
+            fail 'Mount überlappt interne temporäre Toolchain-Daten; separaten Unterordner verwenden' ;;
+    esac
+}
+check_internal_mount "$checkout"
 resolve_git_path() {
     case "$2" in
         /*) metadata_path=$2 ;;
@@ -48,6 +55,10 @@ case "$operation" in
         fi
         [ ! -e "$OUT" ] && [ ! -L "$OUT" ] || fail 'Ausgabe existiert bereits'
         output_parent=$(CDPATH= cd -- "$(dirname -- "$OUT")" && pwd -P) || fail 'Ausgabeparent fehlt'
+        check_internal_mount "$output_parent"
+        for internal_mount in ${local_source:+"$local_source"} ${git_dir:+"$git_dir"} ${git_common_dir:+"$git_common_dir"}; do
+            check_internal_mount "$internal_mount"
+        done
         [ "$output_parent" != / ] || fail 'Ausgabeparent überlappt Quelle oder Checkout'
         output_name=$(basename -- "$OUT")
         case "$output_name" in .|..|/) fail 'Neuen Ausgabeordner angeben' ;; esac

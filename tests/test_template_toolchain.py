@@ -186,6 +186,17 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
         self.assertIn('--rm', self.calls()[1])
         self.assertEqual(len(self.calls()), 2)
 
+    def test_output_cannot_expose_internal_tmp_or_home(self):
+        for parent in (Path('/tmp'), Path('/tmp/toolchain-home')):
+            if not parent.is_dir():
+                continue
+            with self.subTest(parent=parent):
+                result = self.run_tool(SOURCE='https://example.invalid/template.git',
+                                       OUT=str(parent / (self.root.name + '-output')))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('interne temporäre Toolchain-Daten', result.stderr)
+                self.assertEqual(self.calls(), [])
+
     def test_signals_reach_docker_process(self):
         process = subprocess.Popen(['sh', str(RUNNER), 'check'], cwd=REPO,
             env=dict(self.env, RUN_WAIT='1'), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
