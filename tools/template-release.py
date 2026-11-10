@@ -37,6 +37,13 @@ def source_location(source):
     return str(path.resolve()) if path.is_dir() else source
 
 
+def validate_destination(destination):
+    if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
+        raise ValueError(f'Ziel ist kein reguläres Verzeichnis: {destination}')
+    if destination.is_dir() and any(destination.iterdir()):
+        raise ValueError(f'Zielverzeichnis ist nicht leer: {destination}; leeren oder neuen Zielordner wählen')
+
+
 def validate_inputs(source, ref, project_name, destination):
     # Validate before creating even an output directory or importing Copier.
     check_version()
@@ -44,8 +51,7 @@ def validate_inputs(source, ref, project_name, destination):
         raise ValueError('Release explizit als unveränderliches vMAJOR.MINOR.PATCH-Tag wählen.')
     if not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', project_name):
         raise ValueError('Ungültiger Projektname: erwartet [a-z0-9][a-z0-9_-]*, ohne Pfadtrenner oder Leerzeichen.')
-    if destination.exists() or destination.is_symlink():
-        raise ValueError(f'Ausgabe existiert bereits: {destination}')
+    validate_destination(destination)
     if not destination.parent.is_dir():
         raise ValueError(f'Übergeordnetes Ausgabeverzeichnis fehlt: {destination.parent}')
     return source_location(source)
@@ -139,7 +145,8 @@ def create_output(command, source, ref, project_name, output):
         inventory = tree_inventory(project)
         normalize_permissions(project, inventory)
         if command == 'generate':
-            shutil.copytree(project, output)
+            validate_destination(output)
+            shutil.copytree(project, output, dirs_exist_ok=True)
             return
         bundle = root / 'bundle'
         bundle.mkdir()
@@ -157,7 +164,8 @@ def create_output(command, source, ref, project_name, output):
             f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n'
             for path in (archive, manifest)))
         normalize_permissions(bundle, tree_inventory(bundle))
-        shutil.copytree(bundle, output)
+        validate_destination(output)
+        shutil.copytree(bundle, output, dirs_exist_ok=True)
 
 
 def main():
@@ -166,7 +174,7 @@ def main():
     parser.add_argument('--source', required=True, help='Git-Quelle, lokal oder URL ohne Credentials')
     parser.add_argument('--ref', required=True, help='Explizites vMAJOR.MINOR.PATCH-Release-Tag')
     parser.add_argument('--project-name', required=True)
-    parser.add_argument('--output', required=True, type=Path, help='Neuer Ausgabeordner; Parent muss existieren')
+    parser.add_argument('--output', required=True, type=Path, help='Neuer oder leerer Ausgabeordner; Parent muss existieren')
     args = parser.parse_args()
     try:
         create_output(args.command, args.source, args.ref, args.project_name, args.output)

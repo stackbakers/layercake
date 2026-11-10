@@ -86,14 +86,12 @@ entfernten Container; Bytecode wird nicht im Checkout geschrieben. Eine bestehen
 lokale `.venv` bleibt erhalten und wird vom Standardablauf nicht verwendet.
 
 Checkout und lokale Quelle werden mit ihren aufgelösten absoluten Pfaden readonly
-eingebunden. Ausschließlich der vorhandene Ausgabeparent wird unter demselben
+eingebunden. Ausschließlich der neue oder vorhandene leere Zielordner wird unter demselben
 Pfad read-write eingebunden. Der Starter lehnt Überlappungen in beiden Richtungen
 ab, auch über Symlinks. Ein separater Ausgabeparent außerhalb aller Quellen ist
 der Standard. Mounts direkt auf `/tmp` sowie auf oder unter
 `/tmp/toolchain-home` werden vor dem Build abgewiesen, damit interne temporäre
-Daten im Container bleiben. Für `OUT=/tmp/mein-projekt` stattdessen einen
-separaten Parent wie `/tmp/template-ausgaben` anlegen und
-`OUT=/tmp/template-ausgaben/mein-projekt` verwenden. Relative Pfade beziehen sich auf den
+Daten im Container bleiben. `OUT=/tmp/mein-projekt` ist möglich, da nur der Zielordner eingebunden wird. Relative Pfade beziehen sich auf den
 Repositoryroot; fehlende Parents werden nicht automatisch angelegt. Pfade mit
 Leerzeichen, Kommas, Anführungszeichen und Shellsonderzeichen bleiben einzelne
 Argumente. Ein temporärer NSS-Benutzereintrag unterstützt beliebige Host-UIDs
@@ -133,7 +131,7 @@ make generate NAME=anderes-projekt REF=v1.0.0 OUT=/tmp/template-ausgaben/anderes
 | `SOURCE` | Optional: Git-URL ohne Credentials oder lokales Repository; Standard ist der absolute Checkoutpfad |
 | `REF` | Explizites stabiles `vMAJOR.MINOR.PATCH`; kein HEAD-Fallback |
 | `NAME` | `[a-z0-9][a-z0-9_-]*`; mindestens ein Zeichen |
-| `OUT` | Neuer Ordner, auch leere bestehende Ordner oder Symlinks werden abgelehnt; Parent muss existieren |
+| `OUT` | Neuer oder vorhandener leerer Ordner; belegte Ordner und Symlinks werden mit Pfadangabe abgelehnt; Parent muss existieren |
 
 Fehlende Pflichtparameter werden vor dem Imagebau mit Aufrufhilfe abgewiesen.
 Ungültige Namen und falsche Generatorversionen werden vor Projektänderungen

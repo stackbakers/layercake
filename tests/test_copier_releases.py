@@ -197,6 +197,13 @@ class CopierReleaseTests(unittest.TestCase):
             self.copy(output, source=source, ref='HEAD')
         self.assertFalse(output.exists())
 
+    def test_existing_empty_output_is_used(self):
+        for command in ('generate', 'release'):
+            output = self.case / command
+            output.mkdir()
+            release.create_output(command, str(self.source), 'v1.0.0', 'sample', output)
+            self.assertTrue(any(output.iterdir()))
+
     def test_missing_release_and_existing_output_do_not_modify_projects(self):
         output = self.case / 'project'
         with self.assertRaises(Exception):
@@ -206,7 +213,7 @@ class CopierReleaseTests(unittest.TestCase):
         (output / 'local.txt').write_text('preserve\n')
         before = contents(output)
         for command in ('generate', 'release'):
-            with self.assertRaisesRegex(ValueError, 'existiert bereits'):
+            with self.assertRaisesRegex(ValueError, 'nicht leer'):
                 release.create_output(command, str(self.source), 'v1.0.0', 'sample', output)
             self.assertEqual(contents(output), before)
 

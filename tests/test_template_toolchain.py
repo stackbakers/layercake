@@ -62,7 +62,7 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
         self.assertIn('--init', run)
         self.assertEqual(run[run.index('--user') + 1], f'{os.getuid()}:{os.getgid()}')
         mounts = [next(csv.reader([run[i + 1]])) for i, arg in enumerate(run) if arg == '--mount']
-        for path, readonly in ((REPO, True), (self.source, True), (self.parent, False)):
+        for path, readonly in ((REPO, True), (self.source, True), (self.parent / 'new', False)):
             mount = next(item for item in mounts if f'source={path}' in item)
             self.assertIn(f'target={path}', mount)
             self.assertEqual('readonly' in mount, readonly)
@@ -128,10 +128,11 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
     def test_unsafe_or_existing_outputs_and_missing_parents_precede_build(self):
         existing = self.parent / 'existing'
         existing.mkdir()
+        (existing / '.keep').write_text('preserve')
         link = self.parent / 'broken'
         link.symlink_to(self.parent / 'missing')
         for output in (existing, link, REPO / 'new', self.source / 'new',
-                       self.root / 'new', self.parent / 'missing/new',
+                       self.parent / 'missing/new',
                        Path('/toolchain-test-nonexistent-output')):
             with self.subTest(output=output):
                 result = self.run_tool(OUT=str(output))
@@ -143,6 +144,20 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
         alias.symlink_to(self.source, target_is_directory=True)
         self.assertNotEqual(self.run_tool(OUT=str(alias / 'new')).returncode, 0)
         self.assertEqual(self.calls(), [])
+
+    def test_target_directly_under_tmp(self):
+        with tempfile.TemporaryDirectory(dir='/tmp', prefix='generate-target-') as target:
+            result = self.run_tool(OUT=target)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_existing_empty_target_is_mounted_directly(self):
+        output = self.parent / 'empty'
+        output.mkdir()
+        result = self.run_tool(OUT=str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        mounts = [next(csv.reader([self.calls()[1][i + 1]]))
+                  for i, arg in enumerate(self.calls()[1]) if arg == '--mount']
+        self.assertIn(['type=bind', f'source={output}', f'target={output}'], mounts)
 
     def test_worktree_git_metadata_paths_are_readonly_without_host_git(self):
         git_dir = self.root / 'external metadata, "$;' / 'worktree'
@@ -159,7 +174,7 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
             self.assertIn(['type=bind', f'source={path}', f'target={path}', 'readonly'], mounts)
         self.assertEqual(run[run.index('--source') + 1], str(self.source))
         self.assertEqual(len(self.calls()), 2)  # build/run only; no host Git invocation
-        for parent in (git_dir, common_dir, git_dir.parent):
+        for parent in (git_dir, common_dir):
             with self.subTest(parent=parent):
                 self.log.unlink(missing_ok=True)
                 self.assertNotEqual(self.run_tool(OUT=str(parent / 'new')).returncode, 0)
@@ -187,7 +202,7 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
         self.assertEqual(len(self.calls()), 2)
 
     def test_output_cannot_expose_internal_tmp_or_home(self):
-        for parent in (Path('/tmp'), Path('/tmp/toolchain-home')):
+        for parent in (Path('/tmp/toolchain-home'),):
             if not parent.is_dir():
                 continue
             with self.subTest(parent=parent):

@@ -53,22 +53,28 @@ case "$operation" in
                 fi
             fi
         fi
-        [ ! -e "$OUT" ] && [ ! -L "$OUT" ] || fail 'Ausgabe existiert bereits'
+        [ ! -L "$OUT" ] || fail "Ziel ist ein Symlink: $OUT"
+        if [ -e "$OUT" ]; then
+            [ -d "$OUT" ] || fail "Ziel ist kein Verzeichnis: $OUT"
+            for entry in "$OUT"/* "$OUT"/.[!.]* "$OUT"/..?*; do
+                [ ! -e "$entry" ] && [ ! -L "$entry" ] || fail "Zielverzeichnis ist nicht leer: $OUT; leeren oder neuen Zielordner wählen"
+            done
+        fi
         output_parent=$(CDPATH= cd -- "$(dirname -- "$OUT")" && pwd -P) || fail 'Ausgabeparent fehlt'
-        check_internal_mount "$output_parent"
         for internal_mount in ${local_source:+"$local_source"} ${git_dir:+"$git_dir"} ${git_common_dir:+"$git_common_dir"}; do
             check_internal_mount "$internal_mount"
         done
-        [ "$output_parent" != / ] || fail 'Ausgabeparent überlappt Quelle oder Checkout'
+        [ "$output_parent" != / ] || fail 'Zielordner überlappt Quelle oder Checkout'
         output_name=$(basename -- "$OUT")
         case "$output_name" in .|..|/) fail 'Neuen Ausgabeordner angeben' ;; esac
         output=$output_parent/$output_name
+        check_internal_mount "$output"
         # Reject both directions: an ancestor RW mount can expose a source,
         # while a child RW mount can overwrite part of a readonly source.
         for protected in "$checkout" ${local_source:+"$local_source"} ${git_dir:+"$git_dir"} ${git_common_dir:+"$git_common_dir"}; do
-            [ "$protected" != / ] || fail 'Ausgabeparent überlappt Quelle oder Checkout'
-            case "$output_parent/" in "$protected/"*) fail 'Ausgabeparent überlappt Quelle oder Checkout' ;; esac
-            case "$protected/" in "$output_parent/"*) fail 'Ausgabeparent überlappt Quelle oder Checkout' ;; esac
+            [ "$protected" != / ] || fail 'Zielordner überlappt Quelle oder Checkout'
+            case "$output/" in "$protected/"*) fail 'Zielordner überlappt Quelle oder Checkout' ;; esac
+            case "$protected/" in "$output/"*) fail 'Zielordner überlappt Quelle oder Checkout' ;; esac
         done
         ;;
     bootstrap|check|test|test-plain|run) ;;
@@ -98,7 +104,8 @@ set -- --rm --init --user "$(id -u):$(id -g)" \
     --env PYTHONDONTWRITEBYTECODE=1 --workdir "$checkout" \
     --mount "$(mount_spec "$checkout" ',readonly')" "$@"
 if [ "$operation" = generate ] || [ "$operation" = release ]; then
-    set -- --mount "$(mount_spec "$output_parent" '')" "$@"
+    mkdir -p -- "$output"
+    set -- --mount "$(mount_spec "$output" '')" "$@"
     if [ -n "$local_source" ]; then
         if [ "$local_source" != "$checkout" ]; then
             set -- --mount "$(mount_spec "$local_source" ',readonly')" "$@"

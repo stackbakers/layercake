@@ -28,7 +28,7 @@ make init
 ```
 
 `v1.0.0` ist ein Beispiel, kein veröffentlichtes Releaseversprechen.
-Ausgabeordner muss neu sein; Parent muss existieren. Quelladresse dauerhaft
+Ausgabeordner darf neu oder bereits vorhanden und leer sein; Parent muss existieren. Quelladresse dauerhaft
 verfügbar halten. Optional `SOURCE=https://example.org/team/template.git` für
 eine dauerhafte öffentliche Git-Adresse setzen; Standard ist der absolute lokale
 Checkout. Kein eingebettetes Passwort oder Token. Der Starter erzeugt Host-Dateien
