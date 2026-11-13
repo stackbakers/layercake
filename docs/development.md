@@ -108,6 +108,7 @@ benötigten externen Metadaten unter ihren absoluten Pfaden readonly ein. Auch
 diese Verzeichnisse sind vor überlappenden Ausgabeparents geschützt. Der
 persistierte `_src_path` bleibt der lokale Quell- bzw. Worktreepfad.
 
+Das Toolchain-Image enthält Git und den OpenSSH-Client für SSH-Quelladressen.
 Git `safe.directory` gilt ausschließlich für die explizite lokale Quelle. Private
 Quellen werden als bereits authentifizierter lokaler Checkout verwendet. Öffentliche
 Git-URLs sind erlaubt; Host-Credentials und SSH-Agent werden nicht weitergereicht.

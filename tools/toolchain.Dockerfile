@@ -3,7 +3,7 @@ FROM docker:29-cli AS docker-cli
 FROM python:3.12-slim-bookworm
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-       git make bash bubblewrap util-linux procps ca-certificates libnss-wrapper \
+       git openssh-client make bash bubblewrap util-linux procps ca-certificates libnss-wrapper \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose

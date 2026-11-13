@@ -300,6 +300,17 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
 @unittest.skipUnless(os.environ.get('TOOLCHAIN_DOCKER_TESTS') == '1',
                      'Live toolchain integration requires TOOLCHAIN_DOCKER_TESTS=1 and matching local Docker host paths')
 class ToolchainDockerTests(unittest.TestCase):
+    def test_ssh_client_is_available_to_host_user(self):
+        build = subprocess.run(['sh', str(RUNNER), 'bootstrap'], cwd=REPO,
+                               text=True, capture_output=True)
+        self.assertEqual(build.returncode, 0, build.stderr)
+        result = subprocess.run([
+            'docker', 'run', '--rm', '--init', '--user', f'{os.getuid()}:{os.getgid()}',
+            'devenv-template:toolchain', 'ssh', '-V',
+        ], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('OpenSSH_', result.stderr)
+
     def test_real_generation_release_and_failures(self):
         import yaml
         from tests.test_copier_releases import git, commit, contents
