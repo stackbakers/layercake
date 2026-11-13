@@ -109,9 +109,19 @@ diese Verzeichnisse sind vor überlappenden Ausgabeparents geschützt. Der
 persistierte `_src_path` bleibt der lokale Quell- bzw. Worktreepfad.
 
 Das Toolchain-Image enthält Git und den OpenSSH-Client für SSH-Quelladressen.
-Git `safe.directory` gilt ausschließlich für die explizite lokale Quelle. Private
-Quellen werden als bereits authentifizierter lokaler Checkout verwendet. Öffentliche
-Git-URLs sind erlaubt; Host-Credentials und SSH-Agent werden nicht weitergereicht.
+Git `safe.directory` gilt ausschließlich für die explizite lokale Quelle.
+Private Quellen können als lokaler Checkout oder über SSH verwendet werden.
+Bei `SOURCE=git@host:pfad`, `ssh://…` oder `git+ssh://…` benötigen `generate`
+und `release` einen laufenden Host-SSH-Agenten mit gültigem `SSH_AUTH_SOCK`
+und eine lesbare `$HOME/.ssh/known_hosts`. Beide werden schreibgeschützt
+unter `/run/host-ssh-agent` bzw. `/run/host-ssh-known-hosts` eingebunden.
+Der Container erhält `SSH_AUTH_SOCK=/run/host-ssh-agent`; Git verwendet
+`BatchMode=yes`, `StrictHostKeyChecking=yes` und die eingebundene Hostdatei.
+Fehlende Voraussetzungen werden vor dem Imagebau gemeldet. Unbekannte oder
+geänderte Host-Schlüssel werden abgewiesen; den Schlüssel zuerst auf dem Host
+prüfen und bestätigen, beispielsweise mit `ssh -T git@gitlab.com`.
+Private Schlüssel und die SSH-Konfiguration des Hosts werden nicht eingebunden.
+HTTPS-Quellen und lokale Checkouts erhalten keinen Agent-Zugriff.
 Für spätere Updates muss die gespeicherte Quelladresse dauerhaft verfügbar bleiben.
 
 ## Copier und Generierung

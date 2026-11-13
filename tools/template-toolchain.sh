@@ -10,6 +10,8 @@ checkout=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 image=devenv-template:toolchain
 git_dir=
 git_common_dir=
+ssh_agent=
+ssh_known_hosts=
 check_internal_mount() {
     case "$1" in
         /|/tmp|/tmp/toolchain-home|/tmp/toolchain-home/*)
@@ -40,6 +42,18 @@ case "$operation" in
         case "$source" in
             *://*|git@*:*) local_source= ;;
             *) source=$(CDPATH= cd -- "$source" && pwd -P) || fail 'Lokale Quelle fehlt'; local_source=$source ;;
+        esac
+        case "$source" in
+            ssh://*|git+ssh://*|git@*:*)
+                [ -n "${SSH_AUTH_SOCK:-}" ] && [ -S "$SSH_AUTH_SOCK" ] ||
+                    fail 'SSH-Quelle benötigt einen laufenden SSH-Agenten mit gültigem SSH_AUTH_SOCK'
+                ssh_agent_parent=$(CDPATH= cd -- "$(dirname -- "$SSH_AUTH_SOCK")" && pwd -P)
+                ssh_agent=$ssh_agent_parent/$(basename -- "$SSH_AUTH_SOCK")
+                [ -n "${HOME:-}" ] && [ -f "$HOME/.ssh/known_hosts" ] && [ -r "$HOME/.ssh/known_hosts" ] ||
+                    fail 'SSH-Quelle benötigt eine lesbare $HOME/.ssh/known_hosts; Host-Schlüssel zuerst auf dem Host prüfen und bestätigen'
+                ssh_hosts_parent=$(CDPATH= cd -- "$HOME/.ssh" && pwd -P)
+                ssh_known_hosts=$ssh_hosts_parent/known_hosts
+                ;;
         esac
         if [ -n "$local_source" ]; then
             if [ -f "$source/.git" ]; then
@@ -95,7 +109,8 @@ docker build --file "$checkout/tools/toolchain.Dockerfile" --tag "$image" "$chec
 # spaces, dollar signs and quotes remain literal path characters.
 mount_spec() {
     escaped=$(printf '%s' "$1" | sed 's/"/""/g')
-    printf 'type=bind,"source=%s","target=%s"%s' "$escaped" "$escaped" "$2"
+    target=$(printf '%s' "${3:-$1}" | sed 's/"/""/g')
+    printf 'type=bind,"source=%s","target=%s"%s' "$escaped" "$target" "$2"
 }
 case "$operation" in
     generate|release)
@@ -112,6 +127,12 @@ set -- --rm --init --user "$(id -u):$(id -g)" \
     --env PYTHONDONTWRITEBYTECODE=1 --workdir "$checkout" \
     --mount "$(mount_spec "$checkout" ',readonly')" "$@"
 if [ "$operation" = generate ] || [ "$operation" = release ]; then
+    if [ -n "$ssh_agent" ]; then
+        set -- --mount "$(mount_spec "$ssh_agent" ',readonly' /run/host-ssh-agent)" \
+            --mount "$(mount_spec "$ssh_known_hosts" ',readonly' /run/host-ssh-known-hosts)" \
+            --env SSH_AUTH_SOCK=/run/host-ssh-agent \
+            --env 'GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/run/host-ssh-known-hosts' "$@"
+    fi
     mkdir -p -- "$output"
     set -- --mount "$(mount_spec "$output" '')" "$@"
     if [ -n "$local_source" ]; then

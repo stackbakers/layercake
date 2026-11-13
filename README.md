@@ -37,6 +37,12 @@ Checkout. Kein eingebettetes Passwort oder Token. Der Starter erzeugt Host-Datei
 mit der aufrufenden UID/GID und entfernt den Toolchaincontainer nach Ende.
 Ein Ausgabeparent innerhalb oder oberhalb der Quelle wird abgewiesen.
 
+Für SSH-Quellen, etwa `SOURCE=git@gitlab.com:team/template.git`, werden der
+Host-SSH-Agent aus `SSH_AUTH_SOCK` und `$HOME/.ssh/known_hosts` schreibgeschützt
+eingebunden. Den Server-Schlüssel vorher auf dem Host prüfen und bestätigen;
+die Toolchain behält die strikte Host-Key-Prüfung bei. Details:
+[SSH-Quellen](docs/development.md).
+
 Einmal pro Docker-Host nach administrativer Freigabe:
 
 ```sh

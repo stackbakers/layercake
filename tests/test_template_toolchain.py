@@ -7,9 +7,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import selectors
+import socket
 import time
 import tempfile
 import unittest
+import uuid
 
 REPO = Path(__file__).resolve().parents[1]
 RUNNER = REPO / 'tools/template-toolchain.sh'
@@ -43,7 +45,8 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
         self.source.mkdir()
         self.env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}',
                         DOCKER_LOG=str(self.log), NAME='sample', REF='v1.0.0',
-                        OUT=str(self.parent / 'new'), SOURCE=str(self.source))
+                        OUT=str(self.parent / 'new'), SOURCE=str(self.source),
+                        HOME=str(self.root / 'home'), SSH_AUTH_SOCK='')
 
     def run_tool(self, operation='generate', *args, **env):
         return subprocess.run(['sh', str(RUNNER), operation, *args], cwd=REPO,
@@ -51,6 +54,68 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
 
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def ssh_fixture(self):
+        agent = self.root / 'agent, "quote" $(shell false);`'
+        agent_socket = socket.socket(socket.AF_UNIX)
+        self.addCleanup(agent_socket.close)
+        agent_socket.bind(str(agent))
+        known_hosts = Path(self.env['HOME']) / '.ssh/known_hosts'
+        known_hosts.parent.mkdir(parents=True)
+        known_hosts.write_text('fixture-host-key\n')
+        return agent, known_hosts
+
+    def test_ssh_sources_forward_agent_and_known_hosts_readonly(self):
+        agent, known_hosts = self.ssh_fixture()
+        for operation in ('generate', 'release'):
+            for source in ('git@example.invalid:team/template.git',
+                           'ssh://git@example.invalid/team/template.git',
+                           'git+ssh://git@example.invalid/team/template.git'):
+                with self.subTest(operation=operation, source=source):
+                    self.log.unlink(missing_ok=True)
+                    result = subprocess.run(['make', '--no-print-directory', operation,
+                                             f'SSH_AUTH_SOCK={agent}'], cwd=REPO,
+                                            env=dict(self.env, SOURCE=source),
+                                            text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    run = self.calls()[1]
+                    mounts = [next(csv.reader([run[i + 1]]))
+                              for i, arg in enumerate(run) if arg == '--mount']
+                    self.assertIn(['type=bind', f'source={agent}',
+                                   'target=/run/host-ssh-agent', 'readonly'], mounts)
+                    self.assertIn(['type=bind', f'source={known_hosts}',
+                                   'target=/run/host-ssh-known-hosts', 'readonly'], mounts)
+                    self.assertEqual(len(mounts), 4)
+                    self.assertIn('SSH_AUTH_SOCK=/run/host-ssh-agent', run)
+                    self.assertIn('GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes '
+                                  '-o UserKnownHostsFile=/run/host-ssh-known-hosts', run)
+                    self.assertEqual(run[run.index('--source') + 1], source)
+
+    def test_ssh_prerequisites_fail_before_build(self):
+        agent, known_hosts = self.ssh_fixture()
+        for path in ('', str(self.root / 'missing'), str(known_hosts)):
+            with self.subTest(path=path):
+                result = self.run_tool(SOURCE='git@example.invalid:repo.git', SSH_AUTH_SOCK=path)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('SSH_AUTH_SOCK', result.stderr)
+                self.assertEqual(self.calls(), [])
+        known_hosts.unlink()
+        result = self.run_tool(SOURCE='git@example.invalid:repo.git', SSH_AUTH_SOCK=str(agent))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('known_hosts', result.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_non_ssh_sources_do_not_receive_ssh_credentials(self):
+        agent, _ = self.ssh_fixture()
+        for source in (str(self.source), 'https://example.invalid/template.git'):
+            with self.subTest(source=source):
+                self.log.unlink(missing_ok=True)
+                result = self.run_tool(SOURCE=source, SSH_AUTH_SOCK=str(agent))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                run = self.calls()[1]
+                self.assertNotIn(str(agent), ' '.join(run))
+                self.assertFalse(any(arg.startswith(('SSH_AUTH_SOCK=', 'GIT_SSH_COMMAND='))
+                                     for arg in run))
 
     def test_argument_boundaries_mounts_ownership_and_lifetime(self):
         result = self.run_tool(REF='v1.0.0;$(touch SHOULD_NOT_EXIST)')
@@ -300,6 +365,47 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
 @unittest.skipUnless(os.environ.get('TOOLCHAIN_DOCKER_TESTS') == '1',
                      'Live toolchain integration requires TOOLCHAIN_DOCKER_TESTS=1 and matching local Docker host paths')
 class ToolchainDockerTests(unittest.TestCase):
+    def test_agent_and_known_hosts_work_through_readonly_mount(self):
+        def docker(*args):
+            result = subprocess.run(['docker', *args], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+
+        build = subprocess.run(['sh', str(RUNNER), 'bootstrap'], cwd=REPO,
+                               text=True, capture_output=True)
+        self.assertEqual(build.returncode, 0, build.stderr)
+        image = 'devenv-template:toolchain'
+        volume = docker('volume', 'create', f'toolchain-ssh-test-{uuid.uuid4().hex}')
+        self.addCleanup(subprocess.run, ['docker', 'volume', 'rm', volume],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        identity = f'{os.getuid()}:{os.getgid()}'
+        docker('run', '--rm', '--mount', f'type=volume,source={volume},target=/fixture',
+               image, 'chown', identity, '/fixture')
+        agent = docker('run', '--detach', '--rm', '--init', '--user', identity,
+                       '--mount', f'type=volume,source={volume},target=/fixture', image,
+                       'sh', '-c',
+                       'umask 077; ssh-keygen -q -t ed25519 -N "" -f /tmp/test-key && '
+                       'printf "fixture.invalid " > /fixture/host-ssh-known-hosts && '
+                       'cat /tmp/test-key.pub >> /fixture/host-ssh-known-hosts && '
+                       'exec ssh-agent -a /fixture/host-ssh-agent sh -c '
+                       '\'ssh-add /tmp/test-key >/dev/null && touch /fixture/ready && exec sleep 300\'')
+        self.addCleanup(subprocess.run, ['docker', 'stop', '--time', '1', agent],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            ready = subprocess.run(['docker', 'exec', agent, 'test', '-f', '/fixture/ready'],
+                                   capture_output=True)
+            if ready.returncode == 0:
+                break
+            time.sleep(0.05)
+        self.assertEqual(ready.returncode, 0, 'Test SSH agent did not become ready')
+        client = ('run', '--rm', '--init', '--user', identity, '--mount',
+                  f'type=volume,source={volume},target=/run,readonly',
+                  '--env', 'SSH_AUTH_SOCK=/run/host-ssh-agent', image)
+        self.assertIn('ED25519', docker(*client, 'ssh-add', '-l'))
+        self.assertIn('fixture.invalid', docker(*client, 'ssh-keygen', '-F', 'fixture.invalid',
+                                               '-f', '/run/host-ssh-known-hosts'))
+
     def test_ssh_client_is_available_to_host_user(self):
         build = subprocess.run(['sh', str(RUNNER), 'bootstrap'], cwd=REPO,
                                text=True, capture_output=True)
