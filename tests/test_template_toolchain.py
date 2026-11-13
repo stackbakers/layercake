@@ -125,6 +125,47 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
         self.assertIn(url, self.calls()[1])
         self.assertNotIn('GIT_CONFIG_COUNT=1', self.calls()[1])
 
+    def test_make_resolves_output_home_prefix_without_evaluating_path(self):
+        for operation in ('generate', 'release'):
+            with self.subTest(operation=operation):
+                self.log.unlink(missing_ok=True)
+                result = subprocess.run([
+                    'make', '--no-print-directory', operation, 'OUT=~/new $;`',
+                ], cwd=REPO, env=dict(self.env, HOME=str(self.parent)),
+                    text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                run = self.calls()[1]
+                output = self.parent / 'new $;`'
+                self.assertEqual(run[run.index('--output') + 1], str(output))
+                self.assertTrue(output.is_dir())
+                mounts = [next(csv.reader([run[i + 1]]))
+                          for i, arg in enumerate(run) if arg == '--mount']
+                self.assertIn(['type=bind', f'source={output}', f'target={output}'], mounts)
+
+    def test_bare_tilde_output_resolves_to_home(self):
+        result = self.run_tool(OUT='~', HOME=str(self.parent))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.calls()[1]
+        self.assertEqual(run[run.index('--output') + 1], str(self.parent))
+
+    def test_home_prefix_output_checks_precede_build(self):
+        occupied = self.parent / 'occupied'
+        occupied.mkdir()
+        (occupied / '.keep').write_text('preserve')
+        (self.parent / 'link').symlink_to(self.parent / 'missing')
+        for output, home in (
+            ('~/occupied', str(self.parent)),
+            ('~/link', str(self.parent)),
+            ('~/missing/new', str(self.parent)),
+            ('~/new', str(self.source)),
+            ('~/new', ''),
+        ):
+            with self.subTest(output=output, home=home):
+                result = self.run_tool(OUT=output, HOME=home)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.calls(), [])
+        self.assertEqual((occupied / '.keep').read_text(), 'preserve')
+
     def test_unsafe_or_existing_outputs_and_missing_parents_precede_build(self):
         existing = self.parent / 'existing'
         existing.mkdir()

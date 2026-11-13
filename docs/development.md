@@ -92,7 +92,10 @@ ab, auch über Symlinks. Ein separater Ausgabeparent außerhalb aller Quellen is
 der Standard. Mounts direkt auf `/tmp` sowie auf oder unter
 `/tmp/toolchain-home` werden vor dem Build abgewiesen, damit interne temporäre
 Daten im Container bleiben. `OUT=/tmp/mein-projekt` ist möglich, da nur der Zielordner eingebunden wird. Relative Pfade beziehen sich auf den
-Repositoryroot; fehlende Parents werden nicht automatisch angelegt. Pfade mit
+Repositoryroot; fehlende Parents werden nicht automatisch angelegt. In `OUT`
+werden `~` und der führende Präfix `~/` durch das Host-`HOME` ersetzt;
+`~benutzer` wird nicht erweitert. Alternativ `OUT="$HOME/prj/mein-projekt"`
+verwenden. Pfade mit
 Leerzeichen, Kommas, Anführungszeichen und Shellsonderzeichen bleiben einzelne
 Argumente. Ein temporärer NSS-Benutzereintrag unterstützt beliebige Host-UIDs
 ohne Änderung von `/etc/passwd`. Dateibesitz entspricht der Host-UID/GID;

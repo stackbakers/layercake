@@ -27,6 +27,14 @@ resolve_git_path() {
 case "$operation" in
     generate|release)
         [ -n "${NAME:-}" ] && [ -n "${REF:-}" ] && [ -n "${OUT:-}" ] || usage
+        # Make assignments can retain a literal tilde. Expand only the current
+        # user's home prefix; never evaluate caller input as shell code.
+        case "$OUT" in
+            '~'|'~/'*)
+                [ -n "${HOME:-}" ] || fail 'OUT mit ~ benötigt HOME'
+                OUT=$HOME${OUT#'~'}
+                ;;
+        esac
         source=${SOURCE:-$checkout}
         # A URL is passed intact to Git; local sources must already exist.
         case "$source" in
