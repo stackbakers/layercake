@@ -8,6 +8,19 @@ if [ ! -S "$source_socket" ]; then
     exit 1
 fi
 dev_user=$(cat /etc/dev-user)
+dev_group=$(id -g "$dev_user")
+dev_home=$(getent passwd "$dev_user" | cut -d: -f6)
+case "$dev_home" in
+    /) printf 'Ungültiges Home-Verzeichnis für %s.\n' "$dev_user" >&2; exit 1 ;;
+    /*) ;;
+    *) printf 'Ungültiges Home-Verzeichnis für %s.\n' "$dev_user" >&2; exit 1 ;;
+esac
+# Image builds and existing volumes can contain root-owned tool state.
+# Repair only these user directories; never follow links out of them.
+for directory in "$dev_home/.cache" "$dev_home/.local" "$dev_home/.npm"; do
+    [ -L "$directory" ] || mkdir -p "$directory"
+    chown -hR -P "$dev_user:$dev_group" "$directory"
+done
 proxy_pid=
 command_pid=
 watch_pid=
@@ -36,9 +49,9 @@ while [ ! -S "$target_socket" ]; do
     fi
     sleep 0.1
 done
-export HOME=$(getent passwd "$dev_user" | cut -d: -f6)
+export HOME="$dev_home"
 export USER="$dev_user" LOGNAME="$dev_user"
-setsid setpriv --reuid="$dev_user" --regid="$(id -g "$dev_user")" --init-groups "$@" <&0 &
+setsid setpriv --reuid="$dev_user" --regid="$dev_group" --init-groups "$@" <&0 &
 command_pid=$!
 (
     while kill -0 "$command_pid" 2>/dev/null; do

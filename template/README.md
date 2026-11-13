@@ -211,6 +211,11 @@ History bleiben bei Neuerstellung erhalten; laufende Prozesse nicht.
 Neue Images überschreiben kein vorhandenes Home. Dotfiles bei Bedarf mit
 `vcsh pull` aktualisieren; SSH-Zugriff erforderlich. `down -v` löscht Volumedaten.
 
+Beim Containerstart werden `~/.cache`, `~/.local` und `~/.npm` bei Bedarf angelegt
+und samt Inhalt dem konfigurierten Entwicklungsbenutzer und seiner primären Gruppe
+zugeordnet. Das korrigiert auch falsche Besitzer in bestehenden Home-Volumes.
+Symlinks werden nicht verfolgt; andere Home-Inhalte bleiben unverändert.
+
 Basisimage aktualisieren: Image im selben Daemon bereitstellen, `CORE_IMAGE`
 prüfen, `make stop`, `make recreate`, VS Code Reopen. Neue `@latest`-npm-Pakete:
 `make stop`, `make rebuild`, `make recreate`. Kein automatisches Update laufender Tools.
