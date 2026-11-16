@@ -4,6 +4,9 @@ Independent, optional complete packages: commit, delegate-change, provision-vm.
 `template-update` belongs to devenv-template and is never distributed here.
 Run `make check`; no credentials or running bridge are needed for local tests.
 
+Runtime integrations target the prepared Debian/Alpine variants. Custom images
+remain usable independently and must supply their own integration prerequisites.
+
 Each `packages/NAME.json` permits explicit files and integration interface 1.
 The template materializes a fixed Git revision, scripts and provider adapters
 into `.agents/skills` / `.claude/skills`; no source-checkout links survive.

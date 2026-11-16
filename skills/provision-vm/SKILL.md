@@ -14,7 +14,7 @@ nicht. Grundlage ist [qemus/qemu](https://github.com/qemus/qemu).
    Desktop zur interaktiven Installation; `ubuntus` bedeutet Ubuntu Server.
 2. Nenne dem Nutzer die konkrete Konfiguration und den Startbefehl, einschließlich
    Image/Download, CPUs, RAM, Disk, Host-Geräten, `NET_ADMIN` und lokalem Port.
-   Hole vor dem Start die Freigabe gemäß `/workspace/AGENTS.md` ein, sofern keine
+   Hole vor dem Start die Freigabe gemäß geltender `AGENTS.md` im Projektroot ein, sofern keine
    ausdrückliche passende Freigabe vorliegt. Ein bloßes `$provision-vm ubuntu`
    ersetzt diese konkrete Freigabe nicht. Bei Ablehnung oder fehlender
    Freigabemöglichkeit nicht starten und keine Umgehung versuchen.

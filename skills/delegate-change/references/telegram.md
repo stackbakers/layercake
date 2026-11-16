@@ -47,7 +47,9 @@ belegt nur lokalen Zustand; Zustellung erst nach Transportbestätigung behaupten
 
 Bot bei Telegram anlegen und ausschließlich lokal
 `AGENT_DELIVERY_TELEGRAM_TOKEN` setzen. Compose lädt optional
-`.agent-delivery/telegram.env` (ignoriert, Modus 0600):
+`secrets.env` im Projektroot (ignoriert, Modus 0600, ausschließlich zur Laufzeit
+für den Entwicklungsservice). Der allgemeine Compose-Einstieg lädt diese Datei
+als raw env-file; nicht per Shell source auswerten. Beispiel ohne echte Werte:
 `AGENT_DELIVERY_TELEGRAM_TOKEN=…`. Keine Tokens in Git, Ausgaben oder Chat kopieren.
 Nach Änderung der Compose-Umgebung ist eine gesondert beauftragte Neuerstellung
 des Containers erforderlich. Der Helfer liest keine alten Runner-Dateien.
@@ -154,3 +156,8 @@ Transportversuche; es gibt keine Auftrags-, Warte- oder Rundendeadline.
 Ohne echte Bot-/Chatprüfung nur die lokalen Tests als solche berichten. Eine
 Liveprüfung benötigt autorisierten Telegramzugriff und echte Nachricht/Antwort;
 fehlende externe Voraussetzungen transparent als Grenze nennen.
+
+Frühere `.agent-delivery/telegram.env` nur ausdrücklich über den dokumentierten
+Secret-Migrationsweg übernehmen. Quelldatei und vorhandene Bindung erhalten;
+doppelte Schlüssel ohne Wertausgabe klären. Ein Paketupdate liest/migriert
+keinen privaten Zustand und startet keinen zusätzlichen Empfänger.

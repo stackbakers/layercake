@@ -17,5 +17,9 @@
   ],
   "build": [
     "skills/provision-vm/integration/build.json"
+  ],
+  "variants": [
+    "debian",
+    "alpine"
   ]
 }

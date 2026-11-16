@@ -22,5 +22,9 @@
   ],
   "commands": {
     "delegate-telegram": "skills/delegate-change/scripts/delegate-telegram.py"
-  }
+  },
+  "variants": [
+    "debian",
+    "alpine"
+  ]
 }
