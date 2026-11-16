@@ -1,0 +1,8 @@
+{
+  "debian": [
+    "python3"
+  ],
+  "alpine": [
+    "python3"
+  ]
+}
