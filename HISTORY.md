@@ -8,7 +8,7 @@ This repository was rebuilt from a full independent clone of `template.orig`. Or
 
 Previous product HEAD: `176a699547cff7031f96c83603b820f198f5d87f`.
 
-Source release tags use `source/<repository>/<tag>`. Other original references (branches, remote-tracking refs, stash and checkpoints) use `archive/<repository>/<original-ref-without-refs/>` tags. Reflog-only commits are protected by `archive/<repository>/reflog/<commit>` tags. These archive tags are recovery references, not product releases; normal clones retain them. Existing product tags are unchanged. No source commits were rewritten or filtered.
+Source release tags use `source/<repository>/<tag>`. Other original references (branches, remote-tracking refs, stash and checkpoints) use `archive/<repository>/<original-ref-without-refs/>` tags. Reflog-only commits are protected by `archive/<repository>/reflog/<commit>` tags. These archive tags are recovery references, not product releases; normal clones retain them. Previously unreferenced commit objects are protected by `archive/<repository>/unreferenced/<commit>` tags. Existing product tags are unchanged. No source commits were rewritten or filtered.
 
 The relative `source-*` remotes identify the import origins. Once those directories are removed, fetching those remotes naturally stops working; local history, builds and clones remain independent. No alternates or shared object store are used. When publishing, push the intended product branches and all historical tags; a plain branch-only push does not publish auxiliary history. A mirror preserves all refs.
 
