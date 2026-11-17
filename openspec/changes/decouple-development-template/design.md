@@ -6,7 +6,7 @@ Siehe `proposal.md` für Motivation und Umfang. Das Design ist erforderlich, wei
 
 Beobachteter Ausgangsstand:
 
-- `/workspace` ist selbst ein Git-Repository und die autoritative OpenSpec-Planungswurzel. `docker-compose.yml` enthält eine fremde Änderung; `TODO` ist unversioniert. Beides bleibt erhalten.
+- `/workspace` ist selbst ein Git-Repository und die autoritative OpenSpec-Planungswurzel. Die Implementierungsbasis 6777bbac7da3c2886b70183b2b66879ab0ff361d ist sauber; die zuvor fremde Änderung an `docker-compose.yml` und `TODO` sind darin bereits committet. `/devenv/aitools/bin/aitools` hat fremde gestagte/ungestagte Änderungen und bleibt unverändert.
 - `template/` ist die auslieferbare Copier-Vorlage; Root-Adapter delegieren dorthin. `infra/project_config.py` liest Service und Compose-Dateiliste aus `.devcontainer/devcontainer.json`.
 - `template/infra/Dockerfile` erwartet `devenv/core:latest`, installiert alle Agenten gemeinsam und übernimmt globale Codex-Defaults. Compose fordert SSH-/X11-/Docker-Socket-Mounts und einen privilegiert initialisierten Socket-Proxy. `make up` verwendet einen speziellen Engine-/AppArmor-/Seccomp-Start statt eines allgemeinen Compose-Starts.
 - `/devenv/core` enthält Debian-Werkzeuge und den getrennten Dotfiles-Build. Letzterer lädt persönliche Repositories über SSH und kopiert deren Inhalt ins Image-Home. Ein vorhandenes Home-Volume erhält deshalb bei einem Rebuild keine aktualisierten Dotfiles.
@@ -150,7 +150,7 @@ Der bisherige Engine-/AppArmor-/Seccomp-Pfad bleibt im Template als Linux-spezif
 
 ## Migration Plan
 
-1. Quellenzustand und Zielkollisionen prüfen; explizite Extraktionszuordnung mit Prüfsummen erstellen. Fremde `docker-compose.yml`-Änderungen und `TODO` bleiben unangetastet. Keine vorhandene laufende Umgebung ersetzen.
+1. Quellenzustand und Zielkollisionen prüfen; explizite Extraktionszuordnung mit Prüfsummen erstellen. Die bereits committierten `docker-compose.yml`-/`TODO`-Inhalte und fremde `/devenv/aitools/bin/aitools`-Änderungen bleiben unangetastet. Keine vorhandene laufende Umgebung ersetzen.
 2. Vier neue lokale Gitroots aus freigegebenen Quellen initialisieren. Relevante Tests und Dokumentation ihren Eigentümern zuordnen; Root-Adapter durch lokale, eigenständig lauffähige Einstiege ersetzen. Herkunft und Lizenzen erhalten.
 3. Werkzeugrezepte und Skillpakete lokal prüfen und versionieren; das Template auf diese konkreten lokalen Revisionen beziehen. Die laufende Planung bleibt bis Abschluss unter `/workspace/openspec/changes/decouple-development-template`; keine zweite divergierende Aufgabenliste anlegen.
 4. Grundgerüst und Debian-/Alpine-Ausgestaltungen erzeugen, außerhalb aller Quellrepositories bauen und prüfen. Eigene Imageauswahl sowie Start ohne VS Code, private Quellen, SSH-Agent, X11 und Secrets nachweisen.

@@ -1,0 +1,150 @@
+# Implementierungsevidenz
+
+Stand 2026-11-17. Quellenbasis `/workspace` 6777bbac7da3c2886b70183b2b66879ab0ff361d,
+`/devenv/core` b8051ec9c78401abfe0159f720f104b66f844e5e,
+`/devenv/aitools` ec19bb8f5e3316ebdf1e8bd64eed4690eff7be75.
+Die fremden gestagten/ungestagten Änderungen `MM bin/aitools` bleiben unangetastet;
+extrahiert wurde ausschließlich der committierte Referenzstand.
+
+- 1.1: Vier PROVENANCE.json enthalten die explizite Quellpfad-/Commit-/SHA256-Zuordnung.
+  Auswahl erfolgte aus Git-Objekten, nicht aus Homes, Secrets, Laufdaten oder Caches.
+  Alle vier Zielpfade wurden vor Erstellung auf Existenz/Symlink geprüft.
+- 1.2: Vier eigene `.git`-Verzeichnisse mit `git init` erstellt, keine Worktrees/Gitlinks.
+  Quellinhalte wurden nur gelesen. Die Quellobjekt-Hashes im Manifest erlauben Vergleich.
+- 2.3: `make -C devenv-tools check`: sechs Codex-Konfigurations-/Override-/Timeouttests
+  erfolgreich; Image-Smokes prüfen zusätzlich system/user-Layer und bestehende Homes.
+  Debian Trixie und Alpine: Codex 0.169.0, Claude 2.1.326, OpenSpec 2.0.0.
+- 7.2: `make -C devenv-personal check`: zwei Tests erfolgreich: zwei Image-Konfigurationsstände,
+  bestehendes Home/Loginmarker, anderes unverändertes Projekt, idempotente Links,
+  Fremddateikonflikt und Pfadausbruch vor Teiländerung.
+
+Noch kein Abschlusstag; unabhängiges Review und gebündelte Operatorabnahmen folgen.
+
+## Weitere automatische Nachweise
+
+- 2.1, 2.2, 2.4: Debian Trixie und Alpine 3.22 bauen mit gepinnten Node- und
+  Docker-Image-Digests; Codex 0.169.0, Claude 2.1.326, OpenSpec 2.0.0, Git und
+  sämtliche System-/Override-/bestehende-Home-Smokes sind erfolgreich.
+  Lokaler konsumierbarer tools-Commit 5bf584af238d5131d1589a5c7a5757d1773f57bc,
+  anschließende reine Dokumentationskorrektur b016159d1dc0d21fc7fb9e7d85f18e6db2c542c4.
+- 3.1, 3.2: Generierte Debian-/Alpine-/Custom-Projekte, ungültige Auswahl und
+  unveränderte vorhandene Ausgabe; kein .devcontainer vorhanden/ausgewertet.
+  `tests.test_variants` und `tests.test_runtime` prüfen diese Verträge.
+- 3.7: Vorhandene Engine-/AppArmor-/Seccomp-/Start-/Wiederaufnahmetests laufen
+  am neuen expliziten Kompatibilitätspfad. Kein Standard-Compose-Fallback.
+- 4.1, 4.3, 4.4: `tests.test_components` prüft Git-Revisionen, Dirty-Checkout,
+  verbotene Dateien, Quell-/Zielsymlinks, lokale Importänderung, Namenskollision,
+  inkompatible Schnittstelle, Fehlerrollback und hart beendeten Prozess mit
+  anschließender Journalwiederaufnahme. `tests.test_variants` beweist geschützte
+  Projektdateien sogar bei upstream gelöschter Datei. Dafür verwendet der
+  Updateeinstieg explizite Copier-Excludes zusätzlich zu _skip_if_exists.
+- 5.1, 5.4: Sichere optionale 0600-Initialisierung, unveränderte vorhandene Werte
+  und konfliktfreie/abgewiesene explizite Migration ohne Quelllöschung/Wertausgabe.
+- 6.1, 6.5, 6.6: agent-skills `make check`: 40 Tests erfolgreich; vollständige
+  Ressourcen/Adapter, native Voraussetzungserfolge/-fehler und bestehende
+  Telegram-/VM-Verhaltensprüfungen. template-update wird dort nicht verteilt.
+  Pakete lokal versioniert: 176a699547cff7031f96c83603b820f198f5d87f.
+  Normaler Containerstart erzeugt weder Empfänger noch private Bindungsdaten.
+- 7.1: Öffentlicher persönlicher Fixture-Build erfolgreich, keine privaten
+  Dotfiles geklont. Drei lokale Tests prüfen Aktivierung und feste vorbereitete
+  Git-Dateien sowie Ausschlüsse. Quellenstand 27f6a0ead9b130bc3b13449e8edb6d259acecc52.
+- 8.1, 8.2, 8.3: Vorhandene Branch-/Konflikt-/Wiederaufnahme-/Autorisierungschecks
+  plus zwei Templatezustände und separater Skillwechsel erfolgreich. Eigene
+  Projektdateien/Skills und künstliche Secrets bleiben unverändert.
+
+Vollständiger lokaler Template-Lauf: 137 Tests erfolgreich, 4 explizite
+Docker-Host-Toolchain-Livetests standardmäßig ausgeschaltet. Diese werden separat
+real ausgeführt; ihre Ausschaltung gilt nicht als Live-Erfolg.
+
+## Vollständige automatische Container- und Buildnachweise
+
+- 1.3/1.4: Alle vier Ziele haben unabhängige Einstiege und README. Tests laufen
+  aus ihren eigenen Gitroots; alter Root wird nicht als Laufzeitquelle benötigt.
+  Entfernte Editor-/Pflichtsockettests sind durch gemeinsame Runtimefixtures
+  ersetzt, Security-/Updateverträge übernommen. Provenienz nennt Ersetzungen
+  und an tools delegierte Quellen ausdrücklich; keine toten Produktadapter.
+- 3.3–3.6, 4.2, 5.2, 9.1: Tatsächlich generierte Projekte außerhalb aller vier
+  Gitroots unter `/workspace/.local/decouple-acceptance/round2-{debian,alpine,personal}`
+  gebaut und vollständig geprüft. Drei Buildketten mit expliziten BuildKit-
+  Servicekontexten sind erfolgreich: tools→dev bzw. tools→personal→dev.
+  Native UID1000, geteilter Workspace, Unterverzeichnis mit Leerzeichen,
+  unveränderte Metazeichenargumente, Pipe, echtes PTY/TTY und Exitstatus37;
+  Git/Codex/Claude/OpenSpec samt Codex-Konfigurationssmokes als Projektbenutzer.
+  Runtime-Sonderzeichenwerte exakt erhalten, Build-/Hilfsdienste erhalten sie nicht.
+  Build und Up ersetzen keine laufende Sitzung; geändertes Image verlangt
+  Stop/Recreate. Home-/Loginmarker über Stop/Start/Recreate/Down erhalten.
+  Separate `custom-image-only` und `custom-built` laufen ohne Ziel-Python oder
+  tmux; fehlende Shell/tmux melden verständlich die Voraussetzung.
+  Berichte liegen pro Fixture unter `.local/runtime-smoke-report.json`.
+- 6.2–6.4/6.7: Gewählte commit/delegate-change/provision-vm vollständig aus
+  agent-skills 176a699547cff7031f96c83603b820f198f5d87f materialisiert. Der generische
+  Installer stellt den paketgleichen Connector-Einstieg bereit (`--help` ohne Netz).
+  Docker CLI/Compose über expliziten Socket/GID-Anschluss als UID1000 erfolgreich.
+  VM-Dry-run beider Varianten erzeugt Geräte/NET_ADMIN ausschließlich für qemu;
+  kein Secretmarker im VM-Service und kein automatischer Telegramempfänger.
+- 7.3: Zwei tatsächliche persönliche Imagezustände geprüft: ursprünglicher
+  Commit 27f6a0ead9b130bc3b13449e8edb6d259acecc52 und synthetischer Fixturecommit
+  e57e19d46fba83185f0e6d440fc76037102c3f85. Quellenupdate allein verändert keine
+  laufende Umgebung; erst bewusster Build/Stop/Recreate aktiviert neue Dotfiles.
+  Gleiches persistentes Home/Loginmarker bleibt erhalten, anderes gleichzeitig
+  laufendes Projekt unverändert. `personal-update-report.json` enthält Zuordnung.
+- Echte Toolchain-Hosttests: vier von vier bestanden (readonly SSH-Testagent/
+  known_hosts, echte containerisierte Generierung/Release/Fehlerfälle, SIGTERM-
+  Containerbereinigung, SSH-Client als Host-UID). Der dedizierte Checker wurde
+  nach Sicherung seiner vollständigen Dockerlogs entfernt; eigene Testvolumes
+  wurden gemäß Test-Cleanup bereinigt, vorhandene Nutzerressourcen nicht verändert.
+
+Bei erster Runtimeprobe erbte Compose den Namen der umgebenden Entwicklungssitzung.
+Ein zusätzlicher Testcontainer erhielt dadurch deren Home-Volumemount. Die Probe
+brach vor Exec-/Home-Schreibzugriffen ab (Standardentrypoint startet nur sleep).
+Ausschließlich dieser nachweislich eigene neue Container wurde ohne Volumenlöschung
+entfernt; die bestehende Umgebung blieb aktiv. Der Controller verwendet jetzt den
+expliziten Namen aus der Projekt-.env/.devenv.json. Regression prüft vererbte
+Projektnamen/Profile/Plattform, HOME und ungültige Compose-Dateiauswahl. Anschließende
+vollständige Runtimeproben liefen unter den eigenen Testprojektnamen erfolgreich.
+
+Aktuelle Sicherheitsnachpflege: tools f0daf388116f591fbe8808566498c019bda123d9,
+personal c997907ca56b2f3df477d8e3269f0303c3ed3331 liefern die .dockerignore-
+Allowlist als Komponente mit; aktive Rezepte und Aktivierungsverhalten sind gleich.
+
+## Geprüfter Rundenstand vor unabhängiger Review/Operatorabschluss
+
+| Repository | geprüfter Rundencommit |
+| --- | --- |
+| devenv-template | 1d8c95a661551dbf7c464a3a57c99df193eabd84 |
+| devenv-tools | f0daf388116f591fbe8808566498c019bda123d9 |
+| devenv-personal | c997907ca56b2f3df477d8e3269f0303c3ed3331 |
+| agent-skills | 176a699547cff7031f96c83603b820f198f5d87f |
+
+- Abschließender vollständiger Template-Lauf: 143 Tests erfolgreich, 4 explizite
+  Host-Livetests dabei ausgeschaltet und separat alle 4 real erfolgreich.
+  Anschließend nur die isolierte Testpfadwahl eines Worktree-Tests korrigiert
+  und diesen gezielt erfolgreich wiederholt; produktives Verhalten unverändert.
+- Aktuelle neue Herkunftssnapshot-Projekte `final-{debian,alpine,personal}` mit
+  tools f0daf38 / personal c997907 erneut real gebaut und alle Runtimeverträge
+  erfolgreich wiederholt. `.local/build-images.json` hält tatsächlich benutzte
+  lokale Image-IDs fest; Komponentenlock enthält zusätzlich die drei festen
+  Docker-/Node-Baseimage-Digests.
+- 5.3: Drei echte Dockerkontext-Negativtests erfolgreich: Projekt, materialisierte
+  tools und materialisierte personal. Frisch angelegte künstliche Credentials
+  sind bei COPY . nicht im Image; Testcanaries nach Vergleich bewusst entfernt.
+  Git-/Copier-/Releaseausschlüsse durch reale Fixtures abgesichert.
+- 8.4: Expliziter Legacy-Gitbasisguard gegen eine Kopie mit altem Core-Image,
+  Engine-Sicherheitsmodus, Homezuordnung und künstlicher alter Secretquelle
+  geprüft: sämtliche Inhalte/Quellen unverändert, keine neue Distribution,
+  keine erfundenen Metadaten und kein Containerstart ausgelöst.
+- 9.5: Debian-/Alpine-/Custom-Releasearchive mit Archiv-/Manifest-/Checksumprüfung
+  und künstlichen versionierten Local-/Secretcanaries erfolgreich geprüft.
+  Gewählte Komponenten sind vollständig materialisiert; Builds nutzen keine
+  benachbarten Live-Checkouts. Kein Editor, SSH-Agent oder persönlicher Zugang
+  für den allgemeinen Betrieb nötig.
+- 10.1: Vier CLEAN Gitroots, jeweils eigenes .git, keine Worktrees, keine Remotes,
+  keine kopierten Secret-/Auth-/Zustandsdateien oder Symlinks. Originalprodukte
+  unter /workspace unverändert; core weiterhin CLEAN, aitools weiterhin exakt
+  im gemeldeten Status `MM bin/aitools`; Quell-HEADs unverändert. Alter Root hat
+  keine Gitlinks und erfasst neue Repositories nur über lokale info/exclude nicht.
+
+Operatorprüfungen 9.2–9.4, unabhängiger Review und Abschlusstags sind weiterhin
+bewusst offen. Kein Push, keine Registryveröffentlichung, keine Migration einer
+bestehenden laufenden Nutzerumgebung. Die allgemeinen Testcontainer wurden ohne
+Löschen ihrer persistenten Homevolumes gestoppt/down genommen.
