@@ -208,3 +208,50 @@ Produktrepositories nach Reparatur CLEAN, WRITEFREEZE für Review2. Keine Tags,
 kein Push, keine Registryveröffentlichung. Bestehende Nutzerumgebungen unverändert.
 Eigene gestoppte VM/Storage und getrennte Test-Homevolumes bleiben zur Prüfung
 bewusst erhalten; alle eigenen SSH-/Konsolen-Prüfcontainer sind entfernt.
+
+## Unabhängiges Review 2 und zweite gemeinsame Reparaturrunde
+
+Das frische unabhängige Review des gesamten Changes bestätigte die acht
+ursprünglichen Korrekturen und identifizierte zwei weitere Recovery-Befunde.
+Die eng begrenzte gemeinsame Reparatur betrifft ausschließlich die
+Komponententransaktion und ihre Regressiontests:
+
+1. Das Journal wird vollständig in exklusiv selbst angelegter privater
+   Stagingfläche geschrieben und synchronisiert. Ein exklusiver Hardlink
+   publiziert erst das vollständige Journal, bevor Imports/Lock mutieren;
+   fremde Zielpfade werden nicht ersetzt. Ein echter SIGKILL nach geschriebenem
+   JSON-Präfix lässt Imports/Lock byte- und modusgleich erhalten. `recover` und
+   nachfolgendes Update funktionieren. Nicht referenzierte private Stagingreste
+   bleiben erhalten; fremde temporäre Daten werden nicht bereinigt.
+2. Das Journal erfasst alte und vorgesehene Hash-/Moduspaare einschließlich
+   vollständiger Berechtigungsbits sowie die Lockmodi. Recovery validiert alle
+   aktuellen Paare vor der ersten Wiederherstellung. Echte SIGKILL-Fälle vor
+   beziehungsweise nach dem ersten Importaustausch plus fremdem chmod0644→0600
+   werden sowohl durch `recover` als auch den automatischen Recoveryeinstieg
+   von `install` abgewiesen: keine Teilwiederherstellung, kein Journalverlust,
+   fremder Modus erhalten. Nach bewusster Konfliktauflösung gelingt Recovery;
+   der legitime Updatewechsel0644→0755 wird anschließend akzeptiert.
+
+13 gezielte Komponententests erfolgreich, einschließlich der bisherigen
+Partial-write-/Rollback-/Symlink-/Fremd-tmp-/Eigentumsprüfungen und einer neuen
+Fremd-Stagingkollision. Shellsyntaxprüfung der vier bestehenden Einstiegsskripte
+und `git diff --check` erfolgreich. Keine neue Livecontainer-/VM-/Sandboxprüfung:
+Runtimeverhalten ist in dieser Runde unverändert; frühere Livenachweise bleiben
+getrennt dokumentiert. System-python3 konnte mangels yaml nicht laden; alle
+anschließenden Tests verwenden die vorhandene `/tmp/decouple-venv`.
+
+9.3 bleibt mangels echter autorisierter Telegram-Testantwort offen; 10.2–10.4
+bleiben bis unverändertem unabhängigem Review und gemeinsamem Abschluss offen.
+Keine Tags, kein Push, keine Registryveröffentlichung und keine Migration.
+
+Finaler einmaliger vollständiger Templatelauf nach letztem Produktcode:
+`/tmp/decouple-venv/bin/python -m unittest discover -s tests -t . -v`,
+153 Tests in90.043s, OK(skipped=4):149 bestanden,4 explizite Host-Livetests
+übersprungen. Separater gezielter Lauf:13 Komponentenregressionen bestanden.
+Produktcommit template `a90c5a98efcc49bb7540b446c995aef201c42731`.
+Tools `f0daf388116f591fbe8808566498c019bda123d9`, personal
+`4f5fdd54d039e0140630d1a8266f845a72f38fba` und skills
+`176a699547cff7031f96c83603b820f198f5d87f` bleiben unverändert und CLEAN;
+Template nach Commit ebenfalls CLEAN. Originalquellen weiterhin auf den oben
+angegebenen HEADs, core CLEAN und aitools exakt `MM bin/aitools` erhalten.
+WRITEFREEZE für frisches unabhängiges Review des unveränderten Produktstands.
