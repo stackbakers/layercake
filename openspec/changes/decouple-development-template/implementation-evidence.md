@@ -1,6 +1,8 @@
 # Implementierungsevidenz
 
-Stand 2026-11-17. Quellenbasis `/workspace` 6777bbac7da3c2886b70183b2b66879ab0ff361d,
+Stand 2026-11-17. Die Abschnitte dokumentieren den zeitlichen Verlauf;
+der abschließende Status steht unter „Unabhängiges Review 3 und lokaler Abschluss“.
+Quellenbasis `/workspace` 6777bbac7da3c2886b70183b2b66879ab0ff361d,
 `/devenv/core` b8051ec9c78401abfe0159f720f104b66f844e5e,
 `/devenv/aitools` ec19bb8f5e3316ebdf1e8bd64eed4690eff7be75.
 Die fremden gestagten/ungestagten Änderungen `MM bin/aitools` bleiben unangetastet;
@@ -255,3 +257,61 @@ Tools `f0daf388116f591fbe8808566498c019bda123d9`, personal
 Template nach Commit ebenfalls CLEAN. Originalquellen weiterhin auf den oben
 angegebenen HEADs, core CLEAN und aitools exakt `MM bin/aitools` erhalten.
 WRITEFREEZE für frisches unabhängiges Review des unveränderten Produktstands.
+
+
+## Unabhängiges Review 3 und lokaler Abschluss
+
+Das dritte frische unabhängige Review mit GPT-6 Astra Medium prüfte den gesamten
+Change am unveränderten finalen Produktstand und meldete „No findings“. Alle zehn
+Befunde der beiden vorherigen Reviewrunden sind behoben. Die 13 gezielten
+Komponentenregressionen und der vollständige finale Templatelauf (153 ausgeführt,
+149 bestanden, vier explizite Host-Skips) sind oben dokumentiert; die vier
+Hostprüfungen bestanden separat live. Die 89 ursprünglichen Quellhashes wurden
+bestätigt. Unveränderte Produktprüfungen wurden für diesen Dokumentationsabschluss
+nicht erneut ausgeführt.
+
+- 9.3 bestanden: Die native Delegations-/Reviewauflösung wurde im tatsächlichen
+  unterstützten Codex-Client genutzt. Nach den zugestellten Telegrammeldungen
+  traf die echte Benutzerantwort „Test angekommen“ über die bestehende
+  autorisierte Bindung ein. Die native Queue reaktivierte die aktive
+  Supervisorunterhaltung. Der Supervisor las die Nachricht per Claim und
+  bestätigte sie per Ack; der Zustand ist `handled`. Weder eine neue Bindung
+  noch ein konkurrierender Empfänger war erforderlich. Private Chat-, Benutzer-,
+  Bindungs-, Thread-, Claim- und Nachrichtenkennungen werden nicht dokumentiert.
+- 10.2 bestanden: Die vier Zielrepositories wurden mit dem `commit`-Skill lokal
+  abgeschlossen. Das unabhängige dritte Review gilt exakt den unveränderten
+  unten aufgeführten Commits; alle vier Arbeitsbäume und Indizes sind CLEAN.
+- 10.3 bestanden: Ohne vorherigen stabilen Basistag wurde je Ziel genau ein
+  annotierter lokaler Tag `v0.1.0` angelegt. Unmittelbar vor dem Anlegen wurde
+  jeweils die Namenskollision geprüft. Anschließend und beim Dokumentationsabschluss
+  wurden Tagtyp `tag` sowie identischer Zielcommit und HEAD bestätigt. Es wurden
+  keine Tags überschrieben, verschoben oder gelöscht.
+
+| Repository | Abschlusscommit / Tagziel | annotierter Tag |
+| --- | --- | --- |
+| devenv-template | a90c5a98efcc49bb7540b446c995aef201c42731 | v0.1.0 |
+| devenv-tools | f0daf388116f591fbe8808566498c019bda123d9 | v0.1.0 |
+| devenv-personal | 4f5fdd54d039e0140630d1a8266f845a72f38fba | v0.1.0 |
+| agent-skills | 176a699547cff7031f96c83603b820f198f5d87f | v0.1.0 |
+
+Diese vier Revisionen bilden den gemeinsam abgenommenen kompatiblen lokalen
+Quellenstand; generierte Projekte halten ihre konkret materialisierten Revisionen
+im Komponentenlock fest. Frühere Fixturestände in dieser Evidenz bleiben als
+historische Nachweise ausgewiesen, nicht als Ersatz für diese Abschlusszuordnung.
+
+- 10.4 bestanden: Vier getrennte lokal nutzbare Repositories sind implementiert,
+  geprüft, unabhängig reviewed und lokal versioniert. Die alten Quellen bleiben
+  erhalten, einschließlich der fremden Änderung `MM bin/aitools`. Es gab keinen
+  Push, keine Registryveröffentlichung und keine ungefragte Migration oder
+  Umstellung laufender Nutzerumgebungen. Externe Repositoryadressen, endgültige
+  Lizenzwahl soweit ungeklärt und Veröffentlichungen bleiben separate Aufträge.
+  Der allgemeine Betrieb ist auf Linux x86_64 live geprüft; private persönliche
+  Quellen wurden nicht geklont. Die VM wurde bis zur Konsole gebootet, ohne ein
+  Gastbetriebssystem zu installieren; daraus wird keine installierte VM behauptet.
+
+Die eigene Test-VM ist gestoppt; ihr persistenter Speicher bleibt erhalten.
+Zwölf getrennte Test-Homevolumes sowie lokale Fixtures und Images bleiben zur
+Nachprüfung bewusst erhalten. Es erfolgt keine ungefragte Ressourcenlöschung.
+Dieser Root-Abschluss ändert ausschließlich Aufgaben-/Evidenzdokumentation;
+Produktstände und Tags bleiben unverändert. Die Planungswurzel erhält dafür
+keinen weiteren Tag. Der Change wird weder archiviert noch veröffentlicht.

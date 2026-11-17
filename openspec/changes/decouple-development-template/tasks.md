@@ -69,16 +69,16 @@ Evidenz wird im `implementation-evidence.md` dieses Changes nachgeführt.
 
 - [x] 9.1 Aus den lokalen Quellen außerhalb aller vier Repositories Debian-, Alpine- und Custom-Projekte erzeugen; Build/Start/Workspace/Exec/Stop/Recreate der Standardvarianten und den eigenen Imagevertrag live prüfen und die verwendeten Revisionen protokollieren.
 - [x] 9.2 Die VM-Integration nach konkreter Freigabe auf geeignetem Host durch realen Start, Status, Konsolenzugriff und Stop mit erhaltenem Speicher prüfen; fehlende Hostfähigkeit oder Freigabe ausdrücklich als offene Live-Abnahme dokumentieren, nicht als bestanden markieren.
-- [ ] 9.3 Delegation im tatsächlichen unterstützten Agentenclient sowie Telegram mit autorisiertem Testchat prüfen; native Review-Auflösung und echte Nachricht/Antwort nachweisen, vorhandene Empfänger/Bindungen nicht stören und fehlende externe Voraussetzungen als offen behandeln.
+- [x] 9.3 Delegation im tatsächlichen unterstützten Agentenclient sowie Telegram mit autorisiertem Testchat prüfen; native Review-Auflösung und echte Nachricht/Antwort nachweisen, vorhandene Empfänger/Bindungen nicht stören und fehlende externe Voraussetzungen als offen behandeln.
 - [x] 9.4 Den ausdrücklich ausgewählten bisherigen Sandbox-Modus auf geeignetem autorisiertem Host gegen die vorhandenen Laufzeitsmokes prüfen; grundlegende Debian-/Alpine-Erfolge nicht als Ersatz dieses Nachweises verwenden.
 - [x] 9.5 Release-/Erzeugungsartefakte aller Varianten auf Quellenunabhängigkeit, Eigentumsgrenzen und Ausschlüsse prüfen; die dokumentierten Standard- und Erweiterungswege anhand der erzeugten Projekte nachvollziehen.
 
 ## 10. Lokaler Abschluss
 
 - [x] 10.1 Finale Diffs und Status aller Zielrepositories sowie der Quellen auf unbeabsichtigte Änderungen prüfen; den Erhalt fremder Quelländerungen und das Fehlen von Secrets, Laufdaten und rekursiv gestagten Repositories belegen.
-- [ ] 10.2 Nach allen erforderlichen Prüfungen eigene Änderungen pro Ziel gezielt stagen und mit dem `commit`-Skill abschließen; Commit-IDs und bei Delegation das abgeschlossene unabhängige Review des unveränderten Stands berichten.
-- [ ] 10.3 Pro Ziel genau einen passenden annotierten Abschlusstag gemäß vorhandener stabiler Basis setzen beziehungsweise einen passenden vorhandenen Tag wiederverwenden; vorab Kollision und anschließend Tagtyp/Zielcommit prüfen und in einem gemeinsamen Abschlussnachweis mit kompatiblen Revisionen festhalten.
-- [ ] 10.4 Ergebnis und verbleibende Einschränkungen der lokalen Repository-Aufteilung berichten; nachweisen, dass weder Push noch Registry-Veröffentlichung noch eine ungefragte Migration laufender Nutzerumgebungen erfolgt ist.
+- [x] 10.2 Nach allen erforderlichen Prüfungen eigene Änderungen pro Ziel gezielt stagen und mit dem `commit`-Skill abschließen; Commit-IDs und bei Delegation das abgeschlossene unabhängige Review des unveränderten Stands berichten.
+- [x] 10.3 Pro Ziel genau einen passenden annotierten Abschlusstag gemäß vorhandener stabiler Basis setzen beziehungsweise einen passenden vorhandenen Tag wiederverwenden; vorab Kollision und anschließend Tagtyp/Zielcommit prüfen und in einem gemeinsamen Abschlussnachweis mit kompatiblen Revisionen festhalten.
+- [x] 10.4 Ergebnis und verbleibende Einschränkungen der lokalen Repository-Aufteilung berichten; nachweisen, dass weder Push noch Registry-Veröffentlichung noch eine ungefragte Migration laufender Nutzerumgebungen erfolgt ist.
 
 ## Workflow follow-up
 
