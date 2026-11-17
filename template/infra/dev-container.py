@@ -16,6 +16,7 @@ ROOT = globals().get('PROJECT_ROOT', Path(__file__).resolve().parents[1])
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import components
 import project_config as project
+import interactive_env as interactive
 DOCKER = shlex.split(os.environ.get('DOCKER_CMD', 'docker'))
 
 
@@ -175,7 +176,7 @@ def up(recreate=False):
     print('Development service ready; Home volume retained')
 
 
-def execute(command, directory='.', tty=None):
+def execute(command, directory='.', tty=None, interactive_session=False):
     doc = project.read_devcontainer(ROOT)
     relative = Path(directory)
     if relative.is_absolute() or '..' in relative.parts:
@@ -185,7 +186,8 @@ def execute(command, directory='.', tty=None):
     if tty is None:
         tty = sys.stdin.isatty() and sys.stdout.isatty()
     # No shell strings: punctuation, whitespace and exit status remain literal.
-    args = ['exec', *([] if tty else ['-T']), '--workdir', doc['workspace'].rstrip('/') + '/' + relative.as_posix(), doc['service'], *command]
+    environment = interactive.exec_environment(ROOT, os.environ) if interactive_session else []
+    args = ['exec', *([] if tty else ['-T']), *environment, '--workdir', doc['workspace'].rstrip('/') + '/' + relative.as_posix(), doc['service'], *command]
     return compose(args, check=False).returncode
 
 
@@ -213,7 +215,16 @@ def main():
                     engine.preflight()
                 else:
                     compose(['--profile', 'build', 'build', doc['service']])
-                    engine.up(args.action == 'recreate')
+                    directory = ROOT / '.local/dev-container'
+                    if directory.is_symlink():
+                        raise ValueError('Sandbox state directory may not be a symlink')
+                    directory.mkdir(parents=True,exist_ok=True,mode=0o700)
+                    with (directory / 'lock').open('a') as lock:
+                        try:
+                            fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            raise ValueError('Another sandbox lifecycle operation is active')
+                        engine.up(args.action == 'recreate')
                 return 0
         if args.action == 'init':
             init()
@@ -244,7 +255,7 @@ def main():
             executable = doc['shell'] if args.action == 'shell' else 'tmux'
             # Direct exec needs no shell/Python in custom images. Check executable
             # by attempting it, then provide a concise actionable failure.
-            status = execute([executable, *(['new-session', '-A', '-s', 'dev'] if args.action == 'tmux' else [])], args.directory)
+            status = execute([executable, *(['new-session', '-A', '-s', 'dev'] if args.action == 'tmux' else [])], args.directory, interactive_session=True)
             if status in (126, 127):
                 raise ValueError('Configured ' + args.action + ' executable missing; choose/install it explicitly in your image')
             return status

@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import uuid
 from urllib.parse import urlsplit
 
 INTERFACE = 1
@@ -174,6 +175,9 @@ def verify(root, lock=None):
 def _install(root, selections, variant='debian'):
     """Resolve/check ALL selections and collisions before changing any managed file."""
     root = Path(root).resolve()
+    legacy_temp = root / (LOCK + '.tmp')
+    if legacy_temp.exists() or legacy_temp.is_symlink():
+        raise ValueError('Component transaction temporary path exists; preserving it')
     old = verify(root)
     lock = json.loads(json.dumps(old))
     changes = {}
@@ -228,40 +232,48 @@ def _install(root, selections, variant='debian'):
     serialized = {name: None if item is None else dict(data=base64.b64encode(item[0]).decode(), mode=item[1]) for name,item in saved.items()}
     intended = {name: None if item is None else digest(item[0]) for name,item in operations.items()}
     new_lock = (json.dumps(lock, indent=2, sort_keys=True) + '\n').encode()
+    staging_name = 'components-staging-' + uuid.uuid4().hex
     fd = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd,'w') as stream:
-        json.dump(dict(files=serialized, intended=intended,
+        json.dump(dict(files=serialized, intended=intended, staging=staging_name,
                        lock_before=None if lock_before is None else base64.b64encode(lock_before).decode(),
                        lock_after=digest(new_lock)),stream)
         stream.flush(); os.fsync(stream.fileno())
+    staging = root / '.local' / staging_name
     try:
+        staging.mkdir(mode=0o700)
         for name, item in operations.items():
             path = root / name
             if item is None:
                 path.unlink()
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(item[0]); path.chmod(0o755 if item[1] == '100755' else 0o644)
-        temp = root / (LOCK + '.tmp')
-        if temp.exists() or temp.is_symlink():
-            raise ValueError('Component transaction temporary path exists')
-        temp.write_bytes(new_lock); temp.replace(lock_path)
+                atomic_write(path, item[0], 0o755 if item[1] == '100755' else 0o644, staging)
+        atomic_write(lock_path, new_lock, 0o644, staging)
         journal.unlink()
+        shutil.rmtree(staging)
     except BaseException:
-        for name, item in saved.items():
-            path = root / name
-            if item is None:
-                path.unlink(missing_ok=True)
-            else:
-                path.write_bytes(item[0]); path.chmod(item[1])
-        if lock_before is None:
-            lock_path.unlink(missing_ok=True)
-        else:
-            lock_path.write_bytes(lock_before)
-        (root / (LOCK + '.tmp')).unlink(missing_ok=True)
-        journal.unlink(missing_ok=True)
+        # The same durable recovery path handles exceptions and killed writers.
+        _recover(root)
         raise
     return lock
+
+
+def atomic_write(path, data, mode, staging):
+    """Partial writes stay in private staging; published imports are old or new."""
+    temporary = staging / uuid.uuid4().hex
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.close(fd)
+    temporary.write_bytes(data)
+    temporary.chmod(mode)
+    with temporary.open('rb') as stream:
+        os.fsync(stream.fileno())
+    temporary.replace(path)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def _recover(root):
@@ -288,19 +300,28 @@ def _recover(root):
         actual = digest(path.read_bytes()) if path.exists() else None
         if actual not in allowed:
             raise ValueError('Foreign file change blocks transaction recovery: ' + name)
+    staging_name = saved.get('staging')
+    if not isinstance(staging_name,str) or not re.fullmatch('components-staging-[0-9a-f]{32}',staging_name):
+        raise ValueError('Invalid component recovery staging ownership')
+    staging = root / '.local' / staging_name
+    if staging.is_symlink():
+        raise ValueError('Recovery staging may not be a symlink')
+    staging.mkdir(mode=0o700,exist_ok=True)
     for name,item in saved['files'].items():
         path = root / name
         if item is None:
             path.unlink(missing_ok=True)
         else:
-            path.parent.mkdir(parents=True,exist_ok=True)
-            path.write_bytes(base64.b64decode(item['data'])); path.chmod(item['mode'])
+            data = base64.b64decode(item['data'])
+            if not path.exists() or path.read_bytes()!=data or path.stat().st_mode & 0o777 != item['mode']:
+                path.parent.mkdir(parents=True,exist_ok=True)
+                atomic_write(path,data,item['mode'],staging)
     if before is None:
         current_lock.unlink(missing_ok=True)
-    else:
-        current_lock.write_bytes(before)
-    (root / (LOCK + '.tmp')).unlink(missing_ok=True)
+    elif not current_lock.exists() or current_lock.read_bytes()!=before:
+        atomic_write(current_lock,before,0o644,staging)
     journal.unlink()
+    shutil.rmtree(staging)
 
 
 @contextmanager

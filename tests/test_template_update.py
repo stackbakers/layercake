@@ -80,6 +80,17 @@ class TemplateUpdateTests(unittest.TestCase):
             self.assertEqual(result['legacy_commit'],base);self.assertEqual(contents(legacy),before)
             self.assertFalse((legacy/'.copier-answers.yml').exists());self.assertFalse((legacy/'.devenv.json').exists())
 
+    def test_unchanged_owned_symlink_and_gitlink_survive_review(self):
+        link=self.project/'project/link';link.symlink_to('/nonexistent/foreign/target')
+        module=self.project/'project/module';module.mkdir();git(module,'init','-q');(module/'file').write_text('one');commit(module,'module one');oid=git(module,'rev-parse','HEAD')
+        git(self.project,'update-index','--add','--cacheinfo','160000',oid,'project/module');commit(self.project,'owned link and module')
+        state=self.plan();self.start(state);self.assertEqual(check.inspect(state,ready=True)['metadata_state'],'target')
+        link.unlink();link.symlink_to('/another/foreign/target')
+        with self.assertRaisesRegex(ValueError,'project-owned'):check.inspect(state,ready=True)
+        link.unlink();link.symlink_to('/nonexistent/foreign/target')
+        (module/'file').write_text('two');commit(module,'module two')
+        with self.assertRaisesRegex(ValueError,'submodule'):check.inspect(state,ready=True)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(dir=self.root, prefix='case-')
         self.addCleanup(temporary.cleanup)

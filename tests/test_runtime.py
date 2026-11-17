@@ -78,3 +78,25 @@ class RuntimeTests(unittest.TestCase):
         with patch.dict(m.os.environ,dict(os.environ,COMPOSE_PROJECT_NAME='unrelated-parent'),clear=True):
             _,files,env,_=m.runtime()
         overlay=json.loads(Path(files[-1]).read_text());self.assertEqual(overlay['services']['dev']['container_name'],'sandbox-fixture');self.assertEqual(env['COMPOSE_PROJECT_NAME'],'sandbox-fixture')
+    def test_public_shell_and_tmux_apply_project_interactive_rules(self):
+        import sys
+        (self.root/'project').mkdir();(self.root/'project/interactive-env.json').write_text(json.dumps({'TERM':{'mode':'value','value':'project-term'},'DISPLAY':{'mode':'disabled'}}))
+        for action in ['shell','tmux']:
+            with patch.object(sys,'argv',['dev-container.py',action]),patch.dict(os.environ,{'TZ':'UTC','TERM':'host-term','VTE_VERSION':'fixture'},clear=True),patch.object(m,'compose',return_value=subprocess.CompletedProcess([],0)) as compose:
+                self.assertEqual(m.main(),0)
+            args=compose.call_args.args[0]
+            for value in ['TZ=UTC','TERM=project-term','VTE_VERSION=fixture','COLORTERM=truecolor']:self.assertIn(value,args)
+            self.assertFalse(any(arg.startswith('DISPLAY=') for arg in args));self.assertIn('/bin/sh' if action=='shell' else 'tmux',args)
+    def test_public_sandbox_up_prepares_state_and_holds_replacement_lock(self):
+        import sys,fcntl
+        self.doc.update(mode='sandbox',project_name='isolated');self.write_doc()
+        module=self.root/'infra/compat/engine.py';module.parent.mkdir(parents=True)
+        module.write_text('import fcntl\nfrom pathlib import Path\ndef up(recreate):\n p=ROOT/".local/dev-container"\n assert p.is_dir()\n with (p/"lock").open("a") as held:\n  try: fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)\n  except BlockingIOError: pass\n  else: raise AssertionError("lifecycle lock not held")\n (p/"called").touch()\n')
+        with patch.object(sys,'argv',['dev-container.py','up']),patch.object(m,'compose',return_value=subprocess.CompletedProcess([],0)):
+            self.assertEqual(m.main(),0)
+        directory=self.root/'.local/dev-container';self.assertTrue((directory/'called').exists());(directory/'called').unlink()
+        with (directory/'lock').open('a') as held:
+            fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with patch.object(sys,'argv',['dev-container.py','up']),patch.object(m,'compose',return_value=subprocess.CompletedProcess([],0)):
+                with self.assertRaises(SystemExit):m.main()
+        self.assertFalse((directory/'called').exists())

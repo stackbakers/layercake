@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import stat
 import sys
 import tempfile
 from urllib.parse import urlsplit
@@ -166,6 +167,42 @@ def ownership_tree(root, ref='HEAD'):
             result[name] = info.decode()
     return result
 
+
+
+def verify_owned_worktree(root, snapshot):
+    index = {}
+    entries = subprocess.run(['git','-C',str(root),'ls-files','--stage','-z'],check=True,capture_output=True).stdout.split(b'\0')
+    for entry in filter(None,entries):
+        info, raw_name = entry.split(b'\t',1)
+        mode,oid,stage = info.decode().split();name=raw_name.decode()
+        if protected(name) and stage=='0':
+            index[name]=mode+' '+('commit' if mode=='160000' else 'blob')+' '+oid
+    if index != snapshot:
+        raise ValueError('Template update changed project-owned/imported index entries')
+    for name,info in snapshot.items():
+        mode,kind,oid=info.split();path=root/name
+        parent=path.parent
+        while parent!=root:
+            if parent.is_symlink():raise ValueError('Changed project-owned parent link: '+name)
+            parent=parent.parent
+        if mode=='160000':
+            if path.is_symlink() or path.exists() and not path.is_dir():
+                raise ValueError('Changed project-owned submodule type: '+name)
+            if (path/'.git').exists():
+                if Path(git(path,'rev-parse','--show-toplevel')).resolve()!=path.resolve() or git(path,'rev-parse','HEAD')!=oid:
+                    raise ValueError('Changed project-owned submodule commit: '+name)
+            elif path.exists() and any(path.iterdir()):
+                raise ValueError('Changed project-owned submodule worktree: '+name)
+            continue
+        if mode=='120000':
+            if not path.is_symlink():raise ValueError('Changed project-owned link type: '+name)
+            result=subprocess.run(['git','-C',str(root),'hash-object','--stdin'],input=os.fsencode(os.readlink(path)),check=True,capture_output=True)
+            actual=result.stdout.decode().strip()
+        else:
+            if path.is_symlink() or not path.is_file() or bool(path.stat().st_mode & 0o111)!=(mode=='100755'):
+                raise ValueError('Changed project-owned file type/mode: '+name)
+            actual=git(root,'hash-object','--',name)
+        if actual!=oid:raise ValueError('Template update changed project-owned/imported file: '+name)
 
 def check_imports(root):
     path = root / '.components.lock.json'
@@ -390,10 +427,7 @@ def inspect(state, ready=False):
             if integrated and actual != snapshot:
                 raise ValueError('Template update changed project-owned/imported files')
             if not integrated:
-                for name, info in snapshot.items():
-                    path = root / name
-                    if not path.is_file() or path.is_symlink() or git(root, 'hash-object', '--', name) != info.split()[2]:
-                        raise ValueError('Template update changed project-owned/imported file: ' + name)
+                verify_owned_worktree(root,snapshot)
         if conflicts or suspicious:
             raise ValueError('Ungelöste Konflikte: Index, Konfliktmarker oder .rej prüfen.')
         if pair != target:

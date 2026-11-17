@@ -36,7 +36,7 @@ services:
     working_dir: /workspace
     environment:
       HOME: {{ container_home | to_json }}
-      COMPOSE_PROJECT_NAME: {{ project_name | to_json }}
+      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:?Explicit project name required}
     env_file:
       - path: secrets.env
         required: false

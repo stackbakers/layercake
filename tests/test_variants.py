@@ -19,6 +19,11 @@ class VariantTests(unittest.TestCase):
         project=self.root/('project-'+variant)
         release.create_output('generate',str(self.source),'v1.0.0','fixture-'+variant,project,variant=variant,**kwargs)
         return project
+    def test_local_project_name_is_forwarded_to_container_namespace(self):
+        project=self.generate();(project/'.env').write_text('COMPOSE_PROJECT_NAME=renamed-project\n')
+        script="import importlib.util,json; s=importlib.util.spec_from_file_location('runtime','infra/dev-container.py'); m=importlib.util.module_from_spec(s);s.loader.exec_module(m); c,n=m.configuration();print(json.dumps([c['name'],c['services'][n]['environment']['COMPOSE_PROJECT_NAME']]))"
+        result=subprocess.run([sys.executable,'-c',script],cwd=project,capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stderr);self.assertEqual(json.loads(result.stdout),['renamed-project','renamed-project'])
     def test_default_debian_alpine_custom_and_invalid_inputs(self):
         for variant in ('debian','alpine','custom'):
             project=self.generate(variant,custom_image='alpine:3.22' if variant=='custom' else '')

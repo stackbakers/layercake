@@ -71,7 +71,7 @@ class ComponentsTests(unittest.TestCase):
         selection=dict(self.selection,ref=git(self.source,'rev-parse','HEAD'))
         original=Path.replace
         def fail(path,target):
-            if path.name==m.LOCK+'.tmp':raise OSError('synthetic interrupted commit')
+            if Path(target).name==m.LOCK:raise OSError('synthetic interrupted commit')
             return original(path,target)
         with patch.object(Path,'replace',fail):
             with self.assertRaises(OSError):self.install(selection)
@@ -88,12 +88,41 @@ spec=importlib.util.spec_from_file_location('component_update',sys.argv[1]);m=im
 original=Path.write_bytes
 def interrupted(path,data):
     result=original(path,data)
-    if path.name=='SKILL.md':os._exit(91)
+    if path.parent.name.startswith('components-staging-'):os._exit(91)
     return result
 Path.write_bytes=interrupted
 m.install(Path(sys.argv[2]),[json.loads(sys.argv[3])])
 '''
         result=subprocess.run([sys.executable,'-c',script,str(REPO/'template/infra/components.py'),str(self.project),json.dumps(selection)])
-        self.assertEqual(result.returncode,91);self.assertTrue((self.project/'.local/components-transaction.json').is_file())
+        self.assertEqual(result.returncode,91);self.assertEqual((self.project/'.agents/skills/demo/SKILL.md').read_text(),'revision one');self.assertTrue((self.project/'.local/components-transaction.json').is_file())
         self.install(selection);m.verify(self.project)
         self.assertEqual((self.project/'.agents/skills/demo/SKILL.md').read_text(),'two');self.assertFalse((self.project/'.local/components-transaction.json').exists())
+    def test_foreign_lock_temporary_file_and_link_are_preserved(self):
+        self.install();temporary=self.project/(m.LOCK+'.tmp')
+        for symlink in [False,True]:
+            target=self.root/'foreign';target.write_text('foreign owned')
+            if symlink:temporary.symlink_to(target)
+            else:temporary.write_text('foreign owned');temporary.chmod(0o444)
+            before=temporary.lstat().st_mode
+            with self.assertRaisesRegex(ValueError,'preserving'):self.install()
+            self.assertEqual(temporary.lstat().st_mode,before);self.assertEqual(target.read_text(),'foreign owned')
+            self.assertEqual(temporary.is_symlink(),symlink);self.assertEqual(temporary.read_text(),'foreign owned');temporary.unlink()
+    def test_kill_during_partial_staged_write_keeps_import_recoverable(self):
+        import subprocess,sys
+        self.install();(self.source/'skills/demo/SKILL.md').write_text('second revision payload');commit(self.source,'two')
+        selection=dict(self.selection,ref=git(self.source,'rev-parse','HEAD'))
+        script='''import importlib.util,json,os,sys
+from pathlib import Path
+spec=importlib.util.spec_from_file_location('component_update',sys.argv[1]);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+original=Path.write_bytes
+def interrupted(path,data):
+    if path.parent.name.startswith('components-staging-'):
+        original(path,data[:max(1,len(data)//2)]);os._exit(92)
+    return original(path,data)
+Path.write_bytes=interrupted
+m.install(Path(sys.argv[2]),[json.loads(sys.argv[3])])
+'''
+        result=subprocess.run([sys.executable,'-c',script,str(REPO/'template/infra/components.py'),str(self.project),json.dumps(selection)])
+        self.assertEqual(result.returncode,92);self.assertEqual((self.project/'.agents/skills/demo/SKILL.md').read_text(),'revision one')
+        self.assertTrue((self.project/'.local/components-transaction.json').exists());self.install(selection);m.verify(self.project)
+        self.assertEqual((self.project/'.agents/skills/demo/SKILL.md').read_text(),'second revision payload')

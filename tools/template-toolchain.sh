@@ -26,6 +26,16 @@ resolve_git_path() {
     esac
     (CDPATH= cd -- "$metadata_path" && pwd -P)
 }
+prepare_ssh() {
+                [ -n "${SSH_AUTH_SOCK:-}" ] && [ -S "$SSH_AUTH_SOCK" ] ||
+                    fail 'SSH-Quelle benötigt einen laufenden SSH-Agenten mit gültigem SSH_AUTH_SOCK'
+                ssh_agent_parent=$(CDPATH= cd -- "$(dirname -- "$SSH_AUTH_SOCK")" && pwd -P)
+                ssh_agent=$ssh_agent_parent/$(basename -- "$SSH_AUTH_SOCK")
+                [ -n "${HOME:-}" ] && [ -f "$HOME/.ssh/known_hosts" ] && [ -r "$HOME/.ssh/known_hosts" ] ||
+                    fail 'SSH-Quelle benötigt eine lesbare $HOME/.ssh/known_hosts; Host-Schlüssel zuerst auf dem Host prüfen und bestätigen'
+                ssh_hosts_parent=$(CDPATH= cd -- "$HOME/.ssh" && pwd -P)
+                ssh_known_hosts=$ssh_hosts_parent/known_hosts
+}
 case "$operation" in
     generate|release)
         case "${VARIANT:-debian}" in debian|alpine) ;; custom) [ -n "${CUSTOM_IMAGE:-}" ] || fail 'Custom requires CUSTOM_IMAGE' ;; *) fail 'Unknown VARIANT; choose debian, alpine or custom' ;; esac
@@ -41,20 +51,11 @@ case "$operation" in
         source=${SOURCE:-$checkout}
         # A URL is passed intact to Git; local sources must already exist.
         case "$source" in
-            *://*|git@*:*) local_source= ;;
+            *://*|*@*:*) local_source= ;;
             *) source=$(CDPATH= cd -- "$source" && pwd -P) || fail 'Lokale Quelle fehlt'; local_source=$source ;;
         esac
         case "$source" in
-            ssh://*|git+ssh://*|git@*:*)
-                [ -n "${SSH_AUTH_SOCK:-}" ] && [ -S "$SSH_AUTH_SOCK" ] ||
-                    fail 'SSH-Quelle benötigt einen laufenden SSH-Agenten mit gültigem SSH_AUTH_SOCK'
-                ssh_agent_parent=$(CDPATH= cd -- "$(dirname -- "$SSH_AUTH_SOCK")" && pwd -P)
-                ssh_agent=$ssh_agent_parent/$(basename -- "$SSH_AUTH_SOCK")
-                [ -n "${HOME:-}" ] && [ -f "$HOME/.ssh/known_hosts" ] && [ -r "$HOME/.ssh/known_hosts" ] ||
-                    fail 'SSH-Quelle benötigt eine lesbare $HOME/.ssh/known_hosts; Host-Schlüssel zuerst auf dem Host prüfen und bestätigen'
-                ssh_hosts_parent=$(CDPATH= cd -- "$HOME/.ssh" && pwd -P)
-                ssh_known_hosts=$ssh_hosts_parent/known_hosts
-                ;;
+            ssh://*|git+ssh://*|*@*:*) prepare_ssh ;;
         esac
         if [ -n "$local_source" ]; then
             if [ -f "$source/.git" ]; then
@@ -113,6 +114,21 @@ mount_spec() {
     target=$(printf '%s' "${3:-$1}" | sed 's/"/""/g')
     printf 'type=bind,"source=%s","target=%s"%s' "$escaped" "$target" "$2"
 }
+if { [ "$operation" = generate ] || [ "$operation" = release ]; } && [ -n "${COMPONENTS:-}" ]; then
+    [ -f "$COMPONENTS" ] || fail 'COMPONENTS JSON file missing'
+    case "$COMPONENTS" in /*) ;; *) fail 'COMPONENTS must be an absolute JSON path' ;; esac
+    component_transport=$(docker run --rm --user "$(id -u):$(id -g)" \
+        --mount "$(mount_spec "$COMPONENTS" ',readonly' /component-selections.json)" \
+        "$image" python -c 'import json,re
+try:
+    selections=json.load(open("/component-selections.json"))
+    sources=[item["source"] for item in selections]
+    assert all(isinstance(source,str) for source in sources)
+    print("ssh" if any((source.startswith(("ssh://","git+ssh://")) or re.match(r"^[^/@:\s]+@[^/:\s]+:",source)) for source in sources) else "plain")
+except Exception:
+    raise SystemExit("Invalid COMPONENTS selection")') || fail 'Component transport validation failed'
+    case "$component_transport" in ssh) [ -n "$ssh_agent" ] || prepare_ssh ;; plain) ;; *) fail 'Invalid component transport result' ;; esac
+fi
 case "$operation" in
     generate|release)
         set -- python "$checkout/tools/template-release.py" "$operation" \
