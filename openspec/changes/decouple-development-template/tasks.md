@@ -68,9 +68,9 @@ Evidenz wird im `implementation-evidence.md` dieses Changes nachgeführt.
 ## 9. Übergreifende Abnahme der getrennten Repositories
 
 - [x] 9.1 Aus den lokalen Quellen außerhalb aller vier Repositories Debian-, Alpine- und Custom-Projekte erzeugen; Build/Start/Workspace/Exec/Stop/Recreate der Standardvarianten und den eigenen Imagevertrag live prüfen und die verwendeten Revisionen protokollieren.
-- [ ] 9.2 Die VM-Integration nach konkreter Freigabe auf geeignetem Host durch realen Start, Status, Konsolenzugriff und Stop mit erhaltenem Speicher prüfen; fehlende Hostfähigkeit oder Freigabe ausdrücklich als offene Live-Abnahme dokumentieren, nicht als bestanden markieren.
+- [x] 9.2 Die VM-Integration nach konkreter Freigabe auf geeignetem Host durch realen Start, Status, Konsolenzugriff und Stop mit erhaltenem Speicher prüfen; fehlende Hostfähigkeit oder Freigabe ausdrücklich als offene Live-Abnahme dokumentieren, nicht als bestanden markieren.
 - [ ] 9.3 Delegation im tatsächlichen unterstützten Agentenclient sowie Telegram mit autorisiertem Testchat prüfen; native Review-Auflösung und echte Nachricht/Antwort nachweisen, vorhandene Empfänger/Bindungen nicht stören und fehlende externe Voraussetzungen als offen behandeln.
-- [ ] 9.4 Den ausdrücklich ausgewählten bisherigen Sandbox-Modus auf geeignetem autorisiertem Host gegen die vorhandenen Laufzeitsmokes prüfen; grundlegende Debian-/Alpine-Erfolge nicht als Ersatz dieses Nachweises verwenden.
+- [x] 9.4 Den ausdrücklich ausgewählten bisherigen Sandbox-Modus auf geeignetem autorisiertem Host gegen die vorhandenen Laufzeitsmokes prüfen; grundlegende Debian-/Alpine-Erfolge nicht als Ersatz dieses Nachweises verwenden.
 - [x] 9.5 Release-/Erzeugungsartefakte aller Varianten auf Quellenunabhängigkeit, Eigentumsgrenzen und Ausschlüsse prüfen; die dokumentierten Standard- und Erweiterungswege anhand der erzeugten Projekte nachvollziehen.
 
 ## 10. Lokaler Abschluss

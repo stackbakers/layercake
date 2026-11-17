@@ -148,3 +148,63 @@ Operatorprüfungen 9.2–9.4, unabhängiger Review und Abschlusstags sind weiter
 bewusst offen. Kein Push, keine Registryveröffentlichung, keine Migration einer
 bestehenden laufenden Nutzerumgebung. Die allgemeinen Testcontainer wurden ohne
 Löschen ihrer persistenten Homevolumes gestoppt/down genommen.
+
+## Unabhängiges Review 1 und gemeinsame Reparaturrunde
+
+Das unabhängige Review identifizierte acht Befunde. Sie wurden gemeinsam
+korrigiert; die abschließende Bestätigung erfolgt durch ein frisches Review.
+
+1. Öffentlicher Sandboxstart legt seinen privaten Checkpointbereich an und hält
+   den Lifecycle-Lock während der vollständigen Engine-Erstellung/Prüfung.
+   Regression und reale Parallel-Lock-/frische Startprüfung erfolgreich.
+2. Vorbestehende `.components.lock.json.tmp` (Datei oder Symlink) wird vor dem
+   Schreiben als Kollision gemeldet und byte-/modusgleich erhalten.
+3. Imports/Lock werden aus journalgebundener privater Stagingfläche atomar
+   ersetzt. SIGKILL während nur teilweise geschriebenem Staginginhalt lässt
+   den importierten Zielstand vollständig erhalten; Journal-Recovery und erneutes
+   Update erfolgreich. Auch vollständiger Write vor Replace und Fehlerrollback
+   geprüft. Keine fremden temporären Dateien werden gelöscht.
+4. Eigentumssnapshot prüft reguläre Dateien, Symlinkblobs und Gitlinks nach
+   Git-Dateityp. Unveränderte externe/dangling Symlinkziele werden nicht gelesen;
+   unveränderte Module akzeptiert und geänderte Links/Modulcommits abgewiesen.
+5. Container erhält den tatsächlich lokal gewählten Compose-Projektnamen.
+   Reale Umbenennung in .env ergibt konsistente Container-/Skill-Namespacewerte.
+6. Öffentliche shell/tmux-Aufrufe verwenden die bestehenden konfigurierbaren
+   Terminalregeln; TERM/TZ/COLORTERM und Projekt-Overrides gezielt und real geprüft.
+7. Containerisierter Einstieg prüft auch sämtliche COMPONENTS-Transportquellen,
+   bevor er bei Bedarf Agent und gepinnte known_hosts readonly weitergibt.
+   Reale lokale Templatequelle plus SSH-Skillquelle erfolgreich: dedizierter
+   neuer Testagent/-schlüssel, eigener SSH-Gitserver ohne Hostport, exakter
+   Importcommit 176a699547cff7031f96c83603b820f198f5d87f und Dateihashes bestätigt.
+   Keine bestehende SSH-Identität verwendet; eigener Agent/Server entfernt.
+8. Persönliche Quellvorbereitung erhält Git-Modus100755; vorbereiteter Helper
+   wird im Regressiontest direkt erfolgreich ausgeführt.
+
+Reparaturcommits: template ecb7d05c8cca6e6861791bbd4b484e3dbfba1c40;
+personal 4f5fdd54d039e0140630d1a8266f845a72f38fba. Tools f0daf38 und Skills176a699
+unverändert. 150 Tests erfolgreich (4 Hosttests separat zuvor real grün),
+45 gezielte Regressionen sowie nach Erweiterung der SCP-Transporterkennung
+23 Runnerchecks erfolgreich; personal3 Tests erfolgreich. Tatsächliche öffentliche
+Shell/tmux-/Namespaceprobe und vollständiger Sandbox-Smoke erfolgreich.
+
+### Gebündelte Operatorabnahmen
+
+- 9.2 bestanden: eigener VM-Container decouple2-debian-vm-partition-acceptance,
+  gepinntes qemux/qemu7.50-Image, 2 CPUs/1G RAM/8G sparse Disk, KVM/TUN und
+  ausschließlich NET_ADMIN, Hostport127.0.0.1:18066. Alpine3.24.4 bis Gastkernel/
+  serieller Konsole gebootet. Tatsächlicher Host-Loopbackzugriff: HTTP200,
+  WebSocket101, RFB003.008 bis ServerInit1280×800. Anschließend gestoppt; eigenes
+  persistentes Volume decouple2-debian-vm-partition-acceptance_storage samt
+  künstlichem Marker anschließend read-only nachgewiesen. Kein Gast-OS installiert.
+- 9.4 bestanden nach Reparatur: frischer isolierter Sandboxstart, aktives
+  AppArmorprofil devenv-agent-delivery-v1 (enforce), realer Filesystem-Sandboxsmoke,
+  zweiter Lifecycle bei gehaltenem Lock abgewiesen, Stop/Start erfolgreich,
+  zuletzt Stop/Down ohne Volumenlöschung. Keine Hostprofiländerung und kein Fallback.
+- 9.3 bleibt offen: native Delegation/Review wurde tatsächlich genutzt und
+  Telegram-Statusmeldungen wurden zugestellt; eine echte autorisierte Testantwort
+  über den Rückweg fehlt bislang. Keine erfundene Nachricht oder neue Bindung.
+
+Produktrepositories nach Reparatur CLEAN, WRITEFREEZE für Review2. Keine Tags,
+kein Push, keine Registryveröffentlichung. Bestehende Nutzerumgebungen unverändert.
+Eigene gestoppte VM/Storage und getrennte Test-Homevolumes bleiben zur Prüfung
+bewusst erhalten; alle eigenen SSH-/Konsolen-Prüfcontainer sind entfernt.
