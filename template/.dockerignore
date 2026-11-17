@@ -1,0 +1,9 @@
+.git
+.env
+.env.*
+secrets.env
+.local
+.agent-delivery
+**/__pycache__
+**/*.pyc
+compose.override.yaml

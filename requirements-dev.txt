@@ -1,0 +1,2 @@
+# Tested generator and update tool; keep copier.yml and release tooling in sync.
+copier==9.19.1

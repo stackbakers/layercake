@@ -1,0 +1,52 @@
+name: {{ project_name }}
+services:
+{% if variant != 'custom' %}
+  tools:
+    image: {{ project_name }}-tools:local
+    profiles: [build]
+    build:
+      context: .vendor/tools
+      dockerfile: Dockerfile.{{ variant }}
+{% if personal_enabled %}
+  personal:
+    image: {{ project_name }}-personal:local
+    profiles: [build]
+    build:
+      context: .vendor/personal
+      additional_contexts:
+        tools: service:tools
+{% endif %}
+{% endif %}
+  dev:
+    image: {% if variant == 'custom' %}{{ custom_image | to_json }}{% else %}{{ project_name }}-dev:local{% endif %}
+{% if variant != 'custom' or custom_build %}
+    build:
+      context: .
+      dockerfile: Dockerfile
+{% if variant != 'custom' %}
+      additional_contexts:
+        base: service:{% if personal_enabled %}personal{% else %}tools{% endif %}
+      args:
+        HOST_UID: ${HOST_UID:-1000}
+        HOST_GID: ${HOST_GID:-1000}
+        INTEGRATION_PACKAGES: ${INTEGRATION_PACKAGES:-}
+{% endif %}
+{% endif %}
+    user: {% if variant == 'custom' %}{{ custom_user | to_json }}{% else %}"${HOST_UID:-1000}:${HOST_GID:-1000}"{% endif %}
+    working_dir: /workspace
+    environment:
+      HOME: {{ container_home | to_json }}
+      COMPOSE_PROJECT_NAME: {{ project_name | to_json }}
+    env_file:
+      - path: secrets.env
+        required: false
+        format: raw
+    volumes:
+      - home:{{ container_home }}
+      - type: bind
+        source: ${WORKSPACE_SOURCE:-.}
+        target: /workspace
+    init: true
+    command: {{ container_command | to_json }}
+volumes:
+  home:

@@ -1,0 +1,78 @@
+_devenv_interface: 1
+_min_copier_version: "9.19.1"
+_subdirectory: template
+_answers_file: .copier-answers.yml
+_templates_suffix: .jinja
+# With a subdirectory Copier has no default exclusions. Never ship local state.
+_exclude:
+  - .git
+  - .local
+  - .venv
+  - .agent-delivery
+  - node_modules
+  - __pycache__
+  - "*.py[co]"
+  - .DS_Store
+  - secrets.env
+  - compose.override.yaml
+  - .env
+  - .env.*
+  - "!.env.example"
+  - "!.env.example.jinja"
+  - /dist
+  - /build
+  - /tests
+  - /openspec
+
+project_name:
+  type: str
+  help: "Compose-Projektname: Kleinbuchstaben, Ziffern, _ und -; Beginn mit Buchstabe oder Ziffer."
+  validator: >-
+    {% if not (project_name | regex_search('^[a-z0-9][a-z0-9_-]*$')) or '\n' in project_name %}
+    Ungültiger Projektname: erwartet [a-z0-9][a-z0-9_-]*, ohne Pfadtrenner oder Leerzeichen.
+    {% endif %}
+
+_skip_if_exists:
+  - compose.yaml
+  - Dockerfile
+  - project.mk
+  - project/**
+  - .devenv.json
+  - .vendor/**
+  - .components.lock.json
+  - .agents/skills/commit/**
+  - .agents/skills/delegate-change/**
+  - .agents/skills/provision-vm/**
+  - .claude/**
+
+variant:
+  type: str
+  default: debian
+  choices: [debian, alpine, custom]
+container_shell:
+  type: str
+  default: /bin/bash
+  validator: "{% if not container_shell.startswith('/') or '\n' in container_shell %}Use an absolute executable shell path{% endif %}"
+container_home:
+  type: str
+  default: /home/dev
+  validator: "{% if not (container_home | regex_search('^/[a-zA-Z0-9/_-]+$')) or container_home == '/' %}Use an absolute dedicated home path{% endif %}"
+container_command:
+  type: json
+  default: '["sleep", "infinity"]'
+custom_image:
+  type: str
+  default: ''
+  when: "{{ variant == 'custom' }}"
+  validator: "{% if variant == 'custom' and not (custom_image | regex_search('^[a-zA-Z0-9][a-zA-Z0-9/_.:@-]*$')) %}Custom requires an explicit image{% endif %}"
+custom_user:
+  type: str
+  default: '1000:1000'
+  when: "{{ variant == 'custom' }}"
+custom_build:
+  type: bool
+  default: false
+  when: "{{ variant == 'custom' }}"
+personal_enabled:
+  type: bool
+  default: false
