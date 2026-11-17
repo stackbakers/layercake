@@ -126,3 +126,75 @@ m.install(Path(sys.argv[2]),[json.loads(sys.argv[3])])
         self.assertEqual(result.returncode,92);self.assertEqual((self.project/'.agents/skills/demo/SKILL.md').read_text(),'revision one')
         self.assertTrue((self.project/'.local/components-transaction.json').exists());self.install(selection);m.verify(self.project)
         self.assertEqual((self.project/'.agents/skills/demo/SKILL.md').read_text(),'second revision payload')
+    def test_sigkill_during_journal_write_leaves_imports_and_retry_intact(self):
+        import signal,subprocess,sys
+        self.install()
+        before={k:(v,(self.project/k).stat().st_mode) for k,v in contents(self.project).items() if not k.startswith('.local/')}
+        (self.source/'skills/demo/SKILL.md').write_text('second revision payload');commit(self.source,'two')
+        selection=dict(self.selection,ref=git(self.source,'rev-parse','HEAD'))
+        script='''import importlib.util,json,os,signal,sys
+from pathlib import Path
+spec=importlib.util.spec_from_file_location('component_update',sys.argv[1]);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+def interrupted(document,stream):
+    stream.write('{"files":');stream.flush();os.fsync(stream.fileno())
+    os.kill(os.getpid(),signal.SIGKILL)
+m.json.dump=interrupted
+m.install(Path(sys.argv[2]),[json.loads(sys.argv[3])])
+'''
+        result=subprocess.run([sys.executable,'-c',script,str(REPO/'template/infra/components.py'),str(self.project),json.dumps(selection)])
+        self.assertEqual(result.returncode,-signal.SIGKILL)
+        self.assertEqual({k:(v,(self.project/k).stat().st_mode) for k,v in contents(self.project).items() if not k.startswith('.local/')},before)
+        self.assertFalse((self.project/'.local/components-transaction.json').exists())
+        private=list((self.project/'.local').glob('components-staging-*/journal.json'))
+        self.assertEqual(len(private),1);self.assertEqual(private[0].read_text(),'{"files":')
+        m.recover(self.project);m.verify(self.project)
+        self.install(selection);m.verify(self.project)
+        self.assertEqual((self.project/'.agents/skills/demo/SKILL.md').read_text(),'second revision payload')
+        self.assertEqual(private[0].read_text(),'{"files":')
+    def test_sigkill_recovery_rejects_foreign_modes_before_any_restoration(self):
+        import signal,subprocess,sys
+        second=self.source/'skills/demo/helper';second.write_text('old helper')
+        self.manifest['files'].append('skills/demo/helper');self.save_manifest()
+        self.selection['ref']=git(self.source,'rev-parse','HEAD');self.install()
+        first=self.source/'skills/demo/SKILL.md';first.write_text('new skill');first.chmod(0o755)
+        second.write_text('new helper');commit(self.source,'two')
+        selection=dict(self.selection,ref=git(self.source,'rev-parse','HEAD'))
+        script='''import importlib.util,json,os,signal,sys
+from pathlib import Path
+spec=importlib.util.spec_from_file_location('component_update',sys.argv[1]);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+original=m.atomic_write
+remaining=int(sys.argv[4])
+def interrupted(*args):
+    global remaining
+    if remaining==0:os.kill(os.getpid(),signal.SIGKILL)
+    remaining-=1
+    return original(*args)
+m.atomic_write=interrupted
+m.install(Path(sys.argv[2]),[json.loads(sys.argv[3])])
+'''
+        for completed in (0,1):
+            with self.subTest(completed_replacements=completed):
+                result=subprocess.run([sys.executable,'-c',script,str(REPO/'template/infra/components.py'),str(self.project),json.dumps(selection),str(completed)])
+                self.assertEqual(result.returncode,-signal.SIGKILL)
+                helper=self.project/'.agents/skills/demo/helper';helper.chmod(0o600)
+                journal=self.project/'.local/components-transaction.json';journal_before=journal.read_bytes()
+                before={k:(v,(self.project/k).stat().st_mode) for k,v in contents(self.project).items() if not k.startswith('.local/')}
+                for operation in (lambda:m.recover(self.project),lambda:self.install(selection)):
+                    with self.assertRaisesRegex(ValueError,'Foreign file change'):operation()
+                    self.assertEqual({k:(v,(self.project/k).stat().st_mode) for k,v in contents(self.project).items() if not k.startswith('.local/')},before)
+                    self.assertEqual(journal.read_bytes(),journal_before)
+                    self.assertEqual(helper.stat().st_mode & 0o777,0o600)
+                helper.chmod(0o644);m.recover(self.project);m.verify(self.project)
+                self.assertEqual((self.project/'.agents/skills/demo/SKILL.md').read_text(),'revision one')
+                self.assertFalse(journal.exists())
+        self.install(selection);m.verify(self.project)
+        self.assertEqual((self.project/'.agents/skills/demo/SKILL.md').stat().st_mode & 0o777,0o755)
+    def test_journal_staging_collision_preserves_foreign_directory(self):
+        from types import SimpleNamespace
+        self.install();staging=self.project/'.local'/('components-staging-'+'a'*32)
+        staging.mkdir();marker=staging/'journal.json';marker.write_text('foreign');marker.chmod(0o400)
+        before=marker.stat().st_mode
+        with patch.object(m.uuid,'uuid4',return_value=SimpleNamespace(hex='a'*32)):
+            with self.assertRaises(FileExistsError):self.install()
+        self.assertEqual(marker.read_text(),'foreign');self.assertEqual(marker.stat().st_mode,before)
+        self.assertFalse((self.project/'.local/components-transaction.json').exists());m.verify(self.project)

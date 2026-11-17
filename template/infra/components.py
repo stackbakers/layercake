@@ -10,6 +10,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import uuid
@@ -223,25 +224,35 @@ def _install(root, selections, variant='debian'):
         operations.update(files)
     for name in operations:
         protected_path(root, name)
-    saved = {name: ((root / name).read_bytes(), (root / name).stat().st_mode & 0o777) if (root / name).exists() else None for name in operations}
+    saved = {name: ((root / name).read_bytes(), stat.S_IMODE((root / name).stat().st_mode)) if (root / name).exists() else None for name in operations}
     lock_path = root / LOCK
     lock_before = lock_path.read_bytes() if lock_path.exists() else None
     journal = root / '.local/components-transaction.json'
     if journal.exists() or journal.is_symlink():
         raise ValueError('Pending component transaction must be recovered')
     serialized = {name: None if item is None else dict(data=base64.b64encode(item[0]).decode(), mode=item[1]) for name,item in saved.items()}
-    intended = {name: None if item is None else digest(item[0]) for name,item in operations.items()}
+    intended = {name: None if item is None else dict(sha256=digest(item[0]), mode=0o755 if item[1] == '100755' else 0o644) for name,item in operations.items()}
     new_lock = (json.dumps(lock, indent=2, sort_keys=True) + '\n').encode()
     staging_name = 'components-staging-' + uuid.uuid4().hex
-    fd = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    staging = root / '.local' / staging_name
+    # Publish only a complete journal, with no replacement of a foreign path.
+    # A killed writer may leave private staging, but no pending transaction.
+    staging.mkdir(mode=0o700)
+    private_journal = staging / 'journal.json'
+    fd = os.open(private_journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd,'w') as stream:
         json.dump(dict(files=serialized, intended=intended, staging=staging_name,
                        lock_before=None if lock_before is None else base64.b64encode(lock_before).decode(),
-                       lock_after=digest(new_lock)),stream)
+                       lock_before_mode=None if lock_before is None else stat.S_IMODE(lock_path.stat().st_mode),
+                       lock_after=digest(new_lock), lock_after_mode=0o644),stream)
         stream.flush(); os.fsync(stream.fileno())
-    staging = root / '.local' / staging_name
+    os.link(private_journal, journal)
+    directory = os.open(journal.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        staging.mkdir(mode=0o700)
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    try:
         for name, item in operations.items():
             path = root / name
             if item is None:
@@ -287,8 +298,8 @@ def _recover(root):
     previous = saved['lock_before']
     before = None if previous is None else base64.b64decode(previous)
     current_lock = protected_path(root, LOCK)
-    allowed_locks = {saved['lock_after'], None if before is None else digest(before)}
-    actual_lock = digest(current_lock.read_bytes()) if current_lock.exists() else None
+    allowed_locks = {(saved['lock_after'], saved['lock_after_mode']), None if before is None else (digest(before), saved['lock_before_mode'])}
+    actual_lock = (digest(current_lock.read_bytes()), stat.S_IMODE(current_lock.stat().st_mode)) if current_lock.exists() else None
     if actual_lock not in allowed_locks:
         raise ValueError('Foreign changes after interrupted component transaction')
     # Validate ALL current files before restoring any interrupted write.
@@ -296,8 +307,10 @@ def _recover(root):
         if not name.startswith(('.vendor/tools/', '.vendor/personal/', '.agents/skills/', '.claude/skills/')) or name.startswith(('.agents/skills/template-update/', '.claude/skills/template-update/')):
             raise ValueError('Recovery path outside imported ownership')
         path = protected_path(root,name)
-        allowed = {saved['intended'][name], None if item is None else digest(base64.b64decode(item['data']))}
-        actual = digest(path.read_bytes()) if path.exists() else None
+        intended = saved['intended'][name]
+        allowed = {None if intended is None else (intended['sha256'], intended['mode']),
+                   None if item is None else (digest(base64.b64decode(item['data'])), item['mode'])}
+        actual = (digest(path.read_bytes()), stat.S_IMODE(path.stat().st_mode)) if path.exists() else None
         if actual not in allowed:
             raise ValueError('Foreign file change blocks transaction recovery: ' + name)
     staging_name = saved.get('staging')
@@ -313,13 +326,13 @@ def _recover(root):
             path.unlink(missing_ok=True)
         else:
             data = base64.b64decode(item['data'])
-            if not path.exists() or path.read_bytes()!=data or path.stat().st_mode & 0o777 != item['mode']:
+            if not path.exists() or path.read_bytes()!=data or stat.S_IMODE(path.stat().st_mode) != item['mode']:
                 path.parent.mkdir(parents=True,exist_ok=True)
                 atomic_write(path,data,item['mode'],staging)
     if before is None:
         current_lock.unlink(missing_ok=True)
-    elif not current_lock.exists() or current_lock.read_bytes()!=before:
-        atomic_write(current_lock,before,0o644,staging)
+    elif not current_lock.exists() or current_lock.read_bytes()!=before or stat.S_IMODE(current_lock.stat().st_mode)!=saved['lock_before_mode']:
+        atomic_write(current_lock,before,saved['lock_before_mode'],staging)
     journal.unlink()
     shutil.rmtree(staging)
 
