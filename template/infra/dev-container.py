@@ -104,11 +104,10 @@ def runtime():
 
 def compose(args, capture=False, check=True):
     doc, files, env, commands = runtime()
-    # Config must include services referenced by additional_contexts even when
-    # Compose filters inactive profiles before resolving those references.
-    # Activate build-only services for inspection, never for lifecycle actions.
-    if args and args[0] == 'config':
-        args = ['--profile', 'build', *args]
+    # Older Compose releases validate build contexts for every command, including
+    # ps and up. Keep their services visible; up still explicitly targets dev,
+    # so build-context services are not started as runtime containers.
+    args = ['--profile', 'build', *args]
     return run([*DOCKER, 'compose', *[arg for path in files for arg in ('-f', path)], *args], capture, env, check)
 
 

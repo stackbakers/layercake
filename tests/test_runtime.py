@@ -23,7 +23,7 @@ class RuntimeTests(unittest.TestCase):
         (self.root/'.env.example').write_text('COMPOSE_PROJECT_NAME=fixture\nHOST_UID=1000\nHOST_GID=1000\n')
         patcher=patch.object(m,'ROOT',self.root);patcher.start();self.addCleanup(patcher.stop)
     def write_doc(self):(self.root/'.devenv.json').write_text(json.dumps(self.doc))
-    def test_configuration_includes_build_context_services_without_enabling_lifecycle(self):
+    def test_all_compose_commands_resolve_build_contexts_and_preserve_service_selection(self):
         for arguments in (['config', '--quiet'], ['config', '--format', 'json'], ['config', '--hash', 'dev']):
             with patch.object(m, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
                 m.compose(arguments, capture=True)
@@ -32,7 +32,7 @@ class RuntimeTests(unittest.TestCase):
         for arguments in (['up', '-d', '--no-build', 'dev'], ['stop', 'dev'], ['down'], ['exec', '-T', 'dev', 'true']):
             with patch.object(m, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
                 m.compose(arguments)
-            self.assertNotIn('--profile', run.call_args.args[0])
+            self.assertEqual(run.call_args.args[0][-len(arguments)-2:], ['--profile', 'build', *arguments])
     def test_init_secrets_optional_mode_and_existing_values_unchanged(self):
         with patch.object(m,'compose'):
             m.init();self.assertEqual((self.root/'secrets.env').stat().st_mode&0o777,0o600)
