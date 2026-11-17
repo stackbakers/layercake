@@ -1,8 +1,9 @@
 .git
 .env
 .env.*
-!.env.example
+secrets.env
 .local
+.agent-delivery
 **/__pycache__
-
-**/node_modules
+**/*.pyc
+compose.override.yaml

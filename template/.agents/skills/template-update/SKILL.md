@@ -83,7 +83,7 @@ Freigaben übertragen; keine Zustandsdatei ins Projekt committen.
 3. Im Projektroot **einmal** ausführen:
 
    ```sh
-   "$COPIER_PYTHON" -m copier update --vcs-ref <target_commit> --defaults
+   "$COPIER_PYTHON" infra/template-update.py --ref <target_commit>
    ```
 
    Verwende den aufgelösten vollständigen Zielcommit, keinen beweglichen Branch.
@@ -200,3 +200,17 @@ bei Bedarf nur durch gesondert geprüften Revert rückgängig machen.
 Ohne gültige Copier-Basis keinen Updateversuch starten. Nur bei ausdrücklichem
 Migrationsauftrag [Migrationsablauf](references/migration.md) lesen und ausführen.
 Ein Updateauftrag allein autorisiert weder Migration noch erfundene Metadaten.
+
+## Getrenntes Dateieigentum (Integrationsschnittstelle 1)
+
+Copier aktualisiert `infra/`, Makefile und diesen Skill. `compose.yaml`,
+`Dockerfile`, `project/`, `project.mk` und `.devenv.json` sind projektbesessen;
+`.vendor/`, importierte Skills/Adapter und `.components.lock.json` gehören zur
+gewählten Komponentenrevision. `_skip_if_exists` und die Eigentumssnapshot-
+Prüfung erhalten diese Bereiche. Eigene Skills, Secrets und lokale Zustände
+bleiben erhalten. Komponentenrevisionen nur separat ausdrücklich mit
+`infra/components.py update` ändern, nie während des Templateupdates.
+
+Den Eigentums-Einstieg `infra/template-update.py` verwenden: dessen explizite
+Copier-Excludes schützen auch upstream gelöschte Projekt-/Komponentendateien.
+Ein direkter ungefilterter `copier update` erfüllt diesen Eigentumsvertrag nicht.

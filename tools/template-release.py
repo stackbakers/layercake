@@ -11,6 +11,9 @@ import shutil
 import stat
 import tarfile
 import tempfile
+import sys
+import os
+import types
 from urllib.parse import urlsplit
 
 
@@ -57,11 +60,11 @@ def validate_inputs(source, ref, project_name, destination):
     return source_location(source)
 
 
-def render(source, ref, project_name, destination):
+def render(source, ref, project_name, destination, data=None):
     from copier import run_copy, Settings
     import yaml
 
-    run_copy(source, destination, vcs_ref=ref, data={'project_name': project_name},
+    run_copy(source, destination, vcs_ref=ref, data={'project_name': project_name, **(data or {})},
              defaults=True, quiet=True, settings=Settings(), unsafe=False)
     answers = yaml.safe_load((destination / '.copier-answers.yml').read_text())
     if answers.get('_commit') != ref:
@@ -133,7 +136,20 @@ def verify_archive(archive, inventory):
         raise ValueError('Archiv entspricht nicht dem frisch generierten Dateibaum.')
 
 
-def create_output(command, source, ref, project_name, output):
+def create_output(command, source, ref, project_name, output, variant="debian", selections=None, custom_image="", custom_build=False, runtime_options=None):
+    if variant not in ('debian', 'alpine', 'custom'):
+        raise ValueError('Unknown VARIANT; choose debian, alpine or custom')
+    if variant == 'custom' and not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9/_.:@-]*', custom_image):
+        raise ValueError('Custom requires explicit CUSTOM_IMAGE')
+    runtime_options = runtime_options or {}
+    command_args = runtime_options.get('container_command', ['sleep', 'infinity'])
+    if not isinstance(command_args, list) or not command_args or not all(isinstance(arg,str) and '\0' not in arg for arg in command_args):
+        raise ValueError('Container command must be a nonempty JSON array of strings')
+    if 'container_shell' in runtime_options and not re.fullmatch(r'/[A-Za-z0-9/_.-]+',runtime_options['container_shell']):
+        raise ValueError('Container shell must be an absolute executable path')
+    selections = selections or []
+    if variant != 'debian' and any(s.get('kind') == 'personal' for s in selections):
+        raise ValueError('Personal extension supports Debian only')
     output = Path(output).absolute()
     source = validate_inputs(source, ref, project_name, output)
     # Copier renders outside the source repository. Only complete, checked output
@@ -141,7 +157,31 @@ def create_output(command, source, ref, project_name, output):
     with tempfile.TemporaryDirectory(prefix='template-render-') as temporary:
         root = Path(temporary)
         project = root / 'project'
-        commit = render(source, ref, project_name, project)
+        commit = render(source, ref, project_name, project, dict(variant=variant,
+            personal_enabled=any(s.get('kind') == 'personal' for s in selections),
+            custom_image=custom_image, custom_build=custom_build,
+            **{**dict(container_shell="/bin/sh" if variant == "custom" else "/bin/bash"), **(runtime_options or {})}))
+        # Fresh render permissions depend on the caller umask; normalize before
+        # validating the imported ownership modes from the immutable lock.
+        normalize_permissions(project, tree_inventory(project))
+        # Use the reviewed generator-owned materializer, never execute Python
+        # supplied by the selected template release or write caches into output.
+        helper = Path(__file__).resolve().parents[1] / 'template/infra/components.py'
+        components = types.ModuleType('generation_components')
+        components.__file__ = str(helper)
+        exec(compile(helper.read_bytes(), str(helper), 'exec'), components.__dict__)
+        if json.loads((project / '.devenv.json').read_text()).get('interface') != components.INTERFACE:
+            raise ValueError('Selected template requires a different integration interface')
+        if variant == 'custom':
+            # Custom has no implicit toolchain. Remove only the bundled seed.
+            shutil.rmtree(project / '.vendor', ignore_errors=True)
+            (project / components.LOCK).unlink(missing_ok=True)
+        if selections:
+            components.install(project, selections, variant)
+        components.verify(project)
+        shutil.rmtree(project / ".local", ignore_errors=True)
+        if variant != 'custom' and 'tools:tools' not in components.read_lock(project)['components']:
+            raise ValueError('Standard variants require a fixed tools component')
         inventory = tree_inventory(project)
         normalize_permissions(project, inventory)
         if command == 'generate':
@@ -156,8 +196,9 @@ def create_output(command, source, ref, project_name, output):
         manifest = bundle / f'{project_name}-{ref}.manifest.json'
         manifest.write_text(json.dumps({
             'schema_version': 1, 'source': source, 'source_commit': commit, 'ref': ref,
-            'copier_version': COPIER_VERSION, 'answers': {'project_name': project_name},
+            'copier_version': COPIER_VERSION, 'answers': {'project_name': project_name, 'variant': variant},
             'archive': archive.name, 'tree': inventory,
+            'components': components.read_lock(project),
         }, indent=2, sort_keys=True) + '\n')
         checksum = bundle / f'{project_name}-{ref}.sha256'
         checksum.write_text(''.join(
@@ -175,9 +216,18 @@ def main():
     parser.add_argument('--ref', required=True, help='Explizites vMAJOR.MINOR.PATCH-Release-Tag')
     parser.add_argument('--project-name', required=True)
     parser.add_argument('--output', required=True, type=Path, help='Neuer oder leerer Ausgabeordner; Parent muss existieren')
+    parser.add_argument('--variant', choices=('debian', 'alpine', 'custom'), default='debian')
+    parser.add_argument('--components', type=Path, help='JSON array of explicit kind/name/source/ref selections')
+    parser.add_argument('--custom-image', default='')
+    parser.add_argument('--custom-build', action='store_true')
+    parser.add_argument('--shell'); parser.add_argument('--home'); parser.add_argument('--user')
+    parser.add_argument('--command', dest='runtime_command', help='JSON array of exact container command arguments')
     args = parser.parse_args()
     try:
-        create_output(args.command, args.source, args.ref, args.project_name, args.output)
+        create_output(args.command, args.source, args.ref, args.project_name, args.output, args.variant,
+                      json.loads(args.components.read_text()) if args.components else [], args.custom_image, args.custom_build,
+                      {key: value for key, value in {"container_shell":args.shell, "container_home":args.home, "custom_user":args.user,
+                       "container_command":json.loads(args.runtime_command) if args.runtime_command else None}.items() if value is not None})
     except Exception as exc:
         parser.exit(1, f'template-release: {exc}\n')
 

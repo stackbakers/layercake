@@ -1,0 +1,53 @@
+{
+  "components": {
+    "tools:tools": {
+      "capabilities": [],
+      "files": {
+        ".vendor/tools/.dockerignore": {
+          "mode": "100644",
+          "sha256": "97fca7d1c77139417ac419b723d13c51afd66ff634e3c748231191b6a125ec15"
+        },
+        ".vendor/tools/Dockerfile.alpine": {
+          "mode": "100644",
+          "sha256": "8be2a7f64d172a4dd5aee0f87d2731933c09016f09e157bdcbf4fd63ebcd088d"
+        },
+        ".vendor/tools/Dockerfile.debian": {
+          "mode": "100644",
+          "sha256": "4787af9c8652eec76096e86b12a5b090264d91099c4078422daf0a7a42d833d9"
+        },
+        ".vendor/tools/codex/config.toml": {
+          "mode": "100644",
+          "sha256": "96eee00243439eea8b8542b7e03de8e9392127e1d14625ac9677016489941d15"
+        },
+        ".vendor/tools/install.sh": {
+          "mode": "100644",
+          "sha256": "1c7101fcb9fffe129d22686003f76e66db5578bbb1a16cecbc369e189bdbf61c"
+        },
+        ".vendor/tools/smoke.py": {
+          "mode": "100644",
+          "sha256": "5f0bd171ecb92899ed122a4b5711d4edfcfcbb7454d2ae700c00ea37b79842c6"
+        },
+        ".vendor/tools/versions.json": {
+          "mode": "100644",
+          "sha256": "342d31a07fbf48c9ca0d2345be774070c478c3eafb34ed618f4a4bc2244e1335"
+        }
+      },
+      "image_digests": [
+        "docker:29.1.2-cli@sha256:d525718bb067b852a3a33c49485e5f5ac412be1e6e76f7551bdc202d5a889f85",
+        "node:24.11.1-alpine3.22@sha256:2867d550cf9d8bb50059a0fff528741f11a84d985c732e60e19e8e75c7239c43",
+        "node:24.11.1-trixie-slim@sha256:4623e8ac1eb5f35b0a91b85424283c1b97a416a77375dfa6a2e9bfb0b2c351c9"
+      ],
+      "integration": {
+        "commands": {},
+        "compose": [],
+        "packages": []
+      },
+      "interface": 1,
+      "kind": "tools",
+      "name": "tools",
+      "revision": "f0daf388116f591fbe8808566498c019bda123d9",
+      "source": "/workspace/devenv-tools"
+    }
+  },
+  "interface": 1
+}

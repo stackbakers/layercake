@@ -103,3 +103,21 @@ Bericht: Herkunftsbeleg und Pfadzuordnung, Renderrelease/-commit, übernommene
 Projektabweichungen, Probeupdate- und Projektergebnisse, Branches/Commits und
 verbleibende Hostschritte. Keine echten Projektmigrationen, Pushes,
 Veröffentlichungen oder Containerneustarts ohne den jeweiligen Auftrag.
+
+## Breaking layout migration to separate repositories
+
+Before any changes, record an explicit reviewed mapping (never infer from a
+filename): old verified source commit/release; new template source/commit/tag;
+unchanged distribution or consciously selected switch; old core image to fixed
+tools plus optional personal revision; old HOME volume name/target and UID/GID;
+workspace/extra Git metadata; old Engine security mode to `sandbox` explicitly
+(or separately authorized ordinary Compose); each legacy secret source to raw
+secrets.env syntax and each duplicate-key resolution. Preserve original sources.
+
+Use the existing legacy-base guard on a copy of the proven old basis, compare
+three trees, and stage no generated metadata until the mapping is reviewed.
+Project compose/Dockerfile/project.mk become project-owned. Materialize selected
+components with their revision/hash lock, then validate configuration and inspect
+changes. This operation never starts/recreates a container or deletes a volume.
+Distribution, image/security/Home and runtime secret changes need their own
+explicit decisions. A regular template update does not authorize this migration.

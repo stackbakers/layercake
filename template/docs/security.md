@@ -1,3 +1,11 @@
+# Explicit sandbox compatibility mode
+
+This document applies only after selecting `mode: sandbox` in `.devenv.json`
+and consciously configuring the reviewed host profile. The ordinary Compose
+mode does not load this policy or require AppArmor. Never silently fall back
+when sandbox verification fails. Run host setup only with concrete privileged
+authorization; retain persistent volumes when replacing containers.
+
 # Sicherheitsprofile
 
 ## Quickstart
@@ -59,23 +67,22 @@ verhindert parallele Erstellungen. Nach unterbrochenem Austausch `make up` erneu
 aufrufen. Den Wiederaufnahmestand nicht löschen; Entfernung erst nach bestandenem
 Runtimecheck. Keine veralteten Image-IDs aus anderen Projekten verwenden.
 
-## VS Code
+## Optional editor access
 
-- **Reopen in Container** verwendet den durch `initializeCommand: make up`
-  vorbereiteten Compose-Service; `postStartCommand` prüft die Sandbox erneut.
-- Neubau auf dem Host mit `make stop`, `make recreate`, danach Reopen.
-- **Rebuild Container** kann den Engine-Container mit Docker-Defaults ersetzen;
-  der Runtimecheck erkennt dies. Wiederherstellung über den Make-Neubau.
-- Direktes `docker compose up` ersetzt den Engine-Start nicht.
-- UID/GID-Anpassung durch VS Code ist deaktiviert; IDs im Basisimage konfigurieren.
-- Devcontainer-Features, zusätzliche VS-Code-Mounts und `runServices` werden nicht
-  in die Engine-Anfrage übernommen. Dienste, Mounts und Laufzeitoptionen in Compose definieren.
-- JSONC unterstützt Kommentare und abschließende Kommas. `dockerComposeFile`:
-  Datei oder geordnete Dateiliste; relative Pfade relativ zu `.devcontainer/`.
-  Keine Pfadvariablen wie `${localWorkspaceFolder}`.
-- `DOCKER_CMD='docker --context name'` oder lokaler Unix-Socket möglich;
-  Engine und CLI verwenden denselben Endpunkt. SSH/TCP ausgeschlossen.
-  Docker-Kommandos werden als Argumentliste ohne Shellauswertung ausgeführt.
+The generated project does not require or ship a Dev Container configuration.
+An optional project-owned editor adapter may attach to the same Compose service
+after `make up`; it must not independently recreate the Engine container with
+Docker defaults. Configure any editor post-start check explicitly as
+`python3 /opt/agent-tools/runtime-check.py`. Rebuild via `make stop` and
+`make recreate`, then reconnect the editor.
+
+Compose services, mounts and runtime options remain in the project Compose files.
+`.devenv.json` supplies the ordered `compose_files` list, relative to project root;
+`COMPOSE_FILE` explicitly overrides this selection. No Devcontainer/JSONC parsing
+or editor feature installation is part of the runtime controller.
+`DOCKER_CMD='docker --context name'` may select a local Unix endpoint; Engine
+and CLI use the same connection. SSH/TCP is unsupported for this compatibility
+workflow. Commands remain argument lists, never evaluated shell strings.
 
 ## Migration vom separaten Testcontainer
 

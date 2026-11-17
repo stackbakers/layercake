@@ -1,0 +1,12 @@
+{
+  "interface": 1,
+  "project_name": {{ project_name | to_json }},
+  "service": "dev",
+  "variant": {{ variant | to_json }},
+  "shell": {{ container_shell | to_json }},
+  "home": {{ container_home | to_json }},
+  "workspace": "/workspace",
+  "compose_files": ["compose.yaml"],
+  "git_metadata": [],
+  "mode": "compose"
+}

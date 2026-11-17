@@ -37,16 +37,17 @@ class TemplateUpdateTests(unittest.TestCase):
         shutil.copyfile(REPO / 'copier.yml', cls.source / 'copier.yml')
         shutil.copytree(REPO / 'template', cls.source / 'template',
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        (cls.source / 'template/infra/fixture').mkdir(parents=True, exist_ok=True)
         for name, text in {'keep.txt': 'base\n', 'change.txt': 'release A\n',
                            'conflict.txt': 'base\n', 'delete.txt': 'delete upstream\n'}.items():
-            (cls.source / 'template/project' / name).write_text(text)
+            (cls.source / 'template/infra/fixture' / name).write_text(text)
         git(cls.source, 'init', '-q', '-b', 'main')
         commit(cls.source, 'Fixture A')
         cls.source_a = git(cls.source, 'rev-parse', 'HEAD')
         git(cls.source, 'tag', 'v1.0.0')
-        (cls.source / 'template/project/change.txt').write_text('release B\n')
-        (cls.source / 'template/project/conflict.txt').write_text('upstream B\n')
-        (cls.source / 'template/project/delete.txt').unlink()
+        (cls.source / 'template/infra/fixture/change.txt').write_text('release B\n')
+        (cls.source / 'template/infra/fixture/conflict.txt').write_text('upstream B\n')
+        (cls.source / 'template/infra/fixture/delete.txt').unlink()
         commit(cls.source, 'Fixture B')
         cls.source_b = git(cls.source, 'rev-parse', 'HEAD')
         git(cls.source, 'tag', '-a', 'v1.1.0', '-m', 'Annotated B')
@@ -55,6 +56,40 @@ class TemplateUpdateTests(unittest.TestCase):
         (cls.source / 'copier.yml').write_text('_min_copier_version: "999.0.0"\n_subdirectory: template\n')
         commit(cls.source, 'Incompatible future fixture')
         git(cls.source, 'tag', 'v1.2.0')
+
+    def test_incompatible_template_interface_rejected_before_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mirror=Path(directory)/'source'
+            git(self.root,'clone','--quiet',str(self.source),str(mirror))
+            path=mirror/'copier.yml';document=yaml.safe_load(path.read_text());document['_devenv_interface']=2;document['_min_copier_version']='9.19.1';document['_subdirectory']='template';path.write_text(yaml.safe_dump(document));commit(mirror,'incompatible interface fixture')
+            before=contents(self.project)
+            with self.assertRaisesRegex(ValueError,'Schnittstelle'):
+                check.compatible(mirror,git(mirror,'rev-parse','HEAD'))
+            self.assertEqual(contents(self.project),before)
+
+    def test_legacy_mapping_guard_preserves_security_image_home_and_secret_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            legacy=Path(directory)/'legacy';legacy.mkdir();git(legacy,'init','-q','-b','main')
+            (legacy/'docker-compose.yml').write_text('services:\n  old:\n    image: devenv/core:legacy\n    volumes: [old-home:/home/vscode]\n')
+            (legacy/'.devcontainer').mkdir();(legacy/'.devcontainer/devcontainer.json').write_text('{"service":"old","securityMode":"engine","imageFamily":"debian"}')
+            (legacy/'.agent-delivery').mkdir();(legacy/'.agent-delivery/telegram.env').write_text('TOKEN=synthetic-legacy-fixture\n')
+            commit(legacy,'verified legacy basis');base=git(legacy,'rev-parse','HEAD')
+            (legacy/'domain.txt').write_text('preserve domain');commit(legacy,'domain work')
+            before=contents(legacy)
+            result=check.legacy_basis(legacy,base)
+            self.assertEqual(result['legacy_commit'],base);self.assertEqual(contents(legacy),before)
+            self.assertFalse((legacy/'.copier-answers.yml').exists());self.assertFalse((legacy/'.devenv.json').exists())
+
+    def test_unchanged_owned_symlink_and_gitlink_survive_review(self):
+        link=self.project/'project/link';link.symlink_to('/nonexistent/foreign/target')
+        module=self.project/'project/module';module.mkdir();git(module,'init','-q');(module/'file').write_text('one');commit(module,'module one');oid=git(module,'rev-parse','HEAD')
+        git(self.project,'update-index','--add','--cacheinfo','160000',oid,'project/module');commit(self.project,'owned link and module')
+        state=self.plan();self.start(state);self.assertEqual(check.inspect(state,ready=True)['metadata_state'],'target')
+        link.unlink();link.symlink_to('/another/foreign/target')
+        with self.assertRaisesRegex(ValueError,'project-owned'):check.inspect(state,ready=True)
+        link.unlink();link.symlink_to('/nonexistent/foreign/target')
+        (module/'file').write_text('two');commit(module,'module two')
+        with self.assertRaisesRegex(ValueError,'submodule'):check.inspect(state,ready=True)
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(dir=self.root, prefix='case-')
@@ -71,8 +106,7 @@ class TemplateUpdateTests(unittest.TestCase):
     def start(self, state):
         git(self.project, 'switch', '-c', state['update_branch'], state['base_commit'])
         # Exactly the documented command, isolated umask as in release fixtures.
-        result = subprocess.run([sys.executable, '-m', 'copier', 'update',
-                                 '--vcs-ref', state['target_commit'], '--defaults'],
+        result = subprocess.run([sys.executable, 'infra/template-update.py', '--ref', state['target_commit']],
                                 cwd=self.project, text=True, capture_output=True, umask=0o022)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
@@ -104,7 +138,7 @@ class TemplateUpdateTests(unittest.TestCase):
         self.assertEqual(git(self.project, 'rev-parse', 'HEAD'), head)
 
     def test_clean_update_preserves_customization_and_original_feature_branch(self):
-        (self.project / 'project/keep.txt').write_text('own customization\n')
+        (self.project / 'infra/fixture/keep.txt').write_text('own customization\n')
         (self.project / 'openspec').mkdir()
         (self.project / 'openspec/spec.md').write_text('domain specification\n')
         (self.project / '.agent-delivery').mkdir()
@@ -123,22 +157,22 @@ class TemplateUpdateTests(unittest.TestCase):
         self.start(state)
         self.assertFalse((self.project / 'feature.txt').exists())
         self.assertEqual(git(self.project, 'rev-parse', 'main'), state['base_commit'])
-        self.assertEqual((self.project / 'project/change.txt').read_text(), 'release B\n')
-        self.assertEqual((self.project / 'project/keep.txt').read_text(), 'own customization\n')
-        self.assertFalse((self.project / 'project/delete.txt').exists())
+        self.assertEqual((self.project / 'infra/fixture/change.txt').read_text(), 'release B\n')
+        self.assertEqual((self.project / 'infra/fixture/keep.txt').read_text(), 'own customization\n')
+        self.assertFalse((self.project / 'infra/fixture/delete.txt').exists())
         self.assertEqual((self.project / 'openspec/spec.md').read_text(), 'domain specification\n')
         self.assertEqual((self.project / '.agent-delivery/approval.json').read_text(), '{"local": true}\n')
         check.inspect(state, ready=True)
         # A real project-owned check, not template-development test selection.
         result = subprocess.run([sys.executable, '-c',
-            'from pathlib import Path; assert Path("project/keep.txt").read_text() == "own customization\\n"'],
+            'from pathlib import Path; assert Path("infra/fixture/keep.txt").read_text() == "own customization\\n"'],
             cwd=self.project)
         self.assertEqual(result.returncode, 0)
         commit(self.project, 'chore(template): update to v1.1.0')
         self.integrate(state)
         self.assertEqual(git(self.project, 'symbolic-ref', '--short', 'HEAD'), 'feature/work')
         self.assertEqual(git(self.project, 'rev-parse', 'HEAD'), feature_commit)
-        self.assertEqual(git(self.project, 'show', 'main:project/change.txt'), 'release B')
+        self.assertEqual(git(self.project, 'show', 'main:infra/fixture/change.txt'), 'release B')
         git(self.project, 'show-ref', '--verify', 'refs/heads/chore/template-update')
 
     def test_release_alias_on_same_commit_updates_and_resumes(self):
@@ -207,9 +241,9 @@ class TemplateUpdateTests(unittest.TestCase):
             self.assert_unchanged_failure(lambda: self.plan(ref))
 
     def test_dirty_tracked_staged_and_untracked_abort_without_changes(self):
-        (self.project / 'project/keep.txt').write_text('dirty\n')
+        (self.project / 'infra/fixture/keep.txt').write_text('dirty\n')
         self.assert_unchanged_failure(self.plan, 'Dirty')
-        git(self.project, 'add', 'project/keep.txt')
+        git(self.project, 'add', 'infra/fixture/keep.txt')
         self.assert_unchanged_failure(self.plan, 'Dirty')
         commit(self.project, 'Record deliberate adjustment')
         (self.project / 'untracked.txt').write_text('do not overwrite\n')
@@ -276,25 +310,25 @@ class TemplateUpdateTests(unittest.TestCase):
         git(self.project, 'switch', '-c', state['update_branch'], state['base_commit'])
 
     def test_conflict_resume_preserves_resolution_without_second_render(self):
-        (self.project / 'project/conflict.txt').write_text('local conflicting decision\n')
+        (self.project / 'infra/fixture/conflict.txt').write_text('local conflicting decision\n')
         commit(self.project, 'Local overlapping adjustment')
         state = self.plan()
         self.start(state)
-        text = (self.project / 'project/conflict.txt').read_text()
+        text = (self.project / 'infra/fixture/conflict.txt').read_text()
         self.assertIn('<<<<<<<', text)
         self.assertIn('local conflicting decision', text)
         self.assertIn('upstream B', text)
         self.assertTrue(check.inspect(state)['unmerged'])
         self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
         # Even a content-bound literal review can never waive an unmerged index.
-        literal = dict(path='project/conflict.txt',
+        literal = dict(path='infra/fixture/conflict.txt',
                        sha256=hashlib.sha256(text.encode()).hexdigest(),
                        reason='Deliberate negative test; index conflict must remain blocked.')
         self.assert_unchanged_failure(
             lambda: check.inspect(dict(state, literal_marker_reviews=[literal]), ready=True), 'Konflikte')
         self.assertEqual(git(self.project, 'rev-parse', 'main'), state['base_commit'])
-        (self.project / 'project/conflict.txt').write_text('reviewed local decision plus B\n')
-        git(self.project, 'add', 'project/conflict.txt')
+        (self.project / 'infra/fixture/conflict.txt').write_text('reviewed local decision plus B\n')
+        git(self.project, 'add', 'infra/fixture/conflict.txt')
         before = contents(self.project)
         with patch.object(check, 'plan', side_effect=AssertionError('No new update selection')):
             result = check.inspect(state, ready=True)
@@ -302,22 +336,22 @@ class TemplateUpdateTests(unittest.TestCase):
             self.assertEqual(contents(self.project), before)
         commit(self.project, 'chore(template): resolve Copier conflict')
         self.integrate(state)
-        self.assertEqual((self.project / 'project/conflict.txt').read_text(), 'reviewed local decision plus B\n')
+        self.assertEqual((self.project / 'infra/fixture/conflict.txt').read_text(), 'reviewed local decision plus B\n')
 
     def test_staged_markers_and_reject_files_block_even_without_unmerged_index(self):
         state = self.plan()
         self.start(state)
-        path = self.project / 'project/unresolved.txt'
+        path = self.project / 'infra/fixture/unresolved.txt'
         path.write_text('<<<<<<< ours\nold\n=======\nnew\n>>>>>>> theirs\n')
-        git(self.project, 'add', 'project/unresolved.txt')
+        git(self.project, 'add', 'infra/fixture/unresolved.txt')
         self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
         path.write_text('resolved\n')
-        git(self.project, 'add', 'project/unresolved.txt')
-        reject = self.project / 'project/leftover.rej'
+        git(self.project, 'add', 'infra/fixture/unresolved.txt')
+        reject = self.project / 'infra/fixture/leftover.rej'
         reject.write_text('rejected hunk\n')
         self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
         reject.write_text('<<<<<<< rejected\nold\n=======\nnew\n>>>>>>> patch\n')
-        literal = dict(path='project/leftover.rej',
+        literal = dict(path='infra/fixture/leftover.rej',
                        sha256=hashlib.sha256(reject.read_bytes()).hexdigest(),
                        reason='Deliberate negative test; rejected patches cannot be exempted.')
         self.assert_unchanged_failure(
@@ -472,16 +506,16 @@ class TemplateUpdateTests(unittest.TestCase):
         state = self.plan()
         self.start(state)
         result = subprocess.run([sys.executable, '-c',
-            'from pathlib import Path; assert Path("project/change.txt").read_text() == "reviewed B\\n"'],
+            'from pathlib import Path; assert Path("infra/fixture/change.txt").read_text() == "reviewed B\\n"'],
             cwd=self.project, text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)  # This deliberately failing project check blocks integration.
         self.assertEqual(git(self.project, 'rev-parse', 'main'), state['base_commit'])
-        (self.project / 'project/change.txt').write_text('reviewed B\n')
+        (self.project / 'infra/fixture/change.txt').write_text('reviewed B\n')
         before = contents(self.project)
         check.inspect(state, ready=True)  # Resume, no second Copier invocation.
         self.assertEqual(contents(self.project), before)
         result = subprocess.run([sys.executable, '-c',
-            'from pathlib import Path; assert Path("project/change.txt").read_text() == "reviewed B\\n"'],
+            'from pathlib import Path; assert Path("infra/fixture/change.txt").read_text() == "reviewed B\\n"'],
             cwd=self.project)
         self.assertEqual(result.returncode, 0)
         commit(self.project, 'chore(template): reviewed B after check failure')
@@ -540,15 +574,15 @@ class TemplateUpdateTests(unittest.TestCase):
         # Old Git-merge style source: one independently versioned old template tree.
         legacy_source = self.case / 'legacy-source'
         legacy_source.mkdir()
-        (legacy_source / 'project').mkdir()
+        (legacy_source / 'infra/fixture').mkdir(parents=True)
         for name in ('keep.txt', 'change.txt', 'conflict.txt'):
-            (legacy_source / 'project' / name).write_text('base\n')
+            (legacy_source / 'infra/fixture' / name).write_text('base\n')
         git(legacy_source, 'init', '-q', '-b', 'main')
         commit(legacy_source, 'Verifiable legacy template base')
         legacy_commit = git(legacy_source, 'rev-parse', 'HEAD')
         legacy = self.case / 'legacy-project'
         git(self.case, 'clone', '--quiet', str(legacy_source), str(legacy))
-        (legacy / 'project/keep.txt').write_text('legacy own customization\n')
+        (legacy / 'infra/fixture/keep.txt').write_text('legacy own customization\n')
         (legacy / 'openspec').mkdir()
         (legacy / 'openspec/domain.md').write_text('irreplaceable domain data\n')
         (legacy / '.agent-delivery').mkdir()
@@ -569,7 +603,7 @@ class TemplateUpdateTests(unittest.TestCase):
         old_tree = self.case / 'old-tree'
         with tarfile.open(archive) as tar:
             tar.extractall(old_tree, filter='data')
-        self.assertEqual((old_tree / 'project/keep.txt').read_text(), 'base\n')
+        self.assertEqual((old_tree / 'infra/fixture/keep.txt').read_text(), 'base\n')
         # Render new base with existing release functions, then pathwise transfer.
         rendered = self.case / 'rendered-base'
         release.create_output('generate', str(self.source), 'v1.0.0', 'sample', rendered)
@@ -585,7 +619,7 @@ class TemplateUpdateTests(unittest.TestCase):
             target.chmod(mode)
         # Metadatas are taken byte-for-byte from genuine generation.
         self.assertEqual((legacy / '.copier-answers.yml').read_bytes(), (rendered / '.copier-answers.yml').read_bytes())
-        self.assertEqual((legacy / 'project/keep.txt').read_text(), 'legacy own customization\n')
+        self.assertEqual((legacy / 'infra/fixture/keep.txt').read_text(), 'legacy own customization\n')
         commit(legacy, 'chore(template): establish rendered Copier basis with project deviations')
         # Required trial update on an isolated clone, before integrating migration.
         trial = self.case / 'migration-trial'
@@ -598,8 +632,8 @@ class TemplateUpdateTests(unittest.TestCase):
         try:
             self.start(state)
             check.inspect(state, ready=True)
-            self.assertEqual((trial / 'project/keep.txt').read_text(), 'legacy own customization\n')
-            self.assertEqual((trial / 'project/change.txt').read_text(), 'release B\n')
+            self.assertEqual((trial / 'infra/fixture/keep.txt').read_text(), 'legacy own customization\n')
+            self.assertEqual((trial / 'infra/fixture/change.txt').read_text(), 'release B\n')
             self.assertEqual((trial / 'openspec/domain.md').read_text(), 'irreplaceable domain data\n')
             self.assertEqual((trial / '.agent-delivery/approval.json').read_text(), '{"approved": true}\n')
         finally:

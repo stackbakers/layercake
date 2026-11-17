@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1] / "template"
-spec = importlib.util.spec_from_file_location('dev_container', ROOT / 'infra/dev-container.py')
+spec = importlib.util.spec_from_file_location('dev_container', ROOT / 'infra/compat/engine.py')
 dev = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dev)
 runtime_spec = importlib.util.spec_from_file_location('runtime_check', ROOT / 'infra/security/runtime-check.py')
@@ -288,9 +288,8 @@ class DevContainerTests(unittest.TestCase):
     def test_configuration_rejects_ignored_devcontainer_features(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(dev, 'ROOT', Path(directory)), \
                 patch.object(dev, 'compose', return_value=json.dumps(self.config)):
-            target = Path(directory) / '.devcontainer/devcontainer.json'
-            target.parent.mkdir()
-            target.write_text(json.dumps({'service': 'fresh-project', 'features': {'example': {}}}))
+            target = Path(directory) / '.devenv.json'
+            target.write_text(json.dumps({'interface':1,'mode':'sandbox','service': 'fresh-project', 'features': {'example': {}}}))
             with self.assertRaisesRegex(ValueError, 'features'):
                 dev.configuration()
 

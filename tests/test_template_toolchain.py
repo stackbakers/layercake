@@ -33,6 +33,8 @@ if sys.argv[1] == 'run' and os.environ.get('RUN_WAIT'):
     signal.signal(signal.SIGTERM, lambda *args: sys.exit(143))
 with open(os.environ['DOCKER_LOG'], 'a') as stream:
     stream.write(json.dumps(sys.argv[1:]) + '\\n')
+if sys.argv[1] == 'run' and '/component-selections.json' in ' '.join(sys.argv):
+    print(os.environ.get('COMPONENT_TRANSPORT', 'plain'))
 if sys.argv[1] == 'run' and os.environ.get('RUN_WAIT'):
     while True:
         time.sleep(0.01)
@@ -47,6 +49,16 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
                         DOCKER_LOG=str(self.log), NAME='sample', REF='v1.0.0',
                         OUT=str(self.parent / 'new'), SOURCE=str(self.source),
                         HOME=str(self.root / 'home'), SSH_AUTH_SOCK='')
+
+    def test_component_ssh_transport_forwards_agent_with_local_template(self):
+        selections=self.root/'components.json';selections.write_text(json.dumps([dict(source='ssh://git@example.invalid/component',kind='skill',name='commit',ref='a'*40)]))
+        agent,known_hosts=self.ssh_fixture()
+        result=self.run_tool(COMPONENTS=str(selections),COMPONENT_TRANSPORT='ssh',SSH_AUTH_SOCK=str(agent))
+        self.assertEqual(result.returncode,0,result.stderr)
+        command=self.calls()[-1]
+        self.assertIn('SSH_AUTH_SOCK=/run/host-ssh-agent',command)
+        self.assertTrue(any('/run/host-ssh-known-hosts' in item for item in command))
+        self.assertFalse(any('StrictHostKeyChecking=no' in item for item in command))
 
     def run_tool(self, operation='generate', *args, **env):
         return subprocess.run(['sh', str(RUNNER), operation, *args], cwd=REPO,

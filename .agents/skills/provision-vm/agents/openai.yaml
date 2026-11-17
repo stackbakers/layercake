@@ -1,4 +1,0 @@
-interface:
-  display_name: "Provision VM"
-  short_description: "Persistente Linux-VMs mit QEMU provisionieren"
-  default_prompt: "Nutze $provision-vm ubuntu, um eine Ubuntu-VM vorzubereiten, die konkrete Konfiguration freigeben zu lassen und die Installationskonsole zu starten."

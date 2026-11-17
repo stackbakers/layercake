@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import stat
 import sys
 import tempfile
 from urllib.parse import urlsplit
@@ -116,6 +117,8 @@ def read_answers(root):
 
 def compatible(source, commit):
     config = mapping(git(source, 'show', f'{commit}:copier.yml'))
+    if config.get('_devenv_interface',1) != 1:
+        raise ValueError('Template-Schnittstelle inkompatibel; explizite Migration erforderlich.')
     if config.get('_subdirectory') != 'template' or str(
             config.get('_min_copier_version')) != COPIER_VERSION:
         raise ValueError('Release mit unterstütztem Copier-/Templatevertrag inkompatibel.')
@@ -146,11 +149,87 @@ def legacy_basis(project, old_commit):
                 legacy_tree=git(root, 'rev-parse', f'{old_commit}^{{tree}}'))
 
 
+
+def protected(name):
+    return (name in ('compose.yaml', 'Dockerfile', 'project.mk', '.devenv.json', '.components.lock.json')
+            or name.startswith(('project/', '.vendor/', '.claude/'))
+            or name.startswith('.agents/skills/') and not name.startswith('.agents/skills/template-update/'))
+
+
+def ownership_tree(root, ref='HEAD'):
+    entries = subprocess.run(['git', '-C', str(root), 'ls-tree', '-rz', ref],
+                             check=True, capture_output=True).stdout.split(b'\0')
+    result = {}
+    for entry in filter(None, entries):
+        info, filename = entry.split(b'\t', 1)
+        name = filename.decode()
+        if protected(name):
+            result[name] = info.decode()
+    return result
+
+
+
+def verify_owned_worktree(root, snapshot):
+    index = {}
+    entries = subprocess.run(['git','-C',str(root),'ls-files','--stage','-z'],check=True,capture_output=True).stdout.split(b'\0')
+    for entry in filter(None,entries):
+        info, raw_name = entry.split(b'\t',1)
+        mode,oid,stage = info.decode().split();name=raw_name.decode()
+        if protected(name) and stage=='0':
+            index[name]=mode+' '+('commit' if mode=='160000' else 'blob')+' '+oid
+    if index != snapshot:
+        raise ValueError('Template update changed project-owned/imported index entries')
+    for name,info in snapshot.items():
+        mode,kind,oid=info.split();path=root/name
+        parent=path.parent
+        while parent!=root:
+            if parent.is_symlink():raise ValueError('Changed project-owned parent link: '+name)
+            parent=parent.parent
+        if mode=='160000':
+            if path.is_symlink() or path.exists() and not path.is_dir():
+                raise ValueError('Changed project-owned submodule type: '+name)
+            if (path/'.git').exists():
+                if Path(git(path,'rev-parse','--show-toplevel')).resolve()!=path.resolve() or git(path,'rev-parse','HEAD')!=oid:
+                    raise ValueError('Changed project-owned submodule commit: '+name)
+            elif path.exists() and any(path.iterdir()):
+                raise ValueError('Changed project-owned submodule worktree: '+name)
+            continue
+        if mode=='120000':
+            if not path.is_symlink():raise ValueError('Changed project-owned link type: '+name)
+            result=subprocess.run(['git','-C',str(root),'hash-object','--stdin'],input=os.fsencode(os.readlink(path)),check=True,capture_output=True)
+            actual=result.stdout.decode().strip()
+        else:
+            if path.is_symlink() or not path.is_file() or bool(path.stat().st_mode & 0o111)!=(mode=='100755'):
+                raise ValueError('Changed project-owned file type/mode: '+name)
+            actual=git(root,'hash-object','--',name)
+        if actual!=oid:raise ValueError('Template update changed project-owned/imported file: '+name)
+
+def check_imports(root):
+    path = root / '.components.lock.json'
+    if not path.exists():
+        return
+    if path.is_symlink():
+        raise ValueError('Imported ownership lock may not be a symlink')
+    lock = json.loads(path.read_text())
+    if lock.get('interface') != 1:
+        raise ValueError('Incompatible installed component interface')
+    for component in lock['components'].values():
+        if component.get('interface') != 1:
+            raise ValueError('Incompatible imported component interface')
+        for name, entry in component['files'].items():
+            relative = Path(name)
+            if relative.is_absolute() or '..' in relative.parts:
+                raise ValueError('Unsafe imported ownership path')
+            target = root / relative
+            if any(parent.is_symlink() for parent in [target, *list(target.parents)[:len(relative.parts)-1]]) or not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != entry['sha256'] or (target.stat().st_mode & 0o777) != int(entry['mode'][-3:],8):
+                raise ValueError('Locally modified import; template update cannot replace it: ' + name)
+
 def plan(project, target_branch=None, ref=None):
     tools()
     root, original = repository(project)
     if git(root, 'status', '--porcelain=v1', '--untracked-files=all'):
         raise ValueError('Dirty Worktree oder Index; kein Stash, kein Überschreiben.')
+    check_imports(root)
     base_answers = read_answers(root)
     if target_branch is None:
         result = subprocess.run(['git', '-C', str(root), 'symbolic-ref', '--quiet',
@@ -217,12 +296,13 @@ def plan(project, target_branch=None, ref=None):
                 base_commit=base, source=source, source_ref=old_ref, source_commit=old_hash,
                 target_ref=ref, target_commit=target_hash, project_name=base_answers['project_name'],
                 update_branch=update_branch, already_current=target_hash == old_hash,
-                skipped_releases=skipped)
+                skipped_releases=skipped, ownership_snapshot=ownership_tree(root, base))
 
 
 def inspect(state, ready=False):
     tools()
     root, branch = repository(state['project'])
+    check_imports(root)
     target_head = git(root, 'rev-parse', f"refs/heads/{state['target_branch']}")
     integrated = target_head != state['base_commit']
     if integrated:
@@ -341,6 +421,13 @@ def inspect(state, ready=False):
     suspicious.extend(name.decode(errors='surrogateescape') for name in filter(None, ignored)
                       if name.endswith(b'.rej'))
     if ready or integrated:
+        snapshot = state.get('ownership_snapshot')
+        if snapshot is not None:
+            actual = ownership_tree(root, target_head if integrated else 'HEAD')
+            if integrated and actual != snapshot:
+                raise ValueError('Template update changed project-owned/imported files')
+            if not integrated:
+                verify_owned_worktree(root,snapshot)
         if conflicts or suspicious:
             raise ValueError('Ungelöste Konflikte: Index, Konfliktmarker oder .rej prüfen.')
         if pair != target:

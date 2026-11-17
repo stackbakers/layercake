@@ -26,8 +26,19 @@ resolve_git_path() {
     esac
     (CDPATH= cd -- "$metadata_path" && pwd -P)
 }
+prepare_ssh() {
+                [ -n "${SSH_AUTH_SOCK:-}" ] && [ -S "$SSH_AUTH_SOCK" ] ||
+                    fail 'SSH-Quelle benötigt einen laufenden SSH-Agenten mit gültigem SSH_AUTH_SOCK'
+                ssh_agent_parent=$(CDPATH= cd -- "$(dirname -- "$SSH_AUTH_SOCK")" && pwd -P)
+                ssh_agent=$ssh_agent_parent/$(basename -- "$SSH_AUTH_SOCK")
+                [ -n "${HOME:-}" ] && [ -f "$HOME/.ssh/known_hosts" ] && [ -r "$HOME/.ssh/known_hosts" ] ||
+                    fail 'SSH-Quelle benötigt eine lesbare $HOME/.ssh/known_hosts; Host-Schlüssel zuerst auf dem Host prüfen und bestätigen'
+                ssh_hosts_parent=$(CDPATH= cd -- "$HOME/.ssh" && pwd -P)
+                ssh_known_hosts=$ssh_hosts_parent/known_hosts
+}
 case "$operation" in
     generate|release)
+        case "${VARIANT:-debian}" in debian|alpine) ;; custom) [ -n "${CUSTOM_IMAGE:-}" ] || fail 'Custom requires CUSTOM_IMAGE' ;; *) fail 'Unknown VARIANT; choose debian, alpine or custom' ;; esac
         [ -n "${NAME:-}" ] && [ -n "${REF:-}" ] && [ -n "${OUT:-}" ] || usage
         # Make assignments can retain a literal tilde. Expand only the current
         # user's home prefix; never evaluate caller input as shell code.
@@ -40,20 +51,11 @@ case "$operation" in
         source=${SOURCE:-$checkout}
         # A URL is passed intact to Git; local sources must already exist.
         case "$source" in
-            *://*|git@*:*) local_source= ;;
+            *://*|*@*:*) local_source= ;;
             *) source=$(CDPATH= cd -- "$source" && pwd -P) || fail 'Lokale Quelle fehlt'; local_source=$source ;;
         esac
         case "$source" in
-            ssh://*|git+ssh://*|git@*:*)
-                [ -n "${SSH_AUTH_SOCK:-}" ] && [ -S "$SSH_AUTH_SOCK" ] ||
-                    fail 'SSH-Quelle benötigt einen laufenden SSH-Agenten mit gültigem SSH_AUTH_SOCK'
-                ssh_agent_parent=$(CDPATH= cd -- "$(dirname -- "$SSH_AUTH_SOCK")" && pwd -P)
-                ssh_agent=$ssh_agent_parent/$(basename -- "$SSH_AUTH_SOCK")
-                [ -n "${HOME:-}" ] && [ -f "$HOME/.ssh/known_hosts" ] && [ -r "$HOME/.ssh/known_hosts" ] ||
-                    fail 'SSH-Quelle benötigt eine lesbare $HOME/.ssh/known_hosts; Host-Schlüssel zuerst auf dem Host prüfen und bestätigen'
-                ssh_hosts_parent=$(CDPATH= cd -- "$HOME/.ssh" && pwd -P)
-                ssh_known_hosts=$ssh_hosts_parent/known_hosts
-                ;;
+            ssh://*|git+ssh://*|*@*:*) prepare_ssh ;;
         esac
         if [ -n "$local_source" ]; then
             if [ -f "$source/.git" ]; then
@@ -112,10 +114,31 @@ mount_spec() {
     target=$(printf '%s' "${3:-$1}" | sed 's/"/""/g')
     printf 'type=bind,"source=%s","target=%s"%s' "$escaped" "$target" "$2"
 }
+if { [ "$operation" = generate ] || [ "$operation" = release ]; } && [ -n "${COMPONENTS:-}" ]; then
+    [ -f "$COMPONENTS" ] || fail 'COMPONENTS JSON file missing'
+    case "$COMPONENTS" in /*) ;; *) fail 'COMPONENTS must be an absolute JSON path' ;; esac
+    component_transport=$(docker run --rm --user "$(id -u):$(id -g)" \
+        --mount "$(mount_spec "$COMPONENTS" ',readonly' /component-selections.json)" \
+        "$image" python -c 'import json,re
+try:
+    selections=json.load(open("/component-selections.json"))
+    sources=[item["source"] for item in selections]
+    assert all(isinstance(source,str) for source in sources)
+    print("ssh" if any((source.startswith(("ssh://","git+ssh://")) or re.match(r"^[^/@:\s]+@[^/:\s]+:",source)) for source in sources) else "plain")
+except Exception:
+    raise SystemExit("Invalid COMPONENTS selection")') || fail 'Component transport validation failed'
+    case "$component_transport" in ssh) [ -n "$ssh_agent" ] || prepare_ssh ;; plain) ;; *) fail 'Invalid component transport result' ;; esac
+fi
 case "$operation" in
     generate|release)
         set -- python "$checkout/tools/template-release.py" "$operation" \
             --source "$source" --ref "$REF" --project-name "$NAME" --output "$output"
+        if [ -n "${VARIANT:-}" ]; then set -- "$@" --variant "$VARIANT"; fi
+        if [ -n "${CUSTOM_IMAGE:-}" ]; then set -- "$@" --custom-image "$CUSTOM_IMAGE"; fi
+        if [ -n "${COMPONENTS:-}" ]; then
+            # Component sources are mounted readonly below from an explicit JSON file.
+            set -- "$@" --components "$COMPONENTS"
+        fi
         ;;
     check|test|test-plain) set -- make --no-print-directory -f tools/toolchain-checks.mk "$operation" ;;
     run) [ "$#" -gt 0 ] || fail 'run benötigt einen Befehl' ;;
@@ -132,6 +155,15 @@ if [ "$operation" = generate ] || [ "$operation" = release ]; then
             --mount "$(mount_spec "$ssh_known_hosts" ',readonly' /run/host-ssh-known-hosts)" \
             --env SSH_AUTH_SOCK=/run/host-ssh-agent \
             --env 'GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/run/host-ssh-known-hosts' "$@"
+    fi
+    if [ -n "${COMPONENTS:-}" ]; then
+        [ -f "$COMPONENTS" ] || fail 'COMPONENTS JSON file missing'
+        set -- --mount "$(mount_spec "$COMPONENTS" ',readonly')" "$@"
+        # Explicit common parent for local component sources, mounted readonly.
+        # Remote Git sources need no component mount.
+        if [ -n "${COMPONENT_ROOT:-}" ]; then
+            set -- --mount "$(mount_spec "$COMPONENT_ROOT" ',readonly')" "$@"
+        fi
     fi
     mkdir -p -- "$output"
     set -- --mount "$(mount_spec "$output" '')" "$@"

@@ -62,7 +62,8 @@ class CopierReleaseTests(unittest.TestCase):
                 target = base / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text('fixture-local-data\n')
-        project = cls.source / 'template/project'
+        project = cls.source / 'template/infra/fixture'
+        project.mkdir(parents=True, exist_ok=True)
         for name in ('update.txt', 'conflict.txt', 'deleted.txt', 'user-deleted.txt', 'keep.txt'):
             (project / name).write_text('release A\n')
         executable = project / 'executable.sh'
@@ -102,7 +103,7 @@ class CopierReleaseTests(unittest.TestCase):
         # Run this fixture with explicit permissions in its own process, without
         # changing the caller's policy or weakening tree/mode comparisons.
         script = ('import sys; from copier import run_update, Settings; '
-                  'run_update(sys.argv[1], vcs_ref=sys.argv[2], defaults=True, '
+                  "run_update(sys.argv[1], vcs_ref=sys.argv[2], defaults=True, exclude=['compose.yaml','Dockerfile','project/**','project.mk','.devenv.json','.vendor/**','.components.lock.json'], "
                   'overwrite=True, quiet=True, settings=Settings())')
         result = subprocess.run([sys.executable, '-c', script, str(output), ref],
                                 text=True, capture_output=True, umask=0o022)
@@ -134,18 +135,18 @@ class CopierReleaseTests(unittest.TestCase):
                 output = self.case / name
                 self.generate(output, name=name)
                 answers = yaml.safe_load((output / '.copier-answers.yml').read_text())
-                self.assertEqual(answers, {'_commit': 'v1.0.0', '_src_path': str(self.source),
+                self.assertEqual({key: answers[key] for key in ('_commit','_src_path','project_name','_source_commit')}, {'_commit': 'v1.0.0', '_src_path': str(self.source),
                                           'project_name': name, '_source_commit': self.commit_a})
                 self.assertIn(f'COMPOSE_PROJECT_NAME={name}\n', (output / '.env.example').read_text())
-                self.assertEqual((output / 'project/update.txt').read_text(), 'release A\n')
-                self.assertFalse((output / 'project/untracked.txt').exists())
+                self.assertEqual((output / 'infra/fixture/update.txt').read_text(), 'release A\n')
+                self.assertFalse((output / 'infra/fixture/untracked.txt').exists())
                 self.assertFalse((output / '.git').exists())
                 for path in output.rglob('*'):
                     self.assertFalse(path.is_symlink(), str(path))
                     self.assertFalse(path.name.endswith('.jinja'), str(path))
                     self.assertNotIn(path.name, ('.git', '.local', '.venv', '.agent-delivery',
                         'tests', 'openspec', 'node_modules', '__pycache__', '.env', '.env.private',
-                        'requirements-dev.txt', 'copier.yml', 'tools'))
+                        'requirements-dev.txt', 'copier.yml'))
                 # Existing Go template and Docker formatting braces must stay literal.
                 self.assertEqual((output / 'infra/security/upstream/apparmor-template.go').read_bytes(),
                     (REPO / 'template/infra/security/upstream/apparmor-template.go').read_bytes())
@@ -244,7 +245,7 @@ class CopierReleaseTests(unittest.TestCase):
         self.assertEqual(manifest['source_commit'], self.commit_a)
         self.assertEqual(manifest['source'], str(self.source))
         self.assertEqual(manifest['ref'], 'v1.0.0')
-        self.assertEqual(manifest['answers'], {'project_name': 'sample-project'})
+        self.assertEqual(manifest['answers'], {'project_name': 'sample-project', 'variant': 'debian'})
         self.assertEqual(manifest['copier_version'], release.COPIER_VERSION)
         self.assertEqual(manifest['tree'], release.tree_inventory(extracted))
         self.assertEqual(manifest['archive'], archive.name)
@@ -260,7 +261,7 @@ class CopierReleaseTests(unittest.TestCase):
         archive = self.case / 'project.tar.gz'
         inventory = release.tree_inventory(project)
         release.write_archive(project, archive, inventory)
-        (project / 'project/update.txt').write_text('changed\n')
+        (project / 'infra/fixture/update.txt').write_text('changed\n')
         with self.assertRaisesRegex(ValueError, 'entspricht nicht'):
             release.verify_archive(archive, release.tree_inventory(project))
 
@@ -270,9 +271,9 @@ class CopierReleaseTests(unittest.TestCase):
         self.initialize_project(output)
         self.assertEqual(git(output, 'rev-list', '--count', 'HEAD'), '1')
         self.update(output)
-        self.assertEqual((output / 'project/update.txt').read_text(), 'release B\n')
-        self.assertEqual((output / 'project/added.txt').read_text(), 'new in B\n')
-        self.assertFalse((output / 'project/deleted.txt').exists())
+        self.assertEqual((output / 'infra/fixture/update.txt').read_text(), 'release B\n')
+        self.assertEqual((output / 'infra/fixture/added.txt').read_text(), 'new in B\n')
+        self.assertFalse((output / 'infra/fixture/deleted.txt').exists())
         answers = yaml.safe_load((output / '.copier-answers.yml').read_text())
         self.assertEqual(answers['_commit'], 'v1.1.0')
         self.assertEqual(answers['_source_commit'], self.commit_b)
@@ -289,16 +290,16 @@ class CopierReleaseTests(unittest.TestCase):
         output = self.case / 'project'
         self.generate(output)
         self.initialize_project(output)
-        (output / 'project/keep.txt').write_text('own adjustment\n')
-        (output / 'project/own.txt').write_text('own new file\n')
-        (output / 'project/user-deleted.txt').unlink()
+        (output / 'infra/fixture/keep.txt').write_text('own adjustment\n')
+        (output / 'infra/fixture/own.txt').write_text('own new file\n')
+        (output / 'infra/fixture/user-deleted.txt').unlink()
         commit(output, 'Local customization')
         self.update(output)
-        self.assertEqual((output / 'project/keep.txt').read_text(), 'own adjustment\n')
-        self.assertEqual((output / 'project/own.txt').read_text(), 'own new file\n')
-        self.assertFalse((output / 'project/user-deleted.txt').exists())
-        self.assertFalse((output / 'project/deleted.txt').exists())
-        self.assertEqual((output / 'project/update.txt').read_text(), 'release B\n')
+        self.assertEqual((output / 'infra/fixture/keep.txt').read_text(), 'own adjustment\n')
+        self.assertEqual((output / 'infra/fixture/own.txt').read_text(), 'own new file\n')
+        self.assertFalse((output / 'infra/fixture/user-deleted.txt').exists())
+        self.assertFalse((output / 'infra/fixture/deleted.txt').exists())
+        self.assertEqual((output / 'infra/fixture/update.txt').read_text(), 'release B\n')
         commit(output, 'Reviewed update retaining customization')
         before = contents(output)
         self.update(output)
@@ -309,17 +310,17 @@ class CopierReleaseTests(unittest.TestCase):
         output = self.case / 'project'
         self.generate(output)
         self.initialize_project(output)
-        (output / 'project/conflict.txt').write_text('own conflicting adjustment\n')
+        (output / 'infra/fixture/conflict.txt').write_text('own conflicting adjustment\n')
         commit(output, 'Local conflicting customization')
         self.update(output)
-        conflict = (output / 'project/conflict.txt').read_text()
+        conflict = (output / 'infra/fixture/conflict.txt').read_text()
         self.assertIn('<<<<<<<', conflict)
         self.assertIn('=======', conflict)
         self.assertIn('>>>>>>>', conflict)
         self.assertIn('own conflicting adjustment', conflict)
         self.assertIn('template release B', conflict)
-        self.assertIn('UU project/conflict.txt', git(output, 'status', '--porcelain'))
-        (output / 'project/conflict.txt').write_text('reviewed own adjustment with B\n')
+        self.assertIn('UU infra/fixture/conflict.txt', git(output, 'status', '--porcelain'))
+        (output / 'infra/fixture/conflict.txt').write_text('reviewed own adjustment with B\n')
         commit(output, 'Resolve update conflict explicitly')
         before = contents(output)
         self.update(output)
@@ -334,11 +335,11 @@ class CopierReleaseTests(unittest.TestCase):
             tar.extractall(output, filter='data')
         self.assertFalse((output / '.git').exists())
         self.initialize_project(output)
-        (output / 'project/keep.txt').write_text('archive user adjustment\n')
+        (output / 'infra/fixture/keep.txt').write_text('archive user adjustment\n')
         commit(output, 'Customize archive project')
         self.update(output)
-        self.assertEqual((output / 'project/update.txt').read_text(), 'release B\n')
-        self.assertEqual((output / 'project/keep.txt').read_text(), 'archive user adjustment\n')
+        self.assertEqual((output / 'infra/fixture/update.txt').read_text(), 'release B\n')
+        self.assertEqual((output / 'infra/fixture/keep.txt').read_text(), 'archive user adjustment\n')
 
     def test_cli_requires_explicit_release_and_reports_invalid_name(self):
         output = self.case / 'project'

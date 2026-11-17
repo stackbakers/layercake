@@ -65,7 +65,7 @@ class SandboxTests(unittest.TestCase):
         binaries.mkdir()
         (binaries / 'bwrap').symlink_to(sandbox.binary)
         result = subprocess.run(
-            [sys.executable, str(SCRIPT.with_name('sandbox-smoke.py')), '--sandbox-only'],
+            ['/usr/bin/python3', str(SCRIPT.with_name('sandbox-smoke.py')), '--sandbox-only'],
             env=dict(os.environ, PATH=str(binaries)), capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         report = json.loads(result.stdout)
@@ -82,7 +82,7 @@ class SandboxTests(unittest.TestCase):
         (source / 'value.txt').write_text('original')
         home = self.root / 'home'
         home.mkdir()
-        command = sandbox.command([sys.executable, '-c', 'from pathlib import Path;Path("value.txt").write_text("bad")'], self.root, source, home)
+        command = sandbox.command(['/usr/bin/python3', '-c', 'from pathlib import Path;Path("value.txt").write_text("bad")'], self.root, source, home)
         result = subprocess.run(command, cwd=self.root, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((source / 'value.txt').read_text(), 'original')
@@ -106,7 +106,7 @@ class SandboxTests(unittest.TestCase):
                 '\nelse: raise AssertionError("dependencies writable")')
         for writable, checks in [((), False), (('allowed',), False), (('.',), False), ((), True)]:
             with self.subTest(writable=writable, checks=checks):
-                result = subprocess.run(sandbox.command([sys.executable, '-c', code], self.root,
+                result = subprocess.run(sandbox.command(['/usr/bin/python3', '-c', code], self.root,
                                         source, home, writable, checks), cwd='/', capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((dependencies / 'injected').exists())

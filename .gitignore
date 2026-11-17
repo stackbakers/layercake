@@ -1,22 +1,7 @@
 .env
-.env.*
-!.env.example
+secrets.env
 .local/
 __pycache__/
-node_modules/
-
-# Python package artifacts
 *.pyc
-dist/
-build/
-*.egg-info/
-.pytest_cache/
-.ruff_cache/
 .venv/
-
-# Generated test results and transient project state. Never tracked.
-test-results/
-.run/
-
-/.agent-delivery/config.local.json
-/.agent-delivery/telegram.env
+dist/

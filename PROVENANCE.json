@@ -1,0 +1,386 @@
+{
+  "schema": 1,
+  "sources": {
+    "/workspace": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+    "/devenv/core": "b8051ec9c78401abfe0159f720f104b66f844e5e",
+    "/devenv/aitools": "ec19bb8f5e3316ebdf1e8bd64eed4690eff7be75"
+  },
+  "policy": "Only explicitly selected committed files. Dirty /devenv/aitools/bin/aitools, secrets, homes, state and caches excluded. No license grant inferred; inherited notices remain with source files.",
+  "files": [
+    {
+      "source": "/workspace/copier.yml",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "copier.yml",
+      "sha256": "eda78bed7fadc195bcabaa093d710cedef6244657731859f93d64c92a21479ed"
+    },
+    {
+      "source": "/workspace/requirements-dev.txt",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "requirements-dev.txt",
+      "sha256": "4f191a51330b18461453451c8d1bd6700474b6b3e3d0b66fe0cae244bd5ac3dc"
+    },
+    {
+      "source": "/workspace/template/.agents/skills/template-update/SKILL.md",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/.agents/skills/template-update/SKILL.md",
+      "sha256": "d67fa89b7f77b1025a3d8eb3e62b03ccdc5171b58d40358f4ecc0ce3d798cc35"
+    },
+    {
+      "source": "/workspace/template/.agents/skills/template-update/agents/openai.yaml",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/.agents/skills/template-update/agents/openai.yaml",
+      "sha256": "4595a363ac165ec183623f909192cefe850f2c18d6574fef1b248393a8512148"
+    },
+    {
+      "source": "/workspace/template/.agents/skills/template-update/references/migration.md",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/.agents/skills/template-update/references/migration.md",
+      "sha256": "211748ad3164a42ac42e4af6fbfc2715cfbc7e53b42a31f2aa0e43ebce83a323"
+    },
+    {
+      "source": "/workspace/template/.agents/skills/template-update/scripts/check-update.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/.agents/skills/template-update/scripts/check-update.py",
+      "sha256": "0ad755097ed1d7b5e792d3d5e455bfe7749161156fdc524774079f224e95a0f6"
+    },
+    {
+      "source": "/workspace/template/.copier-answers.yml.jinja",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/.copier-answers.yml.jinja",
+      "sha256": "c7cacb773ba30a0f696032b0e8cef40e926f448ababdce8cd3692eede176abce"
+    },
+    {
+      "source": "/workspace/template/.devcontainer/devcontainer.json",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/.devenv.json.jinja",
+      "sha256": "6fab6038a119fe1dab1730630fd6df9d163f409ad47e7109b5a72c9783f93d72",
+      "original_destination": "template/.devcontainer/devcontainer.json",
+      "disposition": "replaced by shared variant/runtime contract"
+    },
+    {
+      "source": "/workspace/template/.dockerignore",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/.dockerignore",
+      "sha256": "34576043333c5e9f0efd4fce618012a878e24d2daea7db6ca2b050a5edc330b4"
+    },
+    {
+      "source": "/workspace/template/.env.example",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/.env.example.jinja",
+      "sha256": "2059e6ab018d37a7c24ce179bed841ebb485fad5b73e1ff0071a286e886b4f0c",
+      "original_destination": "template/.env.example",
+      "disposition": "replaced by shared variant/runtime contract"
+    },
+    {
+      "source": "/workspace/template/.env.example.jinja",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/.env.example.jinja",
+      "sha256": "1482d1664456138c24f1c358f1e7d16e048651ef648c837baad317211b3185c8"
+    },
+    {
+      "source": "/workspace/template/.gitignore",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/.gitignore",
+      "sha256": "056ad8c788b0029cb7a893cb6e0476e9689964778a440143a9632cc6586c0c2b"
+    },
+    {
+      "source": "/workspace/template/AGENTS.md",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/AGENTS.md",
+      "sha256": "0d40fdd0008bf3f165a2a18062d4de57b2da32220b379b982d42bb205f753dfb"
+    },
+    {
+      "source": "/workspace/template/Makefile",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/Makefile",
+      "sha256": "f477eb11f6fc7fb0b1fa3d951d01167eab4f9d60361f9b7873954f801f12d0cf"
+    },
+    {
+      "source": "/workspace/template/README.md",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/README.md",
+      "sha256": "ce30750ea6e8b805fee5cc380a4dcee1b8a6573dce5a5902a397d581a47ce8e5"
+    },
+    {
+      "source": "/workspace/template/docker-compose.yml",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/compose.yaml.jinja",
+      "sha256": "b59b5b6192d3e50f804f1c27d617a31f78e3d45fc7f25a517d369e0868195bdc",
+      "original_destination": "template/docker-compose.yml",
+      "disposition": "replaced by shared variant/runtime contract"
+    },
+    {
+      "source": "/workspace/template/docs/security.md",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/docs/security.md",
+      "sha256": "fcbce32bf95827b97b6730637edb11f00884dab4e1a97ad25e85b89068581344"
+    },
+    {
+      "source": "/workspace/template/infra/Dockerfile",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/Dockerfile.jinja",
+      "sha256": "58f49003fe3a74e7cff80f23b769f0563f0e05244141299dfb1cc0258039d7c3",
+      "original_destination": "template/infra/Dockerfile",
+      "disposition": "replaced by shared variant/runtime contract"
+    },
+    {
+      "source": "/workspace/template/infra/agent-tools/sandbox-smoke.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/agent-tools/sandbox-smoke.py",
+      "sha256": "5d51e3874c2ff1e6eb28cde5ad3b22fca51cee1d36aaa6cea749252b2c41499d"
+    },
+    {
+      "source": "/workspace/template/infra/agent-tools/sandbox.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/agent-tools/sandbox.py",
+      "sha256": "ff850a2cf8ec67a837ac88a8c7ec3ed00bda75e76fae894a757fed1f49215fbb"
+    },
+    {
+      "source": "/workspace/template/infra/agent-tools/smoke.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": null,
+      "sha256": "5ec3c000a20dadc78b5ed50578ac14461e7db0564a798dea41ee4bc7e26ea429",
+      "original_destination": "template/infra/agent-tools/smoke.py",
+      "delegated_to": "devenv-tools/smoke.py"
+    },
+    {
+      "source": "/workspace/template/infra/codex/config.toml",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": null,
+      "sha256": "96eee00243439eea8b8542b7e03de8e9392127e1d14625ac9677016489941d15",
+      "original_destination": "template/infra/codex/config.toml",
+      "delegated_to": "devenv-tools/codex/config.toml"
+    },
+    {
+      "source": "/workspace/template/infra/dev-container.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/dev-container.py",
+      "sha256": "f2a0956c2af59eb9823ecf47b24001bde3942a97f385ff95a185add49512b646"
+    },
+    {
+      "source": "/workspace/template/infra/devenv.mk",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/devenv.mk",
+      "sha256": "1610c119b4adbef02b4b8f3062a6ae81e6526af4a22a9c1857e6e952b84ac4ad"
+    },
+    {
+      "source": "/workspace/template/infra/docker-session.sh",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/docker-session.sh",
+      "sha256": "a5d6536c99801f1646f69f98294da88d43954a2d45d9e3da32b40bcc9de9d384"
+    },
+    {
+      "source": "/workspace/template/infra/entrypoint.sh",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/entrypoint.sh",
+      "sha256": "0476b8a960a0b21d9eb7df3bd6c71710ee5e2918a02cfa9c07a0920c8e04dd39"
+    },
+    {
+      "source": "/workspace/template/infra/interactive_env.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/interactive_env.py",
+      "sha256": "5967a3d926ebed5dd8fe0333fe248d0a09a0eebbd92d02fd63ce9dd318c18d6a"
+    },
+    {
+      "source": "/workspace/template/infra/project_config.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/project_config.py",
+      "sha256": "16871748a9f951413c4e52294b518b8a2f0cb21d41c8f2777f48eeb7725cad76"
+    },
+    {
+      "source": "/workspace/template/infra/security/apparmor.profile",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/security/apparmor.profile",
+      "sha256": "a7fc39932a4da60252f8fc7234b1d3d14c59c7ea923c281ac06c4f6773550e93"
+    },
+    {
+      "source": "/workspace/template/infra/security/engine-container.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/security/engine-container.py",
+      "sha256": "1e3d466859a7ddca014fac58313905d5b24322d6f3bb0ddd22ea3157a62866cf"
+    },
+    {
+      "source": "/workspace/template/infra/security/install-host.sh",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/security/install-host.sh",
+      "sha256": "531727bc8affa3a96b1573e38bb23e0741d729bad10c6ef6ed01050a5694ed83"
+    },
+    {
+      "source": "/workspace/template/infra/security/prepare.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/security/prepare.py",
+      "sha256": "7a61ac1bb21d2b79a3696a54dab8bf7adfd5daedfdad4e2ebaf2858e9bb9c217"
+    },
+    {
+      "source": "/workspace/template/infra/security/runtime-check.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/security/runtime-check.py",
+      "sha256": "0103bdd10e86d5f5a65aa67cc64526f0d4eb9c018ab0f51f2641023eefca4f3f"
+    },
+    {
+      "source": "/workspace/template/infra/security/seccomp.json",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/security/seccomp.json",
+      "sha256": "a1784b91e5e51e8de0433b7cde16d6855c5e7483b23f0b7a92878466c8ce757b"
+    },
+    {
+      "source": "/workspace/template/infra/security/upstream/LICENSE",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/security/upstream/LICENSE",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "source": "/workspace/template/infra/security/upstream/SOURCES.json",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/security/upstream/SOURCES.json",
+      "sha256": "0adaf3b7f6cefa675c6f85627d892cdfc786ae5f378fa2d75d8b7619b6ee8454"
+    },
+    {
+      "source": "/workspace/template/infra/security/upstream/apparmor-template.go",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/security/upstream/apparmor-template.go",
+      "sha256": "7da15d81aa5c507f5002b844fdc49a969904681447a2cc29222bd6cbe797163b"
+    },
+    {
+      "source": "/workspace/template/infra/security/upstream/seccomp-default.json",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/infra/security/upstream/seccomp-default.json",
+      "sha256": "6416b47770785a41ac59073cdc77d9fe98517df2799dc83ef207e622de3053f6"
+    },
+    {
+      "source": "/workspace/template/project/interactive-env.json",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/project/interactive-env.json",
+      "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+    },
+    {
+      "source": "/workspace/template/project/packages.txt",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "template/project/packages.txt",
+      "sha256": "0b97a54998251bb99341f74fdf711ba18bbc3f51f1d6dcfee1a8f39d6cf7fcba"
+    },
+    {
+      "source": "/workspace/tools/template-release.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tools/template-release.py",
+      "sha256": "71e3aa4d652a9cb65f74b6a4938f0c45ffa1179d152937a09e72f80b8804371f"
+    },
+    {
+      "source": "/workspace/tools/template-toolchain.sh",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tools/template-toolchain.sh",
+      "sha256": "d52ad0dd9a93e499e77723691ed06812c178999e2dff8b87800c2e0b13df1f5f"
+    },
+    {
+      "source": "/workspace/tools/toolchain-checks.mk",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tools/toolchain-checks.mk",
+      "sha256": "079b58ae3d83d7c304cc015b1ff08d40c0de52b0917cfb2bf9c7bd6301efdc1d"
+    },
+    {
+      "source": "/workspace/tools/toolchain-entrypoint.sh",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tools/toolchain-entrypoint.sh",
+      "sha256": "02b842febe2c80e458c662d4afed4a3ededf5096360a08a29ac2403f5b872c38"
+    },
+    {
+      "source": "/workspace/tools/toolchain.Dockerfile",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tools/toolchain.Dockerfile",
+      "sha256": "ba1c0eab8e73063d6c7fbd49991207be26eb66639da952d1320795b47521a934"
+    },
+    {
+      "source": "/workspace/tools/toolchain.Dockerfile.dockerignore",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tools/toolchain.Dockerfile.dockerignore",
+      "sha256": "6be22c14f7fb1c576391341e3e9ca37642927caa22dbe83c2c5222fdb9245c73"
+    },
+    {
+      "source": "/workspace/tests/__init__.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tests/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "source": "/workspace/tests/test_copier_releases.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tests/test_copier_releases.py",
+      "sha256": "66caf7054d02ca29135a506e03e10dd0ec6573e603ee44ce2f7cb178779441fa"
+    },
+    {
+      "source": "/workspace/tests/test_dev_container.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tests/test_dev_container.py",
+      "sha256": "1a3086b9020cb511417000a972adbb08f420d25fcd421a350e80276890bf1e82"
+    },
+    {
+      "source": "/workspace/tests/test_docker_session.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tests/test_docker_session.py",
+      "sha256": "da3e02b0f57643087c048ef373165d4c64a4d96d9899e180cbd9e936364a3a02"
+    },
+    {
+      "source": "/workspace/tests/test_init.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tests/test_runtime.py",
+      "sha256": "33277ceb416a9ea032fb97d7697629233e590bacfdfd1e49094356167dbc527d",
+      "original_destination": "tests/test_init.py",
+      "disposition": "replaced by shared variant/runtime contract"
+    },
+    {
+      "source": "/workspace/tests/test_project_config.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tests/test_runtime.py",
+      "sha256": "8566f900b0adf50a04caa38a9ef8654d90de3d498ac0f6d579ba1a565aef0e30",
+      "original_destination": "tests/test_project_config.py",
+      "disposition": "replaced by shared variant/runtime contract"
+    },
+    {
+      "source": "/workspace/tests/test_sandbox.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tests/test_sandbox.py",
+      "sha256": "63b271947bbf4a5460a6beb61955843a905bb756a9df4698275bbbc3353192c0"
+    },
+    {
+      "source": "/workspace/tests/test_security_profiles.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tests/test_security_profiles.py",
+      "sha256": "7f47ba40cf756b37fea7f5531f134192571a5f1e3310bb96c99c3e03bc155a6f"
+    },
+    {
+      "source": "/workspace/tests/test_template_boundary.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tests/test_variants.py",
+      "sha256": "b2ccd74dacbcf59edd99d25557d349a11cdf4a242bc0c3b99dffff83a4be80e3",
+      "original_destination": "tests/test_template_boundary.py",
+      "disposition": "replaced by shared variant/runtime contract"
+    },
+    {
+      "source": "/workspace/tests/test_template_compose.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tests/test_variants.py",
+      "sha256": "84cf86594c19fc2d3db70a6ae4e74a76f359901b660144374e712305a5683793",
+      "original_destination": "tests/test_template_compose.py",
+      "disposition": "replaced by shared variant/runtime contract"
+    },
+    {
+      "source": "/workspace/tests/test_template_toolchain.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tests/test_template_toolchain.py",
+      "sha256": "360626e4f727e10217fdf519fe0472da2d6096bce127b00fba84cc84a15a5f27"
+    },
+    {
+      "source": "/workspace/tests/test_template_update.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "destination": "tests/test_template_update.py",
+      "sha256": "65db3a1ec8b329da13e321f2c3b71621051cf5c51028589b4e39a9648b34fcd2"
+    },
+    {
+      "source": "/workspace/.agents/skills/template-update/scripts/check-update.py",
+      "destination": ".agents/skills/template-update/scripts/check-update.py",
+      "revision": "6777bbac7da3c2886b70183b2b66879ab0ff361d",
+      "sha256": "35c7aecd29a09ea5dad588f9605b84426d29b12fc2f45c69ef39ee19f64bcd64"
+    }
+  ],
+  "checksum_scope": "sha256 values describe the committed source bytes; transformed destinations are identified explicitly."
+}
