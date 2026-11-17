@@ -1,7 +1,0 @@
-# Allow only image inputs; never send the checkout or local credentials.
-**
-!requirements-dev.txt
-!tools/
-!tools/toolchain-entrypoint.sh
-!tools/toolchain.Dockerfile
-!tools/toolchain.Dockerfile.dockerignore

@@ -1,0 +1,30 @@
+{
+  "interface": 1,
+  "kind": "skill",
+  "name": "delegate-change",
+  "files": [
+    "skills/delegate-change/SKILL.md",
+    "skills/delegate-change/agents/openai.yaml",
+    "skills/delegate-change/integration/runtime.env.example",
+    "skills/delegate-change/references/telegram.md",
+    "skills/delegate-change/scripts/check-platform.py",
+    "skills/delegate-change/scripts/delegate-telegram.py",
+    ".claude/skills/delegate-change/SKILL.md",
+    "skills/delegate-change/integration/compose.json",
+    "skills/delegate-change/integration/build.json"
+  ],
+  "capabilities": [],
+  "compose": [
+    "skills/delegate-change/integration/compose.json"
+  ],
+  "build": [
+    "skills/delegate-change/integration/build.json"
+  ],
+  "commands": {
+    "delegate-telegram": "skills/delegate-change/scripts/delegate-telegram.py"
+  },
+  "variants": [
+    "debian",
+    "alpine"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "interface": 1,
+  "kind": "skill",
+  "name": "commit",
+  "files": [
+    "skills/commit/SKILL.md"
+  ],
+  "capabilities": [],
+  "compose": []
+}

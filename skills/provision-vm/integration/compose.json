@@ -1,0 +1,9 @@
+{
+  "services": {
+    "dev": {
+      "environment": {
+        "DEVENV_PROVISION_VM": "1"
+      }
+    }
+  }
+}

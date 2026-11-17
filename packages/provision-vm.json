@@ -1,0 +1,25 @@
+{
+  "interface": 1,
+  "kind": "skill",
+  "name": "provision-vm",
+  "files": [
+    "skills/provision-vm/SKILL.md",
+    "skills/provision-vm/agents/openai.yaml",
+    "skills/provision-vm/scripts/provision-vm.py",
+    "skills/provision-vm/integration/compose.json",
+    "skills/provision-vm/integration/build.json"
+  ],
+  "capabilities": [
+    "docker-host"
+  ],
+  "compose": [
+    "skills/provision-vm/integration/compose.json"
+  ],
+  "build": [
+    "skills/provision-vm/integration/build.json"
+  ],
+  "variants": [
+    "debian",
+    "alpine"
+  ]
+}

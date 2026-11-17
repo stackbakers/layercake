@@ -1,0 +1,9 @@
+{
+  "services": {
+    "dev": {
+      "environment": {
+        "DEVENV_DELEGATE_CHANGE": "1"
+      }
+    }
+  }
+}

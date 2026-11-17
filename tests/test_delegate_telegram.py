@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / 'template/.agents/skills/delegate-change/scripts/delegate-telegram.py'
+SCRIPT = ROOT / 'skills/delegate-change/scripts/delegate-telegram.py'
 spec = importlib.util.spec_from_file_location('telegram_bridge', SCRIPT)
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)

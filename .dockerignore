@@ -1,8 +1,0 @@
-.git
-.env
-.env.*
-!.env.example
-.local
-**/__pycache__
-
-**/node_modules

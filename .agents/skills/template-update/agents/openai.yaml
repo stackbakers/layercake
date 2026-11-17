@@ -1,4 +1,0 @@
-interface:
-  display_name: "Template Update"
-  short_description: "Copier-Release prüfen und lokal integrieren"
-  default_prompt: "Nutze $template-update, um die Copier-Basis und das Zielrelease zu prüfen, das Projekt auf einem Updatebranch zu aktualisieren und nach erfolgreichen Checks lokal zu integrieren."
