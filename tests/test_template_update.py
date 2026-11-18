@@ -61,7 +61,7 @@ class TemplateUpdateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             mirror=Path(directory)/'source'
             git(self.root,'clone','--quiet',str(self.source),str(mirror))
-            path=mirror/'copier.yml';document=yaml.safe_load(path.read_text());document['_devenv_interface']=2;document['_min_copier_version']='9.19.1';document['_subdirectory']='template';path.write_text(yaml.safe_dump(document));commit(mirror,'incompatible interface fixture')
+            path=mirror/'copier.yml';document=yaml.safe_load(path.read_text());document['_devenv_interface']=3;document['_min_copier_version']='9.19.1';document['_subdirectory']='template';path.write_text(yaml.safe_dump(document));commit(mirror,'incompatible interface fixture')
             before=contents(self.project)
             with self.assertRaisesRegex(ValueError,'Schnittstelle'):
                 check.compatible(mirror,git(mirror,'rev-parse','HEAD'))
@@ -81,6 +81,7 @@ class TemplateUpdateTests(unittest.TestCase):
             self.assertFalse((legacy/'.copier-answers.yml').exists());self.assertFalse((legacy/'.devenv.json').exists())
 
     def test_unchanged_owned_symlink_and_gitlink_survive_review(self):
+        (self.project / 'project').mkdir()
         link=self.project/'project/link';link.symlink_to('/nonexistent/foreign/target')
         module=self.project/'project/module';module.mkdir();git(module,'init','-q');(module/'file').write_text('one');commit(module,'module one');oid=git(module,'rev-parse','HEAD')
         git(self.project,'update-index','--add','--cacheinfo','160000',oid,'project/module');commit(self.project,'owned link and module')
@@ -184,7 +185,7 @@ class TemplateUpdateTests(unittest.TestCase):
         data['_src_path'] = str(source)
         path.write_text(yaml.safe_dump(data))
         commit(self.project, 'Use isolated alias source')
-        state = check.plan(self.project)
+        state = check.plan(self.project, ref='v1.1.1')
         self.assertEqual(state['target_ref'], 'v1.1.1')
         self.start(state)
         self.assertEqual(yaml.safe_load(path.read_text())['_commit'], 'v1.1.0')
@@ -230,11 +231,10 @@ class TemplateUpdateTests(unittest.TestCase):
         self.assertEqual(check.inspect(state, ready=True)['phase'], 'integrated')
         self.assertEqual(git(self.project, 'rev-parse', 'HEAD:vendor/library'), dependency)
 
-    def test_default_selects_latest_compatible_stable_same_major(self):
+    def test_default_selects_latest_stable_including_major(self):
         state = check.plan(self.project)
-        self.assertEqual(state['target_ref'], 'v1.1.0')
+        self.assertEqual(state['target_ref'], 'v2.0.0')
         self.assertEqual(state['target_commit'], self.source_b)
-        self.assertEqual(state['skipped_releases'][0]['ref'], 'v1.2.0')
         self.assertEqual(release.COPIER_VERSION, check.COPIER_VERSION)
         self.assert_unchanged_failure(lambda: self.plan('v1.2.0'), 'inkompatibel')
         for ref in ('HEAD', 'main', 'v1.9.0-rc1', 'v9.0.0'):
@@ -654,6 +654,77 @@ class TemplateUpdateTests(unittest.TestCase):
             self.assert_unchanged_failure(lambda: check.legacy_basis(self.project, unproven))
         self.assertFalse(answers_path.exists())
         self.assertEqual(git(self.project, 'branch', '--format=%(refname:short)'), 'main')
+
+    def test_migrate_v1_project_on_update_branch(self):
+        source = self.case / 'v1-to-v2'
+        source.mkdir()
+        old_archive = self.case / 'v1.tar'
+        git(REPO, 'archive', '--output', str(old_archive), 'v0.1.2', 'copier.yml', 'template')
+        with tarfile.open(old_archive) as archive:
+            archive.extractall(source, filter='data')
+        git(source, 'init', '-q', '-b', 'main')
+        commit(source, 'Old release')
+        git(source, 'tag', 'v0.1.2')
+        output = self.case / 'migrating-project'
+        release.create_output('generate', str(source), 'v0.1.2', 'migration-test', output)
+        git(output, 'init', '-q', '-b', 'main')
+        compose_path = output / 'compose.yaml'
+        document = yaml.safe_load(compose_path.read_text())
+        document['services']['dev']['volumes'].append('./data:/data')
+        compose_path.write_text(yaml.safe_dump(document))
+        (output / 'project/packages.txt').write_text('jq\n')
+        skill = output / '.agents/skills/my-skill/SKILL.md'
+        skill.parent.mkdir()
+        skill.write_text('project skill\n')
+        dotfile = output / 'project/user.sh'
+        dotfile.write_text('#!/bin/sh\ntrue\n')
+        secret = output / 'secrets.env'
+        secret.write_text('EXAMPLE=do-not-copy\n')
+        commit(output, 'Old project with mount, packages, skills and dotfiles')
+        original = git(output, 'rev-parse', 'HEAD')
+
+        shutil.rmtree(source / 'template')
+        shutil.copytree(REPO / 'template', source / 'template',
+                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        shutil.copyfile(REPO / 'copier.yml', source / 'copier.yml')
+        commit(source, 'New template contract')
+        git(source, 'tag', 'v1.0.0')
+        git(source, 'tag', 'v2.0.0-rc.1')
+        state = check.plan(output)
+        self.assertEqual((state['source_interface'], state['target_interface']), (1, 2))
+        self.assertEqual(state['target_ref'], 'v1.0.0')
+        git(output, 'switch', '-c', state['update_branch'], state['base_commit'])
+        updater = REPO / 'template/infra/template-update.py'
+        result = subprocess.run([sys.executable, str(updater), '--ref', state['target_commit']],
+                                cwd=output, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(git(output, 'rev-parse', 'main'), original)
+        with self.assertRaisesRegex(ValueError, 'compose.yaml'):
+            check.inspect(state, ready=True)
+
+        # Apply the documented mapping after reviewing the five owned inputs.
+        new = self.case / 'new-base'
+        release.create_output('generate', str(source), 'v1.0.0', 'migration-test', new)
+        current = yaml.safe_load((new / 'compose.yaml').read_text())
+        current['services']['dev']['volumes'] = ['./data:/data']
+        compose_path.write_text(yaml.safe_dump(current))
+        dockerfile = (new / 'Dockerfile').read_text()
+        packages = (output / 'project/packages.txt').read_text().strip()
+        (output / 'Dockerfile').write_text(dockerfile.replace(
+            'USER dev', 'RUN apt-get update && apt-get install -y ' + packages + '\n'
+            'COPY --chmod=0755 project/user.sh /usr/local/bin/devenv-home\nUSER dev'))
+        check.inspect(state, ready=True)
+        self.assertEqual(skill.read_text(), 'project skill\n')
+        self.assertEqual(secret.read_text(), 'EXAMPLE=do-not-copy\n')
+        self.assertEqual(dotfile.read_text(), '#!/bin/sh\ntrue\n')
+        self.assertEqual(current['services']['dev']['volumes'], ['./data:/data'])
+        self.assertIn('apt-get install -y jq', (output / 'Dockerfile').read_text())
+        commit(output, 'Migrate to Compose and Dockerfile contract')
+        state['integration_commit'] = git(output, 'rev-parse', 'HEAD')
+        git(output, 'switch', 'main')
+        git(output, 'merge', '--ff-only', state['update_branch'])
+        self.assertEqual(check.inspect(state, ready=True)['phase'], 'integrated')
+        self.assertTrue(check.plan(output)['already_current'])
 
 
 if __name__ == '__main__':

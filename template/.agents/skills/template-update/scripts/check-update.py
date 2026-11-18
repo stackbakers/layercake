@@ -117,7 +117,8 @@ def read_answers(root):
 
 def compatible(source, commit):
     config = mapping(git(source, 'show', f'{commit}:copier.yml'))
-    if config.get('_devenv_interface',1) != 1:
+    interface = config.get('_devenv_interface', 1)
+    if interface not in (1, 2):
         raise ValueError('Template-Schnittstelle inkompatibel; explizite Migration erforderlich.')
     if config.get('_subdirectory') != 'template' or str(
             config.get('_min_copier_version')) != COPIER_VERSION:
@@ -125,6 +126,7 @@ def compatible(source, commit):
     if any(config.get(key) for key in ('_tasks', '_migrations', '_jinja_extensions')):
         raise ValueError('Release verlangt nicht freigegebene Ausführung; kein --trust.')
     git(source, 'cat-file', '-e', f'{commit}:template/.copier-answers.yml.jinja')
+    return interface
 
 
 def release_tuple(ref):
@@ -153,7 +155,7 @@ def legacy_basis(project, old_commit):
 def protected(name):
     return (name in ('compose.yaml', 'Dockerfile', 'project.mk', '.devenv.json', '.components.lock.json')
             or name.startswith(('project/', '.vendor/', '.claude/'))
-            or name.startswith('.agents/skills/') and not name.startswith('.agents/skills/template-update/'))
+            or name.startswith('.agents/skills/') and not name.startswith(('.agents/skills/template-update/', '.agents/skills/provision-vm/')))
 
 
 def ownership_tree(root, ref='HEAD'):
@@ -169,13 +171,13 @@ def ownership_tree(root, ref='HEAD'):
 
 
 
-def verify_owned_worktree(root, snapshot):
+def verify_owned_worktree(root, snapshot, migration_paths=()):
     index = {}
     entries = subprocess.run(['git','-C',str(root),'ls-files','--stage','-z'],check=True,capture_output=True).stdout.split(b'\0')
     for entry in filter(None,entries):
         info, raw_name = entry.split(b'\t',1)
         mode,oid,stage = info.decode().split();name=raw_name.decode()
-        if protected(name) and stage=='0':
+        if protected(name) and name not in migration_paths and stage=='0':
             index[name]=mode+' '+('commit' if mode=='160000' else 'blob')+' '+oid
     if index != snapshot:
         raise ValueError('Template update changed project-owned/imported index entries')
@@ -256,7 +258,6 @@ def plan(project, target_branch=None, ref=None):
             raise ValueError('Lokale Herkunft muss absolut sein.')
         if Path(source).resolve() == root:
             raise ValueError('Kein Selbstupdate des Template-Entwicklungsrepositorys.')
-    skipped = []
     with tempfile.TemporaryDirectory(prefix='template-update-source-') as temporary:
         mirror = Path(temporary) / 'source.git'
         git(root, 'clone', '--mirror', '--', source, str(mirror))
@@ -264,26 +265,15 @@ def plan(project, target_branch=None, ref=None):
         old_hash = git(mirror, 'rev-parse', '--verify', f'refs/tags/{old_ref}^{{commit}}')
         if old_hash != base_answers['_source_commit']:
             raise ValueError('Basis-Tag verändert oder Herkunft nicht belegt; anhalten.')
-        compatible(mirror, old_hash)
+        source_interface = compatible(mirror, old_hash)
         if ref is None:
-            candidates = sorted((release_tuple(tag), tag) for tag in git(mirror, 'tag', '--list').splitlines()
-                                if RELEASE.fullmatch(tag) and release_tuple(tag)[0] == release_tuple(old_ref)[0]
-                                and release_tuple(tag) >= release_tuple(old_ref))
-            for _, candidate in reversed(candidates):
-                candidate_hash = git(mirror, 'rev-parse', f'refs/tags/{candidate}^{{commit}}')
-                try:
-                    compatible(mirror, candidate_hash)
-                except ValueError as exc:
-                    skipped.append(dict(ref=candidate, reason=str(exc)))
-                    continue
-                ref = candidate
-                break
-            if ref is None:
-                raise ValueError('Kein stabiles kompatibles Release gefunden.')
+            candidates = (tag for tag in git(mirror, 'tag', '--list').splitlines()
+                          if RELEASE.fullmatch(tag))
+            ref = max(candidates, key=release_tuple)
         if release_tuple(ref) < release_tuple(old_ref):
             raise ValueError('Downgrade nicht zulässig.')
         target_hash = git(mirror, 'rev-parse', '--verify', f'refs/tags/{ref}^{{commit}}')
-        compatible(mirror, target_hash)
+        target_interface = compatible(mirror, target_hash)
     branches = git(root, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').splitlines()
     stem = 'chore-template-update' if 'chore' in branches else 'chore/template-update'
     update_branch = stem
@@ -296,7 +286,8 @@ def plan(project, target_branch=None, ref=None):
                 base_commit=base, source=source, source_ref=old_ref, source_commit=old_hash,
                 target_ref=ref, target_commit=target_hash, project_name=base_answers['project_name'],
                 update_branch=update_branch, already_current=target_hash == old_hash,
-                skipped_releases=skipped, ownership_snapshot=ownership_tree(root, base))
+                source_interface=source_interface, target_interface=target_interface,
+                ownership_snapshot=ownership_tree(root, base))
 
 
 def inspect(state, ready=False):
@@ -423,13 +414,30 @@ def inspect(state, ready=False):
     if ready or integrated:
         snapshot = state.get('ownership_snapshot')
         if snapshot is not None:
+            migration_paths = ()
+            if (state.get('source_interface'), state.get('target_interface')) == (1, 2):
+                migration_paths = ('compose.yaml', 'Dockerfile')
+                compose = (git(root, 'show', f'{target_head}:compose.yaml') if integrated
+                           else (root / 'compose.yaml').read_text())
+                services = mapping(compose).get('services', {})
+                dev = services.get('dev', {}) if isinstance(services, dict) else None
+                if (not isinstance(dev, dict)
+                        or dev.get('extends') != {'file': '.devenv/compose.yaml', 'service': 'dev'}
+                        or 'base' not in services
+                        or not (integrated or (root / 'Dockerfile').is_file())):
+                    raise ValueError('Vertragswechsel noch nicht umgesetzt: compose.yaml und Dockerfile prüfen.')
+            expected = {k: v for k, v in snapshot.items() if k not in migration_paths}
             actual = ownership_tree(root, target_head if integrated else 'HEAD')
-            if integrated and actual != snapshot:
+            actual = {k: v for k, v in actual.items() if k not in migration_paths}
+            if actual != expected:
                 raise ValueError('Template update changed project-owned/imported files')
             if not integrated:
-                verify_owned_worktree(root,snapshot)
+                verify_owned_worktree(root, expected, migration_paths)
         if conflicts or suspicious:
-            raise ValueError('Ungelöste Konflikte: Index, Konfliktmarker oder .rej prüfen.')
+            paths = set(suspicious)
+            if conflicts:
+                paths.update(git(root, 'diff', '--name-only', '--diff-filter=U').splitlines())
+            raise ValueError('Ungelöste Konflikte: ' + ', '.join(sorted(paths)))
         if pair != target:
             raise ValueError('Zielmetadaten fehlen; partiellen Render prüfen, nicht erneut starten.')
         diff_check(root)

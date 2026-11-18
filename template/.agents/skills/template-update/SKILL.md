@@ -44,15 +44,11 @@ keine pauschale `ours`-/`theirs`-Auflösung.
    bei Mehrdeutigkeit klären. Explizite Vorgaben prüfen. Originalbranch merken;
    Featurebranch-Inhalte nicht übernehmen. Seine Metadaten müssen denen des
    Hauptbranches entsprechen.
-6. Explizites Zielrelease bevorzugen. Ohne Vorgabe wählt das Werkzeug das neueste
-   stabile `vMAJOR.MINOR.PATCH` derselben Major-Linie mit unterstütztem Vertrag
-   (`_subdirectory: template`, Copier-Pin, keine ausführenden Erweiterungen).
-   Das ist die automatische Kompatibilitätsgrenze; Majorwechsel nur bei explizitem
-   Ziel und fachlicher Prüfung der Breaking Changes. Keine Prereleases, kein HEAD,
-   kein stiller Downgrade. Quelle, altes und neues Tag samt vollständigen Commits
-   **vor dem Schreiben berichten**; übersprungene inkompatible neuere Releases
-   anhand der Quellkonfiguration erläutern. Bei gleichem Quellcommit „bereits
-   aktuell“ melden, ohne Branch, Render oder Commit.
+6. Ohne Zielvorgabe wählt das Werkzeug das numerisch neueste stabile
+   `vMAJOR.MINOR.PATCH` auch über Major-Grenzen hinweg. Quelle, Basis und
+   Ziel mit vollständigen Commits vor dem Schreiben berichten. Bei gleichem
+   Quellcommit „bereits aktuell“ melden. Vergleiche bei einem Vertragswechsel
+   `source_interface` und `target_interface` und lies die passende Migration.
 
 Beispiel (Werkzeugpfad relativ zu diesem Skill auflösen):
 
@@ -201,16 +197,14 @@ Ohne gültige Copier-Basis keinen Updateversuch starten. Nur bei ausdrücklichem
 Migrationsauftrag [Migrationsablauf](references/migration.md) lesen und ausführen.
 Ein Updateauftrag allein autorisiert weder Migration noch erfundene Metadaten.
 
-## Getrenntes Dateieigentum (Integrationsschnittstelle 1)
+## Projektdateien und Vertragswechsel
 
-Copier aktualisiert `infra/`, Makefile und diesen Skill. `compose.yaml`,
-`Dockerfile`, `project/`, `project.mk` und `.devenv.json` sind projektbesessen;
-`.vendor/`, importierte Skills/Adapter und `.components.lock.json` gehören zur
-gewählten Komponentenrevision. `_skip_if_exists` und die Eigentumssnapshot-
-Prüfung erhalten diese Bereiche. Eigene Skills, Secrets und lokale Zustände
-bleiben erhalten. Komponentenrevisionen nur separat ausdrücklich mit
-`infra/components.py update` ändern, nie während des Templateupdates.
+`infra/template-update.py` schützt Compose, Dockerfile und eigene/importierte
+Dateien mit Copier-Excludes. Copier aktualisiert unter anderem `.devenv/`,
+Makefile, VS-Code-Adapter und die Template-Skills.
 
-Den Eigentums-Einstieg `infra/template-update.py` verwenden: dessen explizite
-Copier-Excludes schützen auch upstream gelöschte Projekt-/Komponentendateien.
-Ein direkter ungefilterter `copier update` erfüllt diesen Eigentumsvertrag nicht.
+Beim Wechsel von Schnittstelle 1 auf 2 nach dem Copier-Render auf dem
+Updatebranch [den Laufzeitvertrag übertragen](references/compose-migration.md).
+Prüfe anschließend `make config`, die eigene Projektkonfiguration und die
+beiden geänderten Projektdateien im Diff. Der Hauptbranch bleibt bis zur
+erfolgreichen Prüfung auf seinem Ausgangscommit.

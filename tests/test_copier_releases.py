@@ -137,7 +137,7 @@ class CopierReleaseTests(unittest.TestCase):
                 answers = yaml.safe_load((output / '.copier-answers.yml').read_text())
                 self.assertEqual({key: answers[key] for key in ('_commit','_src_path','project_name','_source_commit')}, {'_commit': 'v1.0.0', '_src_path': str(self.source),
                                           'project_name': name, '_source_commit': self.commit_a})
-                self.assertIn(f'COMPOSE_PROJECT_NAME={name}\n', (output / '.env.example').read_text())
+                self.assertEqual(yaml.safe_load((output / 'compose.yaml').read_text())['name'], name)
                 self.assertEqual((output / 'infra/fixture/update.txt').read_text(), 'release A\n')
                 self.assertFalse((output / 'infra/fixture/untracked.txt').exists())
                 self.assertFalse((output / '.git').exists())
@@ -147,9 +147,8 @@ class CopierReleaseTests(unittest.TestCase):
                     self.assertNotIn(path.name, ('.git', '.local', '.venv', '.agent-delivery',
                         'tests', 'openspec', 'node_modules', '__pycache__', '.env', '.env.private',
                         'requirements-dev.txt', 'copier.yml'))
-                # Existing Go template and Docker formatting braces must stay literal.
-                self.assertEqual((output / 'infra/security/upstream/apparmor-template.go').read_bytes(),
-                    (REPO / 'template/infra/security/upstream/apparmor-template.go').read_bytes())
+                self.assertEqual((output / '.devenv/tmux.conf').read_bytes(),
+                                 (REPO / 'template/.devenv/tmux.conf').read_bytes())
 
     def test_invalid_names_are_rejected_by_copier_before_any_project_change(self):
         for name in ('', '../escape', 'a/b', 'a\\b', 'Upper', '-start', '_start',

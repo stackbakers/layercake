@@ -1,0 +1,23 @@
+services:
+  dev:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      additional_contexts:
+        base: service:base
+      args:
+        DEV_UID: "${DEVENV_UID:-1000}"
+        DEV_GID: "${DEVENV_GID:-1000}"
+    init: true
+    working_dir: /workspace
+    environment:
+      HOME: /home/dev
+      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME}
+    env_file:
+      - path: ../secrets.env
+        required: false
+        format: raw
+    volumes:
+      - ../:/workspace
+      - home:/home/dev
+    command: ["sleep", "infinity"]

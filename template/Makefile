@@ -1,2 +1,1 @@
-include infra/devenv.mk
--include project.mk
+include .devenv/devenv.mk

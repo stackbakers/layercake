@@ -1,6 +1,0 @@
-**
-!Dockerfile.*
-!install.sh
-!smoke.py
-!codex/
-!codex/config.toml

@@ -1,108 +1,75 @@
-# Development workspace
+# Entwicklungsumgebung
 
-Compose is the versioned runtime source; Make works without an editor. Host
-requirements: Linux Docker Engine, Compose >=2.30 (raw optional env files and
-additional build contexts), Make, Python >=3.10. Public image/package downloads
-are needed for the first build. The validated host family is Linux x86_64.
+Auf dem Linux-Host brauchst du Docker mit Compose und BuildKit, Make und
+Python 3. `make` öffnet tmux, `make shell` die konfigurierte Shell. Detach mit
+`Ctrl-b d` lässt die Sitzung weiterlaufen. `make stop` stoppt den Container,
+`make down` entfernt Container und Netz. Das Home-Volume bleibt in beiden Fällen.
 
-```sh
-make init       # creates local .env and empty secrets.env (0600), preserves existing
-make build      # tools -> optional personal -> project, without replacing sessions
-make up         # builds changed inputs and starts without replacing an old container
-make shell
-python3 infra/dev-container.py exec -- python3 --version
-python3 infra/dev-container.py --directory project --no-tty exec -- git status
-make tmux
-make stop       # preserves Home and workspace
-make recreate   # deliberately adopts new image/config; first stop a running session
-make down       # preserves volumes; never adds -v
-make config     # validates quietly, never prints expanded runtime values
-```
+- In `compose.yaml` legst du Shell, Mounts, Build-Kontexte und OpenSpec-Agenten fest.
+- Im `Dockerfile` installierst du die Projekt- und Benutzerwerkzeuge.
+  Installiere eine andere Shell dort und setze ihren absoluten Pfad in Compose
+  unter `services.dev.environment.SHELL`. Die letzte Anweisung `USER dev`
+  bestimmt den Benutzer für den Einstieg.
+- Die gemeinsamen Dateien liegen unter `.devenv/` und werden mit dem Template
+  aktualisiert. `.local/compose.json` wird automatisch für diesen Host erzeugt.
 
-The controller takes its project name from this project's .env or .devenv.json,
-so a parent development shell cannot redirect it to another project Home.
-Inherited COMPOSE_PROFILES and DOCKER_DEFAULT_PLATFORM are ignored; select
-profiles explicitly in .devenv.json and platform in the project-owned Compose.
-COMPOSE_FILE remains an explicit file selection; nonexistent files fail before
-any Docker mutation. Host HOME is for Docker's client only; dev uses its configured
-Home and never mounts it automatically.
+`make build` nutzt den Cache. `make rebuild` bezieht aktuelle Basis-Images und
+führt Installationen neu aus. Danach startet `make up` die neue Image-Version.
+Für Agenten mit Paketmanager-Installationen kannst du dessen `latest`-Kanal
+im eigenen Dockerfile verwenden.
 
-Host UID/GID are initialized in `.env`; standard variants run non-root with this
-identity. Keep UID/GID stable for an existing Home. Each Compose project owns its
-Home volume and tool logins; the host Home is not mounted. Workspace maps to
-`/workspace`. Arguments after `--` are passed directly; quoting, exit status and
-streams survive. Noninteractive stdin/stdout disables TTY; shell/tmux require the
-configured executable and report a missing image prerequisite.
+## SSH, Zwischenablage und VS Code
 
-Build/up never silently replace a running session. If inputs/image changed,
-follow `make stop; make recreate`. A key-only change needs recreate, no build.
-Custom images can omit Python, package management, bash and tmux entirely; define
-image/build, user, home, shell and command deliberately in `compose.yaml` and
-`.devenv.json`. The starter never installs target-image packages at runtime.
-If running this controller inside another container, set explicit
-`WORKSPACE_SOURCE=/actual/daemon/host/path` in `.env`; bind sources belong to the
-Docker daemon host. Normal host use needs no override. External worktree gitdirs
-and common metadata must be listed in `.devenv.json` `git_metadata`, mounted at
-their original absolute paths; unresolved external pointers fail before exec.
+Mit einem lokalen SSH-Agenten greift `ssh-add -l` im Container auf dessen
+Identitäten zu. Für Builds mit privatem Git-Checkout gibst du in Compose
+ausdrücklich `build.ssh: [default]` an und nutzt im Dockerfile einen
+BuildKit-SSH-Mount.
 
-Project ownership and updates:
+Für X11 oder XWayland müssen der lokale Display-Socket und ein für den Nutzer
+lesbares Xauthority-Cookie verfügbar sein. Installiere dafür `xauth` auf dem
+Host. Im tmux-Kopiermodus kopiert `y` zu PRIMARY und `Ctrl-c` zu CLIPBOARD.
+Nach dem Präfix fügt `P` aus PRIMARY ein und `Ctrl-v` aus CLIPBOARD. Neu
+erstellte Home-Volumes erhalten dazu eine `.tmux.conf`. Vorhandene Dateien
+haben Vorrang. Wenn sich ein gebundener Socket bei gleichem Pfad ersetzt,
+erstelle den Container mit `make down && make up` neu.
 
-| Area | Owner / update |
-| --- | --- |
-| infra/, Makefile, template-update | template; controlled Copier update branch |
-| compose.yaml, Dockerfile, project/, project.mk, .devenv.json | project seeds; protected after generation |
-| .vendor/, imported skills/adapters, .components.lock.json | fixed component revision; explicit component update |
-| .env, secrets.env, compose.override.yaml, .local/, Home | local state; never distributed or overwritten |
+`DEVENV_SSH=on` und `DEVENV_X11=on` verlangen die jeweilige Anbindung
+ausdrücklich. Mit `off` schaltest du sie ab. Ohne Vorgabe wird eine verfügbare
+Anbindung verwendet. Der Modus `DEVENV_X11=off make` funktioniert auch auf
+einem Host ohne grafische Sitzung.
 
-The lock records source, resolved commit, explicit paths, SHA256, executable modes
-and interface 1. `python3 infra/components.py verify` checks ownership. To update
-one component explicitly:
+VS Code verwendet über „Reopen in Container“ denselben Dienst, Workspace und
+Home-Speicher. Der Editor startet denselben Dienst über `make up`. Laufzeit-Tokens
+können in der ignorierten `secrets.env` stehen.
 
-```sh
-python3 infra/components.py update --kind skill --name provision-vm --source /path/to/agent-skills --ref FULL_COMMIT --variant debian
-make config
-make build
-make stop
-make recreate
-```
+## OpenSpec und weitere Skills
 
-Own skill collisions, changed imports, symlinks, unsafe files and incompatible
-interfaces fail before replacing files. Component updates leave template-update
-and project-owned files alone. Template updates preserve selected component
-revisions. Read `.agents/skills/template-update/SKILL.md`; old-layout migration
-requires the explicit mapping in its references/migration.md, no automatic switch.
+Trage unter `services.dev.environment.OPENSPEC_TOOLS` die gewünschten
+OpenSpec-IDs ein (z. B. `"codex,claude"`). `make openspec-init` richtet die
+Projektdaten und Adapter ein. Bei `"none"` entsteht nur die OpenSpec-Struktur.
+`make openspec-update` aktualisiert die eingerichteten Adapter mit OpenSpec.
+Nach einer Änderung der Auswahl rufst du `make openspec-init` erneut auf.
+Die Vorgabe umfasst Explore, Propose, Apply, Verify, Sync und Archive.
 
-Optional selected skill packages provide their own build/Compose fragments,
-commands, configuration and tests. The generic interface supports per-variant
-package lists, dev-service environment fragments, command entries and explicit
-`docker-host` capability. Unknown fragments fail closed. Docker host selection
-adds only the local socket and its group, never KVM/TUN or NET_ADMIN to dev.
-The host controller reads DOCKER_SOCKET_PATH and optional numeric DOCKER_SOCKET_GID
-from its process environment; the latter is useful only for an explicitly mapped
-daemon socket whose group differs inside a nested controller.
-Full host Docker access is deliberate and visible in the selected package/lock;
-VM-specific rights remain with the skill-generated VM service. No connector
-receiver or authorization starts as a side effect of `make up`.
+`provision-vm` kann mit `--dry-run` eine VM-Vorschau erstellen. Für einen
+tatsächlichen VM-Start aktiviert der Betreiber die Anbindung an den lokalen
+Docker-Daemon beim Einstieg mit
+`DEVENV_DOCKER_SOCKET=/var/run/docker.sock make tmux`. Für wiederholte
+Aufrufe exportiere die Variable in der Host-Sitzung. Der Socket gibt dem
+Container Zugriff auf den Host-Daemon. Die VM selbst braucht KVM und TUN
+auf dem Host. Freigaben und weitere Voraussetzungen stehen im Skill.
 
-Optional runtime credentials use `secrets.env` only on dev, with Compose **raw**
-env-file syntax: `KEY=literal value`. Everything after `=` is literal, including
-spaces, dollar signs and quotes (quotes remain part of the value). One assignment
-per line; no shell `source`, export syntax, interpolation or command substitution.
-The generic example has no service schema; consult the selected tool/skill docs
-for variable names. Never put runtime secrets in `.env`, Docker ARG or packages.
-Build, tools, personal and VM services do not receive this file. Change a value
-and deliberately stop/recreate; do not print Compose/inspect environments in
-reports. Docker administrators can inspect process environments; this is no vault.
+`commit` und `delegate-change` kannst du bei Bedarf aus dem separaten
+Agent-Skills-Repository beziehen. Die Telegram-Konfiguration gehört zu
+`delegate-change` und verwendet die projektspezifischen Laufzeit-Secrets.
 
-For a deliberate legacy-file merge, run `python3 infra/migrate-secrets.py --from
-/path/to/old.env --to secrets.env`. It preserves every source file, writes 0600,
-and rejects duplicate keys without printing values. Review conflicts explicitly;
-legacy quoted dotenv conventions require deliberate conversion to raw values.
+## Eigene Git-Historie und Vorlagenupdates
 
-Special Linux Engine/AppArmor/seccomp compatibility mode is opt-in: set `mode`
-to `sandbox` in .devenv.json only after reviewing docs/security.md and host
-prerequisites. The mode retains fail-closed checks and recovery; failure never
-falls back to ordinary Compose. Before switching an existing normal-mode service,
-stop and down that project (without -v) so its Compose-generated name can be
-replaced by the explicit sandbox container name. Standard Debian/Alpine require no special host
-profile, X11, SSH agent, private core image or personal repository.
+Versioniere die Projektdateien samt `.copier-answers.yml`. Verfügbare
+Template-Updates bezieht der Skill `template-update` aus der dort
+gespeicherten Git-Quelle. Der Skill benötigt Git und Copier 9.19.1
+(z. B. `pipx install copier==9.19.1`). Er wählt das neueste stabile Release,
+prüft das Update auf einem separaten Branch und integriert es lokal.
+Eigene Installationen und Mounts stehen weiterhin in Dockerfile und Compose.
+Nach einem geprüften Update zeigen `make config` und bei Bedarf
+`make rebuild` und `make up` die neue Umgebung.

@@ -50,16 +50,6 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
                         OUT=str(self.parent / 'new'), SOURCE=str(self.source),
                         HOME=str(self.root / 'home'), SSH_AUTH_SOCK='')
 
-    def test_component_ssh_transport_forwards_agent_with_local_template(self):
-        selections=self.root/'components.json';selections.write_text(json.dumps([dict(source='ssh://git@example.invalid/component',kind='skill',name='commit',ref='a'*40)]))
-        agent,known_hosts=self.ssh_fixture()
-        result=self.run_tool(COMPONENTS=str(selections),COMPONENT_TRANSPORT='ssh',SSH_AUTH_SOCK=str(agent))
-        self.assertEqual(result.returncode,0,result.stderr)
-        command=self.calls()[-1]
-        self.assertIn('SSH_AUTH_SOCK=/run/host-ssh-agent',command)
-        self.assertTrue(any('/run/host-ssh-known-hosts' in item for item in command))
-        self.assertFalse(any('StrictHostKeyChecking=no' in item for item in command))
-
     def run_tool(self, operation='generate', *args, **env):
         return subprocess.run(['sh', str(RUNNER), operation, *args], cwd=REPO,
                               env=dict(self.env, **env), text=True, capture_output=True)
@@ -162,7 +152,7 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
                 run = self.calls()[1]
                 self.assertEqual(run[run.index('--source') + 1], source or str(REPO))
         self.assertNotIn('template-toolchain', (REPO / 'template/Makefile').read_text())
-        self.assertNotIn('template-toolchain', (REPO / 'template/infra/devenv.mk').read_text())
+        self.assertNotIn('template-toolchain', (REPO / 'template/.devenv/devenv.mk').read_text())
 
     def test_make_passes_literal_dollars_and_shell_characters(self):
         marker = self.root / 'must-not-exist'

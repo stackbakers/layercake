@@ -7,4 +7,4 @@ test-plain:
 	python -m unittest discover -s tests -t . -v
 
 check: test-plain
-	sh -n template/infra/entrypoint.sh template/infra/docker-session.sh tools/template-toolchain.sh tools/toolchain-entrypoint.sh
+	@for script in template/.devenv/entrypoint.sh tools/template-toolchain.sh tools/toolchain-entrypoint.sh; do 		sh -n "$$script" || exit; 	done

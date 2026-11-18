@@ -1,0 +1,12 @@
+{
+  "name": "Development",
+  "dockerComposeFile": ["../compose.yaml", "../.local/compose.json"],
+  "initializeCommand": ["make", "-C", "${localWorkspaceFolder}", "up"],
+  "service": "dev",
+  "runServices": ["dev"],
+  "workspaceFolder": "/workspace",
+  "remoteUser": "dev",
+  "updateRemoteUserUID": false,
+  "overrideCommand": false,
+  "shutdownAction": "none"
+}
