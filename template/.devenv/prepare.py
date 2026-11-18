@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Provide machine-specific Compose values to make and VS Code."""
+"""Prepare and apply machine-specific Compose settings."""
+import fcntl
 import hashlib
 import json
 import os
@@ -59,8 +60,6 @@ def desktop_directory(uid):
 
 
 def cleanup_x11(compose):
-    # Also check the running mounts because another invocation can regenerate
-    # the Compose override without applying it to the container.
     legacy = Path(".local/desktop")
     if legacy.parent.is_symlink() or legacy.is_symlink():
         raise ValueError("Der bisherige X11-Pfad darf kein Symlink sein")
@@ -111,15 +110,8 @@ def x11(credentials, uid):
     return ":" + display.split(":", 1)[1]
 
 
-def prepare():
+def prepare(local):
     uid, gid = os.getuid(), os.getgid()
-    if uid == 0:
-        raise ValueError("Bitte als normaler Entwicklungsbenutzer ausführen")
-    os.umask(0o077)
-    local = Path(".local")
-    if local.is_symlink():
-        raise ValueError(".local darf kein Symlink sein")
-    local.mkdir(exist_ok=True)
     args = {"DEV_UID": str(uid), "DEV_GID": str(gid)}
     env = {}
     volumes = []
@@ -155,11 +147,52 @@ def prepare():
     atomic_write(local / "compose.json", (json.dumps(override, indent=2) + "\n").encode())
 
 
+def start(compose):
+    # The nested mount needs a directory in the host workspace.
+    legacy = Path(".local/desktop")
+    if legacy.is_symlink():
+        raise ValueError("Der bisherige X11-Pfad darf kein Symlink sein")
+    legacy.mkdir(exist_ok=True)
+    image = subprocess.check_output([*compose, "config", "--images", "dev"], text=True).strip()
+    inspect = subprocess.run(["docker", "image", "inspect", image],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if inspect.returncode:
+        subprocess.run([*compose, "build", "dev"], check=True)
+    subprocess.run([*compose, "up", "-d", "--no-build", "--pull", "never", "dev"], check=True)
+    cleanup_x11(compose)
+
+
+def run(action, compose):
+    if os.getuid() == 0:
+        raise ValueError("Bitte als normaler Entwicklungsbenutzer ausführen")
+    os.umask(0o077)
+    local = Path(".local")
+    if local.is_symlink():
+        raise ValueError(".local darf kein Symlink sein")
+    local.mkdir(exist_ok=True)
+    commands = {
+        "build": ["build", "dev"],
+        "rebuild": ["build", "--pull", "--no-cache", "dev"],
+        "config": ["config", "--quiet"],
+    }
+    if action not in ("prepare", "up", *commands) or (action != "prepare" and not compose):
+        raise ValueError("Ungültiger Aufruf für die Compose-Vorbereitung")
+    # Keep the lock file in place so all invocations lock the same inode.
+    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
+    with os.fdopen(os.open(local / "compose.lock", flags, 0o600), "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        prepare(local)
+        if action == "up":
+            start(compose)
+        elif action != "prepare":
+            subprocess.run([*compose, *commands[action]], check=True)
+
+
 if __name__ == "__main__":
     try:
-        if sys.argv[1:2] == ["--cleanup-x11"]:
-            cleanup_x11(sys.argv[2:])
-        else:
-            prepare()
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        action = sys.argv[1] if len(sys.argv) > 1 else "prepare"
+        run(action, sys.argv[2:])
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(error.returncode if error.returncode > 0 else 128 - error.returncode) from None
+    except (OSError, ValueError) as error:
         raise SystemExit(f"devenv: {error}") from None

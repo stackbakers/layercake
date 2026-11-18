@@ -20,4 +20,8 @@ services:
     volumes:
       - ../:/workspace
       - home:/home/dev
+      # Keep host-only legacy X11 credentials out of the mounted workspace.
+      - type: tmpfs
+        target: /workspace/.local/desktop
+        read_only: true
     command: ["sleep", "infinity"]

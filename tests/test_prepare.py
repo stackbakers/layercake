@@ -1,4 +1,5 @@
 """Exercise desktop setup and cleanup without a graphical session or Docker."""
+import fcntl
 import importlib.util
 import json
 import os
@@ -6,8 +7,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
+
+import yaml
 
 
 spec = importlib.util.spec_from_file_location(
@@ -20,6 +24,12 @@ runtime = Path(spec.origin).parent
 
 @unittest.skipIf(os.getuid() == 0, "Host preparation requires a non-root user")
 class DesktopPreparationTests(unittest.TestCase):
+    def test_legacy_cookie_path_is_masked_by_compose_before_entrypoint(self):
+        config = yaml.safe_load((runtime / "compose.yaml").read_text())
+        volumes = config["services"]["dev"]["volumes"]
+        self.assertIn({"type": "tmpfs", "target": "/workspace/.local/desktop",
+                       "read_only": True}, volumes)
+
     def test_cleanup_follows_running_mounts_instead_of_the_prepared_override(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary) / "project"
@@ -44,7 +54,7 @@ class DesktopPreparationTests(unittest.TestCase):
                 patch.object(prepare.Path, "is_socket", return_value=True),
                 patch.object(prepare.subprocess, "run", side_effect=xauth),
             ):
-                prepare.prepare()
+                prepare.run("prepare", [])
                 dev = json.loads(override.read_text())["services"]["dev"]
                 desktop_mount = next(mount for mount in dev["volumes"]
                                      if mount["target"] == "/run/devenv-x11")
@@ -60,11 +70,11 @@ class DesktopPreparationTests(unittest.TestCase):
 
                 for mode, display in (("off", ":99"), ("auto", "")):
                     with self.subTest(mode=mode):
-                        prepare.prepare()
+                        prepare.run("prepare", [])
                         self.assertTrue(cookie.is_file())
                         legacy_cookie.write_bytes(b"old-cookie")
                         with patch.dict(os.environ, {"DEVENV_X11": mode, "DISPLAY": display}):
-                            prepare.prepare()
+                            prepare.run("prepare", [])
                         self.assertTrue(legacy_cookie.is_file())
                         self.assertTrue(cookie.is_file())
                         dev = json.loads(override.read_text())["services"]["dev"]
@@ -93,14 +103,20 @@ class DesktopPreparationTests(unittest.TestCase):
                 '#!/bin/sh\n'
                 'case " $* " in\n'
                 '  *" config --images "*) echo dev-image ;;\n'
-                '  *" up "*) exit "${UP_STATUS:-0}" ;;\n'
+                '  *" up "*) echo "$UP_ID" >> starts; exit "$UP_STATUS" ;;\n'
                 '  *" ps --quiet dev "*) echo dev-id ;;\n'
-                '  *" inspect --format "*) echo "[]" ;;\n'
+                '  *" inspect --format "*)\n'
+                '    if [ "$UP_ID" = first ]; then\n'
+                '      touch cleanup-started\n'
+                '      while [ ! -e cleanup-release ]; do sleep 0.02; done\n'
+                '    fi\n'
+                '    echo "[]" ;;\n'
                 'esac\n'
             )
             docker.chmod(0o700)
             env = dict(os.environ, DEVENV_X11="off", DEVENV_SSH="off",
-                       DEVENV_DOCKER_SOCKET="", PATH=f"{project}:{os.environ['PATH']}")
+                       DEVENV_DOCKER_SOCKET="", UP_STATUS="0", UP_ID="",
+                       PATH=f"{project}:{os.environ['PATH']}")
             make = ["make", "-f", ".devenv/devenv.mk"]
             subprocess.run([*make, "config", "build"], cwd=project, env=env, check=True)
             self.assertTrue(legacy_cookie.is_file())
@@ -108,5 +124,32 @@ class DesktopPreparationTests(unittest.TestCase):
                                     capture_output=True)
             self.assertNotEqual(failed.returncode, 0)
             self.assertTrue(legacy_cookie.is_file())
-            subprocess.run([*make, "up"], cwd=project, env=env, check=True)
+            starts = project / "starts"
+            starts.write_text("")
+            release = project / "cleanup-release"
+            with subprocess.Popen([*make, "up"], cwd=project, env=dict(env, UP_ID="first")) as first:
+                try:
+                    deadline = time.monotonic() + 5
+                    while not (project / "cleanup-started").exists():
+                        if first.poll() is not None or time.monotonic() >= deadline:
+                            self.fail("The first start did not reach cookie cleanup")
+                        time.sleep(0.02)
+                    # Starting a second invocation while cleanup is in flight must
+                    # leave the first process in control of the project files.
+                    with (project / ".local/compose.lock").open("r+") as lock:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    with subprocess.Popen([*make, "up"], cwd=project,
+                                          env=dict(env, UP_ID="second")) as second:
+                        try:
+                            with self.assertRaises(subprocess.TimeoutExpired):
+                                second.wait(timeout=0.2)
+                            self.assertEqual(starts.read_text().splitlines(), ["first"])
+                        finally:
+                            release.touch()
+                        self.assertEqual(second.wait(timeout=10), 0)
+                    self.assertEqual(first.wait(timeout=10), 0)
+                finally:
+                    release.touch()
             self.assertFalse(legacy_cookie.exists())
+            self.assertEqual(starts.read_text().splitlines(), ["first", "second"])
