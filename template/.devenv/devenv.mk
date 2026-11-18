@@ -2,6 +2,9 @@
 COMPOSE = docker compose -f compose.yaml -f .local/compose.json
 
 .PHONY: tmux shell up prepare build rebuild config stop down
+# Preserve prerequisites added to prepare in project.mk. Each Compose action
+# prepares its own settings again while holding the lock through the action.
+up build rebuild config: prepare
 prepare up build rebuild config:
 	python3 .devenv/prepare.py $@ $(COMPOSE)
 tmux: up

@@ -30,6 +30,34 @@ class DesktopPreparationTests(unittest.TestCase):
         self.assertIn({"type": "tmpfs", "target": "/workspace/.local/desktop",
                        "read_only": True}, volumes)
 
+    def test_compose_targets_run_project_prepare_prerequisites(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary)
+            shutil.copytree(runtime, project / ".devenv")
+            shutil.copyfile(runtime.parent / "Makefile", project / "Makefile")
+            (project / "project.mk").write_text(
+                "prepare: generated.conf\n"
+                "generated.conf:\n"
+                "\t@printf 'generated\\n' > $@\n"
+            )
+            docker = project / "docker"
+            docker.write_text(
+                '#!/bin/sh\n'
+                'test -s generated.conf || exit 1\n'
+                'case " $* " in\n'
+                '  *" config --images "*) echo dev-image ;;\n'
+                'esac\n'
+            )
+            docker.chmod(0o700)
+            env = dict(os.environ, DEVENV_X11="off", DEVENV_SSH="off",
+                       DEVENV_DOCKER_SOCKET="", PATH=f"{project}:{os.environ['PATH']}")
+            for target in ("up", "build", "rebuild", "config"):
+                with self.subTest(target=target):
+                    (project / "generated.conf").unlink(missing_ok=True)
+                    result = subprocess.run(["make", target], cwd=project, env=env,
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_cleanup_follows_running_mounts_instead_of_the_prepared_override(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary) / "project"
