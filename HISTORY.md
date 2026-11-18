@@ -13,3 +13,7 @@ Source release tags use `source/<repository>/<tag>`. Other original references (
 The relative `source-*` remotes identify the import origins. Once those directories are removed, fetching those remotes naturally stops working; local history, builds and clones remain independent. No alternates or shared object store are used. When publishing, push the intended product branches and all historical tags; a plain branch-only push does not publish auxiliary history. A mirror preserves all refs.
 
 Old paths remain in original commits. Use `git log --full-history --all -- <old-path>` or `git show <original-commit>:<old-path>` to inspect them; automatic rename following across the extraction merge is not guaranteed.
+
+The provision-vm skill moved into the template. The merge parent from
+agent-skills retains the original skill commits. The commit, delegation, and Telegram
+workflows remain available from agent-skills.
