@@ -27,7 +27,7 @@ Copier-Metadaten bleiben die Grundlage.
    Socket oder benutzerdefinierten Startmechanismus erst, wenn dessen
    Zuordnung geklärt ist. Bei unklarer Zuordnung nenne Datei und Einstellung
    und halte auf dem Updatebranch an.
-5. Prüfe den Diff und `make config`. Prüfe bei gewählten Erweiterungen auch
-   den Build und Start in einem Testprojekt mit eigenem Compose-Namen und
-   Test-Home. Prüfe den Erhalt von eigenen Skills und lokalen Secrets.
+5. Prüfe den Diff und `make config`. Prüfe den Build und Start mit
+   `make build` und `make up` in einem Testprojekt mit eigenem Compose-Namen
+   und Test-Home. Prüfe den Erhalt von eigenen Skills und lokalen Secrets.
    Aktualisiere erst dann den Hauptbranch nach dem normalen Skill-Ablauf.

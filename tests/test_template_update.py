@@ -673,6 +673,7 @@ class TemplateUpdateTests(unittest.TestCase):
         document['services']['dev']['volumes'].append('./data:/data')
         compose_path.write_text(yaml.safe_dump(document))
         (output / 'project/packages.txt').write_text('jq\n')
+        (output / 'project.mk').write_text('custom-check:\n\t@echo preserved-target\n')
         skill = output / '.agents/skills/my-skill/SKILL.md'
         skill.parent.mkdir()
         skill.write_text('project skill\n')
@@ -708,12 +709,16 @@ class TemplateUpdateTests(unittest.TestCase):
         current = yaml.safe_load((new / 'compose.yaml').read_text())
         current['services']['dev']['volumes'] = ['./data:/data']
         compose_path.write_text(yaml.safe_dump(current))
+        with self.assertRaisesRegex(ValueError, 'Dockerfile verwendet noch den alten Laufzeitvertrag'):
+            check.inspect(state, ready=True)
         dockerfile = (new / 'Dockerfile').read_text()
         packages = (output / 'project/packages.txt').read_text().strip()
         (output / 'Dockerfile').write_text(dockerfile.replace(
             'USER dev', 'RUN apt-get update && apt-get install -y ' + packages + '\n'
             'COPY --chmod=0755 project/user.sh /usr/local/bin/devenv-home\nUSER dev'))
         check.inspect(state, ready=True)
+        self.assertEqual(subprocess.check_output(['make', '-s', 'custom-check'],
+                                                cwd=output, text=True), 'preserved-target\n')
         self.assertEqual(skill.read_text(), 'project skill\n')
         self.assertEqual(secret.read_text(), 'EXAMPLE=do-not-copy\n')
         self.assertEqual(dotfile.read_text(), '#!/bin/sh\ntrue\n')

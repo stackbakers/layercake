@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Provide machine-specific Compose values to make and VS Code."""
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
 
@@ -39,7 +41,13 @@ def atomic_write(path, contents):
         temp.unlink(missing_ok=True)
 
 
-def x11(local):
+def private_directory(path, uid):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077:
+        raise ValueError(f"Unsicheres X11-Verzeichnis: {path}")
+
+
+def x11(credentials, uid):
     display = os.environ.get("DISPLAY", "")
     match = re.fullmatch(r"(?:unix)?:([0-9]+)(?:\.[0-9]+)?", display)
     if not match or not Path("/tmp/.X11-unix", "X" + match[1]).is_socket():
@@ -52,11 +60,16 @@ def x11(local):
         return None
     # Allow the selected display cookie to match the container hostname.
     records = b"".join(b"ffff" + line[4:] + b"\n" for line in cookies.splitlines() if line)
-    with tempfile.TemporaryDirectory(dir=local) as temp:
+    credentials.mkdir(mode=0o700, exist_ok=True)
+    private_directory(credentials, uid)
+    with tempfile.TemporaryDirectory(dir=credentials) as temp:
         cookie = Path(temp) / "Xauthority"
-        subprocess.run(["xauth", "-f", str(cookie), "nmerge", "-"],
-                       input=records, capture_output=True, check=True)
-        atomic_write(local / "Xauthority", cookie.read_bytes())
+        try:
+            subprocess.run(["xauth", "-f", str(cookie), "nmerge", "-"],
+                           input=records, capture_output=True, check=True)
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            return None
+        atomic_write(credentials / "Xauthority", cookie.read_bytes())
     return ":" + display.split(":", 1)[1]
 
 
@@ -69,10 +82,10 @@ def prepare():
     if local.is_symlink():
         raise ValueError(".local darf kein Symlink sein")
     local.mkdir(exist_ok=True)
-    credentials = local / "desktop"
-    if credentials.is_symlink():
+    legacy_desktop = local / "desktop"
+    if legacy_desktop.is_symlink():
         raise ValueError(".local/desktop darf kein Symlink sein")
-    credentials.mkdir(exist_ok=True)
+    (legacy_desktop / "Xauthority").unlink(missing_ok=True)
     args = {"DEV_UID": str(uid), "DEV_GID": str(gid)}
     env = {}
     volumes = []
@@ -86,13 +99,22 @@ def prepare():
         raise ValueError("DEVENV_SSH=on benötigt einen gültigen SSH_AUTH_SOCK")
 
     desktop = enabled("DEVENV_X11")
-    display = x11(credentials) if desktop != "off" else None
+    project = Path.cwd()
+    project_id = hashlib.sha256(os.fsencode(project)).hexdigest()
+    credentials = Path("/tmp", f"devenv-x11-{uid}-{project_id}")
+    if credentials.resolve().is_relative_to(project):
+        raise ValueError("Das X11-Verzeichnis muss außerhalb des Projekts liegen")
+    display = x11(credentials, uid) if desktop != "off" else None
     if display:
         volumes.extend([bind("/tmp/.X11-unix", "/tmp/.X11-unix"),
-                        bind(credentials.resolve(), "/run/devenv-x11")])
+                        bind(credentials, "/run/devenv-x11")])
         env.update(DISPLAY=display, XAUTHORITY="/run/devenv-x11/Xauthority")
-    elif desktop == "on":
-        raise ValueError("DEVENV_X11=on benötigt ein lokales DISPLAY, den X11-Socket und ein lesbares xauth-Cookie")
+    else:
+        if credentials.exists() or credentials.is_symlink():
+            private_directory(credentials, uid)
+            (credentials / "Xauthority").unlink(missing_ok=True)
+        if desktop == "on":
+            raise ValueError("DEVENV_X11=on benötigt ein lokales DISPLAY, den X11-Socket und ein lesbares xauth-Cookie")
 
     docker = os.environ.get("DEVENV_DOCKER_SOCKET", "")
     if docker:

@@ -423,9 +423,14 @@ def inspect(state, ready=False):
                 dev = services.get('dev', {}) if isinstance(services, dict) else None
                 if (not isinstance(dev, dict)
                         or dev.get('extends') != {'file': '.devenv/compose.yaml', 'service': 'dev'}
-                        or 'base' not in services
-                        or not (integrated or (root / 'Dockerfile').is_file())):
-                    raise ValueError('Vertragswechsel noch nicht umgesetzt: compose.yaml und Dockerfile prüfen.')
+                        or 'base' not in services):
+                    raise ValueError('Vertragswechsel noch nicht umgesetzt: compose.yaml prüfen.')
+                if not integrated and not (root / 'Dockerfile').is_file():
+                    raise ValueError('Dockerfile fehlt für den neuen Laufzeitvertrag.')
+                dockerfile = (git(root, 'show', f'{target_head}:Dockerfile') if integrated
+                              else (root / 'Dockerfile').read_text().strip())
+                if dockerfile == git(root, 'show', f"{state['base_commit']}:Dockerfile"):
+                    raise ValueError('Dockerfile verwendet noch den alten Laufzeitvertrag.')
             expected = {k: v for k, v in snapshot.items() if k not in migration_paths}
             actual = ownership_tree(root, target_head if integrated else 'HEAD')
             actual = {k: v for k, v in actual.items() if k not in migration_paths}
