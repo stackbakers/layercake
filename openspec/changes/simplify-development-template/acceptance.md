@@ -12,8 +12,12 @@
 | Vorlagenupdate | v1-Layout samt eigenen Paketen, Mounts, Skills und lokalen Secrets migriert. Im separaten Fixture Update von `v1.0.3` auf `v1.1.0` (Quellcommit `3e84944`) lokal integriert (Projektcommit `fba63ad`). Compose geprüft. Zur Übernahme der Image-Änderungen folgen `make rebuild` und `make up`. |
 | Automatisierte Prüfungen | 68 Tests, davon 4 zusätzliche Toolchain-Docker-Tests mit eigenem Opt-in übersprungen. OpenSpec-Validierung mit `--strict`. |
 
-Die Desktop-Abnahme erfolgt im bereitgestellten Testprojekt
-`.local/desktop-acceptance` aus der tatsächlichen Linux-Sitzung.
-`DEVENV_X11=on DEVENV_SSH=on make` startet tmux. Dort SSH-Agent und
-Zwischenablage prüfen. Anschließend über „Reopen in Container“ in VS Code
-öffnen und denselben Workspace sowie das persistente Home prüfen.
+Der Betreiber hat X11-Copy/Paste mit der überarbeiteten tmux-Konfiguration,
+SSH und VS Code auf dem Linux-Desktop im Projekt
+`.local/desktop-acceptance` bestätigt.
+
+Die abschließende Containerprüfung auf Debian und Alpine hat das Laden der
+Image-Vorgabe, die konfigurierte Shell und die Mausbindungen verifiziert.
+Eine eigene `~/.tmux.conf` blieb bytegleich. Eine vorhandene Konfiguration
+unter `XDG_CONFIG_HOME` wurde geladen, ohne dass eine Datei im Home sie
+verdeckte.

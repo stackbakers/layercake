@@ -29,9 +29,9 @@
 ## 5. Integrations- und Operatorabnahme
 
 - [x] 5.1 Frische Debian- und Alpine-Projekte mit Compose 5.0.0 und der regulären Testversion bis zum Terminalstart prüfen. Varianten, Agent-Versionen und Ergebnisse festhalten.
-- [ ] 5.2 Auf dem Linux-Desktop SSH-Agent, Copy/Paste beider X-Selektionen in beide Richtungen, tmux-Reattach und VS Code am selben Workspace praktisch abnehmen.
+- [x] 5.2 Auf dem Linux-Desktop SSH-Agent, Copy/Paste beider X-Selektionen in beide Richtungen, tmux-Reattach und VS Code am selben Workspace praktisch abnehmen.
 - [x] 5.3 Die vier dokumentierten Agent-Beispiele bis zur interaktiven Oberfläche oder Anmeldung starten. Abnahme mit frischem Home durchführen und Resultate je unterstützter Plattform festhalten.
-- [ ] 5.4 Abnahmeprotokoll und finalen Diff prüfen. Nach bestandenen Prüfungen den lokalen Versionsabschluss für das Template verifizieren.
+- [x] 5.4 Abnahmeprotokoll und finalen Diff prüfen. Nach bestandenen Prüfungen den lokalen Versionsabschluss für das Template verifizieren.
 
 ## Workflow follow-up
 

@@ -28,10 +28,22 @@ BuildKit-SSH-Mount.
 Für X11 oder XWayland müssen der lokale Display-Socket und ein für den Nutzer
 lesbares Xauthority-Cookie verfügbar sein. Installiere dafür `xauth` auf dem
 Host. Im tmux-Kopiermodus kopiert `y` zu PRIMARY und `Ctrl-c` zu CLIPBOARD.
-Nach dem Präfix fügt `P` aus PRIMARY ein und `Ctrl-v` aus CLIPBOARD. Neu
-erstellte Home-Volumes erhalten dazu eine `.tmux.conf`. Vorhandene Dateien
-haben Vorrang. Wenn sich ein gebundener Socket bei gleichem Pfad ersetzt,
-erstelle den Container mit `make down && make up` neu.
+Nach dem Präfix fügt `P` aus PRIMARY ein und `Ctrl-v` aus CLIPBOARD.
+Ziehen mit der Maus kopiert in beide Zwischenablagen. Die mittlere
+Maustaste fügt aus PRIMARY ein, Strg + rechte Maustaste aus CLIPBOARD.
+
+Fehlt eine persönliche tmux-Konfiguration im Home oder unter
+`XDG_CONFIG_HOME`, legt der Container `~/.tmux.conf` mit dieser Zeile an.
+Füge sie bei einer eigenen tmux-Konfiguration vor deinen Anpassungen ein:
+
+```tmux
+source-file /usr/local/share/devenv/tmux.conf.default
+```
+
+Die Vorgabe liegt im Image außerhalb des Home-Volumes. Eigene Dateien
+bleiben beim Containerstart erhalten. Nach einem Neubau wird die Vorgabe
+beim nächsten tmux-Start geladen. Wenn sich ein gebundener Socket bei
+gleichem Pfad ersetzt, erstelle den Container mit `make down && make up` neu.
 
 `DEVENV_SSH=on` und `DEVENV_X11=on` verlangen die jeweilige Anbindung
 ausdrücklich. Mit `off` schaltest du sie ab. Ohne Vorgabe wird eine verfügbare

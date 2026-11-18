@@ -10,7 +10,13 @@ fi
 if [ -x /usr/local/bin/devenv-home ]; then
     /usr/local/bin/devenv-home
 fi
-if [ ! -e "$HOME/.tmux.conf" ] && [ ! -L "$HOME/.tmux.conf" ]; then
-    cp -n /usr/local/share/devenv/tmux.conf "$HOME/.tmux.conf"
+tmux_config="${XDG_CONFIG_HOME:-$HOME/.config}/tmux/tmux.conf"
+if [ ! -e "$HOME/.tmux.conf" ] && [ ! -L "$HOME/.tmux.conf" ] \
+    && [ ! -e "$HOME/.config/tmux/tmux.conf" ] && [ ! -L "$HOME/.config/tmux/tmux.conf" ] \
+    && [ ! -e "$tmux_config" ] && [ ! -L "$tmux_config" ]; then
+    (
+        set -C
+        printf '%s\n' 'source-file /usr/local/share/devenv/tmux.conf.default' > "$HOME/.tmux.conf"
+    )
 fi
 exec "$@"
