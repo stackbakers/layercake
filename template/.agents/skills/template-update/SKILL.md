@@ -205,6 +205,7 @@ Makefile, VS-Code-Adapter und die Template-Skills.
 
 Beim Wechsel von Schnittstelle 1 auf 2 nach dem Copier-Render auf dem
 Updatebranch [den Laufzeitvertrag übertragen](references/compose-migration.md).
-Prüfe anschließend `make config`, die eigene Projektkonfiguration und die
-beiden geänderten Projektdateien im Diff. Der Hauptbranch bleibt bis zur
-erfolgreichen Prüfung auf seinem Ausgangscommit.
+Prüfe anschließend `make config`, den Diff und die Projektkonfiguration.
+Verifiziere auch bei einem unveränderten Dockerfile den neuen Laufzeitvertrag
+mit `make build` und `make up` im isolierten Testprojekt. Der Hauptbranch
+bleibt bis zur erfolgreichen Prüfung auf seinem Ausgangscommit.

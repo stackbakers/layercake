@@ -7,7 +7,8 @@ prepare:
 up: prepare
 	@image=$$($(COMPOSE) config --images dev) && \
 		{ docker image inspect "$$image" >/dev/null 2>&1 || $(COMPOSE) build dev; } && \
-		$(COMPOSE) up -d --no-build --pull never dev
+		$(COMPOSE) up -d --no-build --pull never dev && \
+		python3 .devenv/prepare.py --cleanup-x11 $(COMPOSE)
 tmux: up
 	$(COMPOSE) exec dev tmux new-session -A -s dev
 shell: up

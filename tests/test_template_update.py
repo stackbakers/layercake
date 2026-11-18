@@ -674,6 +674,12 @@ class TemplateUpdateTests(unittest.TestCase):
         compose_path.write_text(yaml.safe_dump(document))
         (output / 'project/packages.txt').write_text('jq\n')
         (output / 'project.mk').write_text('custom-check:\n\t@echo preserved-target\n')
+        dockerfile_path = output / 'Dockerfile'
+        dockerfile = (REPO / 'template/Dockerfile.jinja').read_text()
+        dockerfile = dockerfile.replace(
+            'USER dev', 'RUN apt-get update && apt-get install -y jq\n'
+            'COPY --chmod=0755 project/user.sh /usr/local/bin/devenv-home\nUSER dev')
+        dockerfile_path.write_text(dockerfile)
         skill = output / '.agents/skills/my-skill/SKILL.md'
         skill.parent.mkdir()
         skill.write_text('project skill\n')
@@ -703,19 +709,16 @@ class TemplateUpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'compose.yaml'):
             check.inspect(state, ready=True)
 
-        # Apply the documented mapping after reviewing the five owned inputs.
+        # The Dockerfile already uses the new contract. Migrate Compose only.
         new = self.case / 'new-base'
         release.create_output('generate', str(source), 'v1.0.0', 'migration-test', new)
         current = yaml.safe_load((new / 'compose.yaml').read_text())
         current['services']['dev']['volumes'] = ['./data:/data']
         compose_path.write_text(yaml.safe_dump(current))
-        with self.assertRaisesRegex(ValueError, 'Dockerfile verwendet noch den alten Laufzeitvertrag'):
+        dockerfile_path.unlink()
+        with self.assertRaisesRegex(ValueError, 'Dockerfile fehlt'):
             check.inspect(state, ready=True)
-        dockerfile = (new / 'Dockerfile').read_text()
-        packages = (output / 'project/packages.txt').read_text().strip()
-        (output / 'Dockerfile').write_text(dockerfile.replace(
-            'USER dev', 'RUN apt-get update && apt-get install -y ' + packages + '\n'
-            'COPY --chmod=0755 project/user.sh /usr/local/bin/devenv-home\nUSER dev'))
+        dockerfile_path.write_text(dockerfile)
         check.inspect(state, ready=True)
         self.assertEqual(subprocess.check_output(['make', '-s', 'custom-check'],
                                                 cwd=output, text=True), 'preserved-target\n')
@@ -723,7 +726,7 @@ class TemplateUpdateTests(unittest.TestCase):
         self.assertEqual(secret.read_text(), 'EXAMPLE=do-not-copy\n')
         self.assertEqual(dotfile.read_text(), '#!/bin/sh\ntrue\n')
         self.assertEqual(current['services']['dev']['volumes'], ['./data:/data'])
-        self.assertIn('apt-get install -y jq', (output / 'Dockerfile').read_text())
+        self.assertEqual(git(output, 'diff', original, '--', 'Dockerfile'), '')
         commit(output, 'Migrate to Compose and Dockerfile contract')
         state['integration_commit'] = git(output, 'rev-parse', 'HEAD')
         git(output, 'switch', 'main')

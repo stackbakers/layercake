@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 
 
@@ -47,6 +48,43 @@ def private_directory(path, uid):
         raise ValueError(f"Unsicheres X11-Verzeichnis: {path}")
 
 
+def desktop_directory(uid):
+    project = Path.cwd()
+    project_id = hashlib.sha256(os.fsencode(project)).hexdigest()
+    directory = Path("/tmp", f"devenv-x11-{uid}-{project_id}")
+    resolved = directory.resolve()
+    if resolved == project or project in resolved.parents:
+        raise ValueError("Das X11-Verzeichnis muss außerhalb des Projekts liegen")
+    return directory
+
+
+def cleanup_x11(compose):
+    # Also check the running mounts because another invocation can regenerate
+    # the Compose override without applying it to the container.
+    legacy = Path(".local/desktop")
+    if legacy.parent.is_symlink() or legacy.is_symlink():
+        raise ValueError("Der bisherige X11-Pfad darf kein Symlink sein")
+    uid = os.getuid()
+    credentials = desktop_directory(uid)
+    if credentials.exists() or credentials.is_symlink():
+        private_directory(credentials, uid)
+    candidates = [directory for directory in (legacy, credentials)
+                  if (directory / "Xauthority").is_file()]
+    if not candidates:
+        return
+
+    containers = subprocess.check_output([*compose, "ps", "--quiet", "dev"], text=True).split()
+    if not containers:
+        return
+    output = subprocess.check_output(
+        ["docker", "inspect", "--format", "{{json .Mounts}}", *containers], text=True)
+    mounted = {Path(mount["Source"]) for line in output.splitlines()
+               for mount in json.loads(line) if mount["Type"] == "bind"}
+    for directory in candidates:
+        if directory.resolve() not in mounted:
+            (directory / "Xauthority").unlink(missing_ok=True)
+
+
 def x11(credentials, uid):
     display = os.environ.get("DISPLAY", "")
     match = re.fullmatch(r"(?:unix)?:([0-9]+)(?:\.[0-9]+)?", display)
@@ -82,10 +120,6 @@ def prepare():
     if local.is_symlink():
         raise ValueError(".local darf kein Symlink sein")
     local.mkdir(exist_ok=True)
-    legacy_desktop = local / "desktop"
-    if legacy_desktop.is_symlink():
-        raise ValueError(".local/desktop darf kein Symlink sein")
-    (legacy_desktop / "Xauthority").unlink(missing_ok=True)
     args = {"DEV_UID": str(uid), "DEV_GID": str(gid)}
     env = {}
     volumes = []
@@ -99,22 +133,14 @@ def prepare():
         raise ValueError("DEVENV_SSH=on benötigt einen gültigen SSH_AUTH_SOCK")
 
     desktop = enabled("DEVENV_X11")
-    project = Path.cwd()
-    project_id = hashlib.sha256(os.fsencode(project)).hexdigest()
-    credentials = Path("/tmp", f"devenv-x11-{uid}-{project_id}")
-    if credentials.resolve().is_relative_to(project):
-        raise ValueError("Das X11-Verzeichnis muss außerhalb des Projekts liegen")
+    credentials = desktop_directory(uid)
     display = x11(credentials, uid) if desktop != "off" else None
     if display:
         volumes.extend([bind("/tmp/.X11-unix", "/tmp/.X11-unix"),
                         bind(credentials, "/run/devenv-x11")])
         env.update(DISPLAY=display, XAUTHORITY="/run/devenv-x11/Xauthority")
-    else:
-        if credentials.exists() or credentials.is_symlink():
-            private_directory(credentials, uid)
-            (credentials / "Xauthority").unlink(missing_ok=True)
-        if desktop == "on":
-            raise ValueError("DEVENV_X11=on benötigt ein lokales DISPLAY, den X11-Socket und ein lesbares xauth-Cookie")
+    elif desktop == "on":
+        raise ValueError("DEVENV_X11=on benötigt ein lokales DISPLAY, den X11-Socket und ein lesbares xauth-Cookie")
 
     docker = os.environ.get("DEVENV_DOCKER_SOCKET", "")
     if docker:
@@ -131,6 +157,9 @@ def prepare():
 
 if __name__ == "__main__":
     try:
-        prepare()
+        if sys.argv[1:2] == ["--cleanup-x11"]:
+            cleanup_x11(sys.argv[2:])
+        else:
+            prepare()
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         raise SystemExit(f"devenv: {error}") from None

@@ -414,6 +414,7 @@ def inspect(state, ready=False):
     if ready or integrated:
         snapshot = state.get('ownership_snapshot')
         if snapshot is not None:
+            actual = ownership_tree(root, target_head if integrated else 'HEAD')
             migration_paths = ()
             if (state.get('source_interface'), state.get('target_interface')) == (1, 2):
                 migration_paths = ('compose.yaml', 'Dockerfile')
@@ -425,14 +426,11 @@ def inspect(state, ready=False):
                         or dev.get('extends') != {'file': '.devenv/compose.yaml', 'service': 'dev'}
                         or 'base' not in services):
                     raise ValueError('Vertragswechsel noch nicht umgesetzt: compose.yaml prüfen.')
-                if not integrated and not (root / 'Dockerfile').is_file():
+                dockerfile_exists = ('Dockerfile' in actual if integrated
+                                     else (root / 'Dockerfile').is_file())
+                if not dockerfile_exists:
                     raise ValueError('Dockerfile fehlt für den neuen Laufzeitvertrag.')
-                dockerfile = (git(root, 'show', f'{target_head}:Dockerfile') if integrated
-                              else (root / 'Dockerfile').read_text().strip())
-                if dockerfile == git(root, 'show', f"{state['base_commit']}:Dockerfile"):
-                    raise ValueError('Dockerfile verwendet noch den alten Laufzeitvertrag.')
             expected = {k: v for k, v in snapshot.items() if k not in migration_paths}
-            actual = ownership_tree(root, target_head if integrated else 'HEAD')
             actual = {k: v for k, v in actual.items() if k not in migration_paths}
             if actual != expected:
                 raise ValueError('Template update changed project-owned/imported files')

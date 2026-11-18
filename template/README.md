@@ -28,8 +28,9 @@ BuildKit-SSH-Mount.
 Für X11 oder XWayland müssen der lokale Display-Socket und ein für den Nutzer
 lesbares Xauthority-Cookie verfügbar sein. Installiere dafür `xauth` auf dem
 Host. Der Helfer speichert die Cookie-Kopie in einem privaten Verzeichnis
-unter `/tmp` auf dem Host und entfernt sie bei deaktivierter oder fehlender
-X11-Anbindung. Im tmux-Kopiermodus kopiert `y` zu PRIMARY und `Ctrl-c` zu CLIPBOARD.
+unter `/tmp` auf dem Host. Nach einem erfolgreichen `make up` entfernt er
+Cookie-Kopien, deren Verzeichnisse der laufende Dienst nicht mehr einbindet.
+Im tmux-Kopiermodus kopiert `y` zu PRIMARY und `Ctrl-c` zu CLIPBOARD.
 Nach dem Präfix fügt `P` aus PRIMARY ein und `Ctrl-v` aus CLIPBOARD.
 Ziehen mit der Maus kopiert in beide Zwischenablagen. Die mittlere
 Maustaste fügt aus PRIMARY ein, Strg + rechte Maustaste aus CLIPBOARD.

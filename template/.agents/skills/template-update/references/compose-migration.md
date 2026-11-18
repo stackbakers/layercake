@@ -20,7 +20,8 @@ Copier-Metadaten bleiben die Grundlage.
    behalte `USER dev` am Ende. Für eine ausgewählte Personal-Stufe oder
    andere Build-Kontexte überträgst du deren explizite Referenzen und
    bindest den vorhandenen Home-Hook ein. Prüfe dabei insbesondere, unter
-   welchem Pfad die Dotfiles tatsächlich gebaut werden.
+   welchem Pfad die Dotfiles tatsächlich gebaut werden. Ein bereits
+   kompatibles Dockerfile kann direkt in den Test aus Schritt 5 gehen.
 4. Belasse alte Lockdateien, Quellen und importierte Skills als
    Referenz für die Migration. Die neuen Laufzeitbefehle beziehen ihre
    Einstellungen aus Compose und Dockerfile. Ersetze einen alten Home-Pfad,
