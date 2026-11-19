@@ -44,7 +44,7 @@ Der Generator MUST Profilreferenzen über Git-Quelle, repositoryrelativen Manife
 
 #### Scenario: Zwei Profile im selben Commit
 - **WHEN** Laptop und Debug in zwei Unterverzeichnissen desselben Commits liegen und Kunde-A Debug als Elternteil angibt
-- **THEN** lädt der Generator das Debug-Manifest und erkennt beide Profile bei der Abstammungs- und Zyklusprüfung als eigenständig.
+- **THEN** lädt der Generator das Debug-Manifest und erkennt beide Profile bei der Abstammungs- und Zyklusprüfung als eigenständig. Ein aus dem Debug-Manifest deklarierter Beitrag ./dotfiles MUST beim Build den Inhalt aus dem Debug-Unterverzeichnis liefern, auch wenn das Repository an der Wurzel einen gleichnamigen Beitrag enthält.
 
 #### Scenario: Getrennte Generatorquellen
 - **WHEN** make generate ein lokales Template, einen separaten Profilcheckout und ein über SSH erreichbares Elternrepository mit bereitgestelltem Agenten verwendet
@@ -52,8 +52,12 @@ Der Generator MUST Profilreferenzen über Git-Quelle, repositoryrelativen Manife
 
 ### Requirement: Checkout und Dienste
 
-Jeder Checkout MUST seine Entwicklungscontainer und sein Home auf demselben Docker-Daemon unabhängig betreiben können. Up MUST alle aktiven Laufzeitdienste einschließlich ihrer Abhängigkeiten starten und abgewählte verwaltete Dienstcontainer dieses Checkouts unter Erhalt ihrer benannten Volumes entfernen.
+Jeder Checkout MUST eigene Entwicklungscontainer und ein eigenes Home erhalten. Derselbe veröffentlichte Teamdienst MUST in beiden Klonen mit dynamisch zugewiesenen Hostports parallel erreichbar sein. Up MUST alle aktiven Laufzeitdienste einschließlich ihrer Abhängigkeiten starten und abgewählte verwaltete Dienstcontainer dieses Checkouts unter Erhalt ihrer benannten Volumes entfernen.
 
 #### Scenario: Profilwechsel bei zwei laufenden Klonen
 - **WHEN** Anna und Ben zwei Klone derselben App ohne manuelle Namensvorgabe starten und Anna einen Dienst mit veröffentlichtem Port abwählt
-- **THEN** haben beide getrennte Homes, Bens Container läuft durch, Annas Dienst gibt den Port frei und findet bei erneuter Aktivierung seine vorherigen Volumedaten.
+- **THEN** sind beide Instanzen des Teamdienstes über ihre getrennt ermittelten Hostports erreichbar, beide Homes getrennt, Bens Container läuft durch, Annas Dienst gibt den Port frei und findet bei erneuter Aktivierung seine vorherigen Volumedaten.
+
+#### Scenario: Fester Hostport bereits belegt
+- **WHEN** zwei Klone denselben festen Hostport auf derselben Adresse mit demselben Protokoll anfordern
+- **THEN** MUST der zweite Start den Portkonflikt melden. Der zuerst gestartete Dienst bleibt erreichbar.

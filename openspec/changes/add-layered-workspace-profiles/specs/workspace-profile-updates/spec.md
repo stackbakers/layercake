@@ -32,9 +32,9 @@ Updates MUST Änderungen prüfbar machen und bei Konflikten lokale Arbeit erhalt
 - **THEN** bleibt die bearbeitete Datei bei der Übernahme erhalten und der Konflikt wird mit Pfad gemeldet.
 
 #### Scenario: Dotfiles eines abgewählten Profils
-- **WHEN** ein Profilwechsel zwei zuvor verwaltete Dotfiles abwählt und eine davon lokal geändert wurde
-- **THEN** MUST die Aktivierung die unveränderte Datei entfernen, die geänderte Datei erhalten und ihren Pfad als Konflikt melden. Fremde Home-Dateien bleiben erhalten.
+- **WHEN** ein Profilwechsel drei zuvor verwaltete reguläre Dotfiles abwählt, eine inhaltlich bearbeitet und bei einer weiteren ausschließlich der Modus von 0644 auf 0600 geändert wurde
+- **THEN** MUST die Aktivierung die unveränderte Datei entfernen, beide geänderten Dateien mit ihrem aktuellen Inhalt und Modus erhalten und beide Pfade als Konflikte melden. Fremde Home-Dateien bleiben erhalten.
 
 #### Scenario: Team-Build aus einem persönlich konfigurierten Checkout
 - **WHEN** Annas lokaler Verweis gesetzt bleibt und die private Profilquelle unerreichbar ist
-- **THEN** MUST der gemeinsame CI-Build ebenso wie das Release aus diesem Checkout erfolgreich den Teamstand liefern. Teammarker sind im jeweiligen Artefakt vorhanden und private Marker fehlen.
+- **THEN** MUST `make build SCOPE=team` das gemeinsame Image bauen und `make release OUT=<Verzeichnis>` das Projektarchiv erzeugen. Für beide gilt das Teamprofil samt Lock aus HEAD des App-Checkouts. Teammarker sind im jeweiligen Artefakt vorhanden und private Marker fehlen.
