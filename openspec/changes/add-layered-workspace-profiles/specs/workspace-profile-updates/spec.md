@@ -38,3 +38,8 @@ Updates MUST Änderungen prüfbar machen und bei Konflikten lokale Arbeit erhalt
 #### Scenario: Team-Build aus einem persönlich konfigurierten Checkout
 - **WHEN** Annas lokaler Verweis gesetzt bleibt und die private Profilquelle unerreichbar ist
 - **THEN** MUST `make build SCOPE=team` das gemeinsame Image bauen und `make release OUT=<Verzeichnis>` das Projektarchiv erzeugen. Für beide gilt das Teamprofil samt Lock aus HEAD des App-Checkouts. Teammarker sind im jeweiligen Artefakt vorhanden und private Marker fehlen.
+
+#### Scenario: Benachbarte Git-Quelle beim HEAD-Export
+- **WHEN** das Teammanifest in App-HEAD auf `../org-layer` verweist, der Lock Commit A festhält und das ursprüngliche Nachbarrepository inzwischen Commit B sowie uncommittierte Änderungen enthält
+- **THEN** MUST `make build SCOPE=team` und `make release OUT=<Verzeichnis>` die Git-Quelle relativ zum ursprünglichen Manifestort finden und Commit A verwenden. Das Image enthält den Beitrag aus A und das Projektarchiv den App-Lock mit A.
+- **AND** ist A auch im Cache nicht verfügbar, MUST bei fehlendem Zugriff auf A jeder Befehl vor Ausgabe seines Artefakts mit Quelle und Revision fehlschlagen.
