@@ -42,14 +42,18 @@ def private_directory(path, uid):
         raise ValueError(f"Unsicheres X11-Verzeichnis: {path}")
 
 
+def outside_workspace(path):
+    project = Path.cwd()
+    resolved = path.resolve()
+    if resolved == project or project in resolved.parents:
+        raise ValueError("Das X11-Verzeichnis muss außerhalb des Projekts liegen")
+    return path
+
+
 def desktop_directory(uid):
     project = Path.cwd()
     project_id = hashlib.sha256(os.fsencode(project)).hexdigest()
-    directory = Path("/tmp", f"devenv-x11-{uid}-{project_id}")
-    resolved = directory.resolve()
-    if resolved == project or project in resolved.parents:
-        raise ValueError("Das X11-Verzeichnis muss außerhalb des Projekts liegen")
-    return directory
+    return outside_workspace(Path("/tmp", f"devenv-x11-{uid}-{project_id}"))
 
 
 def cleanup_x11(compose):
@@ -86,7 +90,7 @@ def x11_cookie(display):
         return None
     # Allow the selected display cookie to match the container hostname.
     records = b"".join(b"ffff" + line[4:] + b"\n" for line in cookies.splitlines() if line)
-    with tempfile.TemporaryDirectory() as temp:
+    with tempfile.TemporaryDirectory(prefix="devenv-xauth-", dir=outside_workspace(Path("/tmp"))) as temp:
         cookie = Path(temp) / "Xauthority"
         try:
             subprocess.run(["xauth", "-f", str(cookie), "nmerge", "-"],
@@ -149,38 +153,74 @@ def start(compose):
     cleanup_x11(compose)
 
 
-def session(action, compose):
-    display = os.environ.get("DISPLAY", "")
+def ssh_display(display):
     remote = re.fullmatch(r"(?:localhost|127\.0\.0\.1|\[::1\]):([0-9]{1,5})(\.[0-9]+)?", display)
+    if not remote or int(remote[1]) > 65535 - 6000:
+        return None
+    return remote
+
+
+def ssh_authority(number):
+    return f"/run/devenv-ssh-x11/Xauthority-{os.getuid()}-{int(number)}"
+
+
+def prepare_ssh_x11(compose):
+    display = os.environ.get("DISPLAY", "")
+    remote = ssh_display(display)
+    if not remote:
+        return {}
+    config = subprocess.check_output([*compose, "config", "--no-env-resolution",
+                                      "--format", "json", "dev"])
+    if json.loads(config)["services"]["dev"].get("network_mode") != "host":
+        return {}
+
+    # OpenSSH stores loopback display cookies under the Unix display name.
+    cookie = x11_cookie(f"unix:{remote[1]}{remote[2] or ''}")
+    if not cookie:
+        return {}
+    authority = ssh_authority(remote[1])
+    subprocess.run(
+        [*compose, "exec", "-T", "dev", "sh", "-ec",
+         'umask 077; file=$(mktemp "${1%/*}/.Xauthority.XXXXXXXXXX"); '
+         'trap \'rm -f -- "$file"\' EXIT; cat > "$file"; mv -fT -- "$file" "$1"',
+         "devenv-x11", authority],
+        input=cookie, check=True,
+    )
+    return {"DISPLAY": display, "XAUTHORITY": authority}
+
+
+def editor_shell():
+    display = os.environ.get("DEVENV_EDITOR_DISPLAY", "")
+    remote = ssh_display(display)
+    if remote:
+        authority = ssh_authority(remote[1])
+        if os.access(authority, os.R_OK):
+            os.environ.update(DISPLAY=display, XAUTHORITY=authority)
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    os.execv(shell, [shell, "-i"])
+
+
+def session(action, compose):
     options = []
-    if remote and int(remote[1]) <= 65535 - 6000:
-        config = subprocess.check_output([*compose, "config", "--no-env-resolution",
-                                          "--format", "json", "dev"])
-        if json.loads(config)["services"]["dev"].get("network_mode") == "host":
-            # OpenSSH stores loopback display cookies under the Unix display name.
-            cookie = x11_cookie(f"unix:{remote[1]}{remote[2] or ''}")
-            if cookie:
-                # Use a private file per display. The cookie travels on stdin.
-                authority = f"/tmp/.devenv-Xauthority-{os.getuid()}-{int(remote[1])}"
-                subprocess.run(
-                    [*compose, "exec", "-T", "dev", "sh", "-ec",
-                     'umask 077; file=$(mktemp /tmp/.devenv-xauth.XXXXXXXXXX); '
-                     'trap \'rm -f -- "$file"\' EXIT; cat > "$file"; mv -fT -- "$file" "$1"',
-                     "devenv-x11", authority],
-                    input=cookie, check=True,
-                )
-                options = ["-e", f"DISPLAY={display}", "-e", f"XAUTHORITY={authority}"]
+    for name, value in prepare_ssh_x11(compose).items():
+        options.extend(["-e", f"{name}={value}"])
     command = (["tmux", "new-session", "-A", "-s", "dev"] if action == "tmux"
                else ["sh", "-c", 'exec "$SHELL" -i'])
     os.execvp(compose[0], [*compose, "exec", *options, "dev", *command])
 
 
 def run(action, compose):
+    if action == "editor-shell":
+        editor_shell()
+        return
     if os.getuid() == 0:
         raise ValueError("Bitte als normaler Entwicklungsbenutzer ausführen")
     os.umask(0o077)
-    if action in ("tmux", "shell") and compose:
-        session(action, compose)
+    if action in ("tmux", "shell", "editor") and compose:
+        if action == "editor":
+            prepare_ssh_x11(compose)
+        else:
+            session(action, compose)
         return
     local = Path(".local")
     if local.is_symlink():

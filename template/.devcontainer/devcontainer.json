@@ -1,12 +1,28 @@
 {
   "name": "Development",
   "dockerComposeFile": ["../compose.yaml", "../.local/compose.json"],
-  "initializeCommand": ["make", "-C", "${localWorkspaceFolder}", "up"],
+  "initializeCommand": ["make", "-C", "${localWorkspaceFolder}", "editor"],
   "service": "dev",
   "runServices": ["dev"],
   "workspaceFolder": "/workspace",
   "remoteUser": "dev",
   "updateRemoteUserUID": false,
   "overrideCommand": false,
-  "shutdownAction": "none"
+  "shutdownAction": "none",
+  "remoteEnv": {
+    "DEVENV_EDITOR_DISPLAY": "${localEnv:DISPLAY}"
+  },
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "terminal.integrated.defaultProfile.linux": "Development",
+        "terminal.integrated.profiles.linux": {
+          "Development": {
+            "path": "/usr/bin/python3",
+            "args": ["/workspace/.devenv/prepare.py", "editor-shell"]
+          }
+        }
+      }
+    }
+  }
 }

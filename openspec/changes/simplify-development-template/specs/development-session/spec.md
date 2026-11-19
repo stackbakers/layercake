@@ -25,8 +25,8 @@ Der Container muss einen verfügbaren SSH-Agenten und ein verfügbares X11-Displ
 - **THEN** können Anwendungen im Container das Host-Display verwenden.
 
 #### Scenario: X11-Anwendung über SSH mit Hostnetz starten
-- **WHEN** ein Benutzer aus einer SSH-Sitzung mit Loopback-Display und passendem Cookie `make tmux` oder `make shell` für einen Dienst mit Linux-Hostnetz aufruft
-- **THEN** erhält der Einstieg den ursprünglichen DISPLAY-Wert und das Cookie für den direkten Zugriff auf den SSH-Listener. Ein weiteres Display ändert die Service-Konfiguration nicht und behält das Cookie des ersten Displays bei.
+- **WHEN** ein Benutzer aus einer SSH-Sitzung mit Loopback-Display und passendem Cookie `make tmux`, `make shell` oder das VS-Code-Terminalprofil „Development“ für einen Dienst mit Linux-Hostnetz verwendet
+- **THEN** erhält der Einstieg den ursprünglichen DISPLAY-Wert und das Cookie für den direkten Zugriff auf den SSH-Listener. Das Cookie liegt in einer privaten Datei pro Display auf einem flüchtigen Dateisystem im Container. Ein weiteres Display ändert die Service-Konfiguration nicht und behält das Cookie des ersten Displays bei.
 
 ### Requirement: Zwischenablage im Terminal
 tmux muss kopierten Text per OSC 52 für kompatible Terminalclients bereitstellen (MUST).

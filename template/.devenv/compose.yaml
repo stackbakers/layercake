@@ -24,4 +24,8 @@ services:
       - type: tmpfs
         target: /workspace/.local/desktop
         read_only: true
+      - type: tmpfs
+        target: /run/devenv-ssh-x11
+        tmpfs:
+          mode: 01777
     command: ["sleep", "infinity"]

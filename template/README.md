@@ -38,9 +38,10 @@ deren Verzeichnisse der laufende Dienst nicht mehr einbindet.
 
 Für grafische Programme über `ssh -X` kannst du bei lokalem Docker Engine
 auf Linux in der Projektdatei `compose.yaml` unter `services.dev` die Zeile
-`network_mode: host` ergänzen. `make tmux` und `make shell` übernehmen
-das aktuelle SSH-Display und hinterlegen das passende Xauthority-Cookie
-in einer privaten Datei pro Display im Container. Der Client erreicht
+`network_mode: host` ergänzen. `make tmux`, `make shell` und das
+VS-Code-Terminalprofil „Development“ übernehmen das aktuelle SSH-Display.
+Das passende Xauthority-Cookie liegt pro Display in einer privaten
+Datei auf einem flüchtigen Dateisystem im Container. Der Client erreicht
 den SSH-Listener auf dem Loopback-Interface des Docker-Hosts direkt.
 Eine neue Displaynummer allein ändert die Compose-Konfiguration nicht.
 In tmux übernehmen neu geöffnete Panes die Umgebung des letzten Attach.
@@ -72,8 +73,10 @@ beim nächsten tmux-Start geladen. Wenn sich ein gebundener Socket bei
 gleichem Pfad ersetzt, erstelle den Container mit `make down && make up` neu.
 
 VS Code verwendet über „Reopen in Container“ denselben Dienst, Workspace und
-Home-Speicher. Der Editor startet denselben Dienst über `make up`. Laufzeit-Tokens
-können in der ignorierten `secrets.env` stehen.
+Home-Speicher. Beim Einstieg bereitet `make editor` den Dienst und bei Bedarf
+das Cookie für das Terminalprofil vor. VS Code muss den SSH-Displaywert in
+seiner Host-Umgebung sehen. Laufzeit-Tokens können in der ignorierten
+`secrets.env` stehen.
 
 ## OpenSpec und weitere Skills
 

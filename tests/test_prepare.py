@@ -31,6 +31,29 @@ class DesktopPreparationTests(unittest.TestCase):
         volumes = config["services"]["dev"]["volumes"]
         self.assertIn({"type": "tmpfs", "target": "/workspace/.local/desktop",
                        "read_only": True}, volumes)
+        self.assertIn({"type": "tmpfs", "target": "/run/devenv-ssh-x11",
+                       "tmpfs": {"mode": 0o1777}}, volumes)
+
+    def test_cookie_extraction_ignores_tempdir_inside_workspace(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary)
+
+            def xauth(command, **kwargs):
+                if command[1] == "nlist":
+                    return subprocess.CompletedProcess(command, 0, stdout=b"0100 fixture\n")
+                cookie = Path(command[2])
+                self.assertFalse(cookie.is_relative_to(project))
+                self.assertEqual(cookie.parent.stat().st_mode & 0o777, 0o700)
+                cookie.write_bytes(kwargs["input"])
+                return subprocess.CompletedProcess(command, 0)
+
+            with (
+                patch.dict(os.environ, TMPDIR=str(project)),
+                patch.object(tempfile, "tempdir", str(project)),
+                patch.object(prepare.Path, "cwd", return_value=project),
+                patch.object(prepare.subprocess, "run", side_effect=xauth),
+            ):
+                self.assertEqual(prepare.x11_cookie(":0"), b"ffff fixture\n")
 
     def test_prepare_mounts_available_ssh_agent_automatically(self):
         with tempfile.TemporaryDirectory() as temporary, socket.socket(socket.AF_UNIX) as agent:
@@ -123,16 +146,19 @@ class DesktopPreparationTests(unittest.TestCase):
             run(compose, "tmux")
             before = override.read_bytes()
             self.assertEqual(json.loads(before)["services"]["dev"]["environment"], {})
-            paths = [f"/tmp/.devenv-Xauthority-{os.getuid()}-{number}" for number in (10, 11)]
-            first, second = (project / Path(path).name for path in paths)
+            paths = [f"/run/devenv-ssh-x11/Xauthority-{os.getuid()}-{number}"
+                     for number in (10, 11, 12)]
+            first, second, editor_cookie = (project / Path(path).name for path in paths)
             self.assertEqual(first.read_bytes(), b"ffff unix:10.0\n")
             run(compose, "config", DISPLAY="localhost:11.0")
             self.assertFalse(second.exists())
             run(compose, "shell", DISPLAY="localhost:11.0")
-            run("tmux", DISPLAY="localhost:12.0")
+            run(compose, "editor", DISPLAY="localhost:12.0")
+            run("tmux", DISPLAY="localhost:13.0")
             self.assertEqual(override.read_bytes(), before)
             self.assertEqual(first.read_bytes(), b"ffff unix:10.0\n")
             self.assertEqual(second.read_bytes(), b"ffff unix:11.0\n")
+            self.assertEqual(editor_cookie.read_bytes(), b"ffff unix:12.0\n")
             sessions = [json.loads(line) for line in (project / "sessions").read_text().splitlines()]
             tmux = ["dev", "tmux", "new-session", "-A", "-s", "dev"]
             self.assertEqual(sessions, [
@@ -141,6 +167,28 @@ class DesktopPreparationTests(unittest.TestCase):
                  "dev", "sh", "-c", 'exec "$SHELL" -i'],
                 tmux,
             ])
+
+    def test_editor_shell_uses_its_display_and_preserves_local_desktop_fallback(self):
+        adapter = json.loads((runtime.parent / ".devcontainer/devcontainer.json").read_text())
+        self.assertEqual(adapter["initializeCommand"][-1], "editor")
+        self.assertEqual(adapter["remoteEnv"]["DEVENV_EDITOR_DISPLAY"], "${localEnv:DISPLAY}")
+        settings = adapter["customizations"]["vscode"]["settings"]
+        profile = settings["terminal.integrated.defaultProfile.linux"]
+        action = settings["terminal.integrated.profiles.linux"][profile]["args"][-1]
+        with patch.dict(os.environ, {"DEVENV_EDITOR_DISPLAY": "localhost:12.0", "SHELL": "/bin/bash",
+                                     "DISPLAY": ":0", "XAUTHORITY": "/run/devenv-x11/Xauthority"}):
+            with patch.object(prepare.os, "access", return_value=False), patch.object(prepare.os, "execv"):
+                prepare.run(action, [])
+                self.assertEqual(os.environ["DISPLAY"], ":0")
+                self.assertEqual(os.environ["XAUTHORITY"], "/run/devenv-x11/Xauthority")
+            with patch.object(prepare.os, "access", return_value=True) as access, patch.object(
+                prepare.os, "execv",
+            ) as shell:
+                prepare.run(action, [])
+                self.assertEqual(os.environ["DISPLAY"], "localhost:12.0")
+                self.assertEqual(os.environ["XAUTHORITY"], prepare.ssh_authority(12))
+                access.assert_called_once_with(prepare.ssh_authority(12), os.R_OK)
+                shell.assert_called_once_with("/bin/bash", ["/bin/bash", "-i"])
 
     def test_cleanup_follows_running_mounts_instead_of_the_prepared_override(self):
         with tempfile.TemporaryDirectory() as temporary:
