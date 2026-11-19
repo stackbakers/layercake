@@ -88,13 +88,16 @@ class DesktopPreparationTests(unittest.TestCase):
                 "prepare: generated.conf\n"
                 "generated.conf:\n"
                 "\t@printf 'generated\\n' > $@\n"
+                "up: generated.mount\n"
+                "generated.mount:\n"
+                "\t@printf 'generated\\n' > $@\n"
             )
             docker = project / "docker"
             docker.write_text(
                 '#!/bin/sh\n'
                 'test -s generated.conf || exit 1\n'
                 'case " $* " in\n'
-                '  *" config --images "*) echo dev-image ;;\n'
+                '  *" config --images "*) test -s generated.mount || exit 1; echo dev-image ;;\n'
                 'esac\n'
             )
             docker.chmod(0o700)
@@ -103,6 +106,7 @@ class DesktopPreparationTests(unittest.TestCase):
             for target in ("up", "editor", "build", "rebuild", "config"):
                 with self.subTest(target=target):
                     (project / "generated.conf").unlink(missing_ok=True)
+                    (project / "generated.mount").unlink(missing_ok=True)
                     result = subprocess.run(["make", target], cwd=project, env=env,
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -131,7 +135,8 @@ class DesktopPreparationTests(unittest.TestCase):
                 "if 'ps' in args:\n"
                 "    print('dev-id')\n"
                 "if args[:2] == ['inspect', '--format']:\n"
-                "    print(json.dumps([{'Type': 'bind', 'Source': str(stage)}] if stage else []))\n"
+                "    print(json.dumps([{'Type': 'bind', 'Source': str(stage), 'RW': False,"
+                " 'Destination': '/run/devenv-editor-cookies'}] if stage else []))\n"
                 "if 'exec' in args and '-T' in args:\n"
                 "    if args[-1] == 'editor-x11':\n"
                 "        if os.environ.get('FAIL_EDITOR_EXEC'):\n"
@@ -187,6 +192,19 @@ class DesktopPreparationTests(unittest.TestCase):
             self.assertEqual(override.read_bytes(), with_stage)
             run(compose, "up", DISPLAY="localhost:14.0")
             self.assertEqual(override.read_bytes(), with_stage)
+            for target in ("prepare", "config", "up"):
+                with self.subTest(target=target):
+                    run(compose, target, DISPLAY="")
+                    self.assertEqual(override.read_bytes(), with_stage)
+            # A maintainer container sees the same Compose project, but its
+            # own /dev/shm cannot see the Docker host's cookie directory.
+            moved = staging.with_name(staging.name + "-host")
+            staging.rename(moved)
+            try:
+                run(compose, "up", DISPLAY="")
+                self.assertEqual(override.read_bytes(), with_stage)
+            finally:
+                moved.rename(staging)
             self.assertEqual(first.read_bytes(), b"ffff unix:10.0\n")
             self.assertEqual(second.read_bytes(), b"ffff unix:11.0\n")
             editor_cookie = staging / "editor-localhost:12.0"
@@ -225,10 +243,14 @@ class DesktopPreparationTests(unittest.TestCase):
         self.assertNotIn("DISPLAY", adapter["remoteEnv"])
         self.assertNotIn("XAUTHORITY", adapter["remoteEnv"])
         profile = adapter["customizations"]["vscode"]["settings"]["terminal.integrated.profiles.linux"]
-        executable, fallback = [p.replace("${containerEnv:SHELL}", "/bin/bash")
-                                for p in profile["Development"]["path"]]
+        executable, generic, fallback = [p.replace("${containerEnv:SHELL}", "/bin/bash")
+                                          for p in profile["Development"]["path"]]
         self.assertEqual(fallback, "/bin/bash")
         self.assertEqual(Path(executable).name, "bash")
+        for variant in ("debian", "alpine"):
+            dockerfile = (runtime / f"Dockerfile.{variant}").read_text()
+            self.assertIn(f"COPY --chmod=0755 prepare.py {generic}", dockerfile)
+        self.assertFalse(Path(executable).is_relative_to(prepare.SESSION_X11))
         self.assertEqual(adapter["waitFor"], "postStartCommand")
         action = adapter["postStartCommand"][-1]
         with tempfile.TemporaryDirectory() as temporary:
@@ -241,7 +263,6 @@ class DesktopPreparationTests(unittest.TestCase):
                    .replace("${containerEnv:SHELL}", "/bin/bash")
                    for key, value in adapter["remoteEnv"].items()}
             name = f"editor-{display}"
-            launcher = session / Path(executable).relative_to(prepare.SESSION_X11)
             (stage / name).write_bytes(b"cookie")
             (stage / "editor-localhost:13.0").write_bytes(b"other session")
             self.addCleanup(os.umask, os.umask(0o077))
@@ -254,7 +275,6 @@ class DesktopPreparationTests(unittest.TestCase):
                 self.assertFalse((session / "editor-localhost:13.0").exists())
                 self.assertEqual((session / name).read_bytes(), b"cookie")
                 self.assertEqual((session / name).stat().st_mode & 0o777, 0o600)
-                self.assertTrue(os.access(launcher, os.X_OK))
                 args = ["--init-file", "/path/from/vscode", "-c", "exit 23"]
                 with patch.dict(os.environ, DISPLAY=":77", XAUTHORITY="/project-cookie"):
                     with patch.object(prepare.os, "execv") as execv:
@@ -282,6 +302,30 @@ class DesktopPreparationTests(unittest.TestCase):
                     prepare.run(action, [])
                     self.assertEqual(elevated_read.call_args.args[0][-1], str(stage / name))
                 self.assertEqual((session / name).read_bytes(), b"cookie")
+
+    def test_editor_recovers_local_x11_cookie_from_a_different_host_uid(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            session = Path(temporary)
+            host_cookie = prepare.DESKTOP_AUTHORITY
+            with (
+                patch.dict(os.environ, DISPLAY=":77", XAUTHORITY=str(host_cookie),
+                           DEVENV_EDITOR_DISPLAY=":77", DEVENV_EDITOR_SHELL="/bin/bash"),
+                patch.object(prepare, "SESSION_X11", session),
+                patch.object(Path, "is_socket", return_value=True),
+                patch.object(os, "access", side_effect=lambda path, mode: path != host_cookie),
+                patch.object(Path, "read_bytes", side_effect=PermissionError),
+                patch.object(prepare.subprocess, "run",
+                             return_value=subprocess.CompletedProcess([], 0, b"cookie")) as read,
+            ):
+                self.addCleanup(os.umask, os.umask(0o077))
+                prepare.run("editor-x11", [])
+                self.assertEqual(read.call_args.args[0][-1], str(host_cookie))
+                with patch.object(os, "execv") as execv:
+                    prepare.run("editor-shell", ["-c", "exit 23"])
+                    execv.assert_called_once_with("/bin/bash", ["/bin/bash", "-c", "exit 23"])
+                    self.assertEqual(os.environ["DISPLAY"], ":77")
+                    self.assertEqual(os.environ["XAUTHORITY"], str(session / "desktop-:77"))
+            self.assertEqual((session / "desktop-:77").read_bytes(), b"cookie")
 
     def test_cleanup_follows_running_mounts_instead_of_the_prepared_override(self):
         with tempfile.TemporaryDirectory() as temporary:

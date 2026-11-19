@@ -21,7 +21,11 @@
         "terminal.integrated.defaultProfile.linux": "Development",
         "terminal.integrated.profiles.linux": {
           "Development": {
-            "path": ["/run/devenv-ssh-x11/shell${containerEnv:SHELL}", "${containerEnv:SHELL}"]
+            "path": [
+              "/usr/local/libexec/devenv/shell${containerEnv:SHELL}",
+              "/usr/local/libexec/devenv/editor-shell",
+              "${containerEnv:SHELL}"
+            ]
           }
         }
       }

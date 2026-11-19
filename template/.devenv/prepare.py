@@ -13,6 +13,7 @@ import tempfile
 
 
 EDITOR_COOKIE_STAGE = Path("/run/devenv-editor-cookies")
+DESKTOP_AUTHORITY = Path("/run/devenv-x11/Xauthority")
 SESSION_X11 = Path("/run/devenv-ssh-x11")
 
 
@@ -85,13 +86,10 @@ def cleanup_x11(compose):
     if not candidates:
         return
 
-    containers = subprocess.check_output([*compose, "ps", "--quiet", "dev"], text=True).split()
-    if not containers:
+    mounts = running_bind_mounts(compose)
+    if mounts is None:
         return
-    output = subprocess.check_output(
-        ["docker", "inspect", "--format", "{{json .Mounts}}", *containers], text=True)
-    mounted = {Path(mount["Source"]) for line in output.splitlines()
-               for mount in json.loads(line) if mount["Type"] == "bind"}
+    mounted = {Path(mount["Source"]) for mount in mounts}
     for cookie in candidates:
         # Older templates also staged local desktop cookies for VS Code.
         if cookie.parent.resolve() not in mounted or (
@@ -119,7 +117,17 @@ def x11_cookie(display):
         return cookie.read_bytes() if cookie.is_file() else None
 
 
-def prepare(local):
+def running_bind_mounts(compose):
+    containers = subprocess.check_output([*compose, "ps", "--quiet", "dev"], text=True).split()
+    if not containers:
+        return None
+    output = subprocess.check_output(
+        ["docker", "inspect", "--format", "{{json .Mounts}}", *containers], text=True)
+    return [mount for line in output.splitlines()
+            for mount in json.loads(line) if mount["Type"] == "bind"]
+
+
+def prepare(local, compose=(), editor=False):
     uid, gid = os.getuid(), os.getgid()
     args = {"DEV_UID": str(uid), "DEV_GID": str(gid)}
     env = {}
@@ -142,7 +150,7 @@ def prepare(local):
             volumes.extend([bind("/tmp/.X11-unix", "/tmp/.X11-unix"),
                             bind(credentials, "/run/devenv-x11")])
             env.update(DISPLAY=f":{desktop[1]}{desktop[2] or ''}",
-                       XAUTHORITY="/run/devenv-x11/Xauthority")
+                       XAUTHORITY=str(DESKTOP_AUTHORITY))
 
     docker = os.environ.get("DEVENV_DOCKER_SOCKET", "")
     if docker:
@@ -154,8 +162,24 @@ def prepare(local):
         env["DEVENV_PROVISION_VM"] = "1"
 
     override = {"services": {"base": {"build": {"args": args}}, "dev": dev}}
+    if compose:
+        stage = editor_directory(uid)
+        remote = ssh_display(display) if editor else None
+        previous_stage = configured_editor_stage(local, stage)
+        if remote or previous_stage or has_staged_ssh_cookies(stage):
+            # The effective network mode comes from project Compose files.
+            if not previous_stage:
+                write_override(local, override)
+            if uses_host_network(compose):
+                if remote:
+                    update_editor_cookie(stage, display, remote)
+                if has_staged_ssh_cookies(stage):
+                    volumes.append(bind(stage, str(EDITOR_COOKIE_STAGE)))
+                elif previous_stage and (previous_stage != stage or not stage.exists()):
+                    # The same path can refer to a different tmpfs when the
+                    # client runs in a maintainer container.
+                    retain_running_editor_mount(compose, previous_stage, volumes)
     write_override(local, override)
-    return override
 
 
 def write_override(local, override):
@@ -212,40 +236,51 @@ def upload_cookie(compose, authority, cookie):
     )
 
 
-def stage_editor_cookies(compose, dev, editor):
-    display = os.environ.get("DISPLAY", "")
-    remote = ssh_display(display)
-    if not remote:
-        return
-    directory = editor_directory(os.getuid())
-    if not (editor or directory.exists() or directory.is_symlink()):
-        return
-    if not uses_host_network(compose):
-        return
-    if editor:
-        path = directory / f"editor-{display}"
-        cookie = ssh_cookie(remote)
-        if cookie:
-            directory.mkdir(mode=0o700, exist_ok=True)
-            private_directory(directory, os.getuid())
-            atomic_write(path, cookie)
-        elif directory.exists() or directory.is_symlink():
-            private_directory(directory, os.getuid())
-            path.unlink(missing_ok=True)
+def has_staged_ssh_cookies(directory):
     if not (directory.exists() or directory.is_symlink()):
-        return
+        return False
     private_directory(directory, os.getuid())
-    if any(not path.is_symlink() and path.is_file() and
-           ssh_display(path.name.removeprefix("editor-")) for path in directory.glob("editor-*")):
-        dev["volumes"].append(bind(directory, str(EDITOR_COOKIE_STAGE)))
+    return any(not path.is_symlink() and path.is_file() and
+               ssh_display(path.name.removeprefix("editor-")) for path in directory.glob("editor-*"))
 
 
-def restore_editor_cookie():
-    display = os.environ.get("DEVENV_EDITOR_DISPLAY", "")
-    if not ssh_display(display):
+def update_editor_cookie(directory, display, remote):
+    path = directory / f"editor-{display}"
+    cookie = ssh_cookie(remote)
+    if cookie:
+        directory.mkdir(mode=0o700, exist_ok=True)
+        private_directory(directory, os.getuid())
+        atomic_write(path, cookie)
+    elif directory.exists() or directory.is_symlink():
+        private_directory(directory, os.getuid())
+        path.unlink(missing_ok=True)
+
+
+def configured_editor_stage(local, stage):
+    try:
+        config = json.loads((local / "compose.json").read_bytes())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+    for mount in config.get("services", {}).get("dev", {}).get("volumes", []):
+        if mount.get("target") == str(EDITOR_COOKIE_STAGE):
+            source = Path(mount["source"])
+            if source.parent == stage.parent and re.fullmatch(
+                r"devenv-editor-x11-[0-9]+-[0-9a-f]{64}", source.name
+            ):
+                return source
+    return None
+
+
+def retain_running_editor_mount(compose, stage, volumes):
+    mounts = running_bind_mounts(compose)
+    if mounts is None:
         return
-    name = f"editor-{display}"
-    source = EDITOR_COOKIE_STAGE / name
+    if any(mount.get("Destination") == str(EDITOR_COOKIE_STAGE) and
+           mount["Source"] == str(stage) and mount.get("RW") is False for mount in mounts):
+        volumes.append(bind(stage, str(EDITOR_COOKIE_STAGE)))
+
+
+def restore_cookie(source, authority):
     try:
         cookie = source.read_bytes()
     except FileNotFoundError:
@@ -256,25 +291,35 @@ def restore_editor_cookie():
                                  'if [ -f "$1" ]; then cat -- "$1"; fi',
                                  "devenv-x11", str(source)], check=True, stdout=subprocess.PIPE)
         cookie = result.stdout
-    authority = SESSION_X11 / name
     if not cookie:
         authority.unlink(missing_ok=True)
         return
     os.umask(0o077)
     atomic_write(authority, cookie)
-    # VS Code uses the executable's basename to select shell integration.
-    shell = Path(os.environ.get("DEVENV_EDITOR_SHELL") or os.environ["SHELL"])
-    directory = SESSION_X11 / "shell"
-    directory.mkdir(mode=0o700, exist_ok=True)
-    private_directory(directory, os.getuid())
-    launcher = directory / shell.relative_to("/")
-    launcher.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(launcher, b'#!/bin/sh\nexec python3 /workspace/.devenv/prepare.py editor-shell "$@"\n')
-    launcher.chmod(0o700)
+
+
+def editor_desktop_authority():
+    display = os.environ.get("DISPLAY", "")
+    if os.environ.get("XAUTHORITY") == str(DESKTOP_AUTHORITY) and desktop_display(display):
+        return SESSION_X11 / f"desktop-{display}"
+    return None
+
+
+def restore_editor_cookie():
+    display = os.environ.get("DEVENV_EDITOR_DISPLAY", "")
+    if ssh_display(display):
+        name = f"editor-{display}"
+        restore_cookie(EDITOR_COOKIE_STAGE / name, SESSION_X11 / name)
+    authority = editor_desktop_authority()
+    if authority and not os.access(DESKTOP_AUTHORITY, os.R_OK):
+        restore_cookie(DESKTOP_AUTHORITY, authority)
 
 
 def editor_shell(args):
     display = os.environ.get("DEVENV_EDITOR_DISPLAY", "")
+    desktop = editor_desktop_authority()
+    if desktop and not os.access(DESKTOP_AUTHORITY, os.R_OK) and os.access(desktop, os.R_OK):
+        os.environ["XAUTHORITY"] = str(desktop)
     if ssh_display(display):
         authority = SESSION_X11 / f"editor-{display}"
         if os.access(authority, os.R_OK):
@@ -326,13 +371,11 @@ def run(action, compose):
     flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
     with os.fdopen(os.open(local / "compose.lock", flags, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        override = prepare(local)
+        prepare(local, compose, editor=action == "editor")
         if action in ("up", "editor"):
-            stage_editor_cookies(compose, override["services"]["dev"], editor=action == "editor")
-            write_override(local, override)
             start(compose)
             display = os.environ.get("DISPLAY", "")
-            if action == "editor" and ssh_display(display):
+            if action == "editor" and (ssh_display(display) or desktop_display(display)):
                 subprocess.run([*compose, "exec", "-T", "-e", f"DEVENV_EDITOR_DISPLAY={display}",
                                 "dev", "python3", "/workspace/.devenv/prepare.py", "editor-x11"],
                                check=True)
@@ -342,8 +385,11 @@ def run(action, compose):
 
 if __name__ == "__main__":
     try:
-        action = sys.argv[1] if len(sys.argv) > 1 else "prepare"
-        run(action, sys.argv[2:])
+        if Path(sys.argv[0]).is_relative_to("/usr/local/libexec/devenv"):
+            editor_shell(sys.argv[1:])
+        else:
+            action = sys.argv[1] if len(sys.argv) > 1 else "prepare"
+            run(action, sys.argv[2:])
     except subprocess.CalledProcessError as error:
         raise SystemExit(error.returncode if error.returncode > 0 else 128 - error.returncode) from None
     except (OSError, ValueError) as error:

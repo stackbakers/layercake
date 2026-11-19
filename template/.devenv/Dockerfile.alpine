@@ -13,5 +13,13 @@ RUN printf 'dev ALL=(ALL:ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/dev \
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 COPY tmux.conf /usr/local/share/devenv/tmux.conf.default
+COPY --chmod=0755 prepare.py /usr/local/libexec/devenv/editor-shell
+RUN set -eu; \
+    for dir in bin usr/bin usr/local/bin; do \
+        mkdir -p "/usr/local/libexec/devenv/shell/$dir"; \
+        for shell in bash fish pwsh zsh; do \
+            ln -s /usr/local/libexec/devenv/editor-shell "/usr/local/libexec/devenv/shell/$dir/$shell"; \
+        done; \
+    done
 COPY --chmod=0755 entrypoint.sh /usr/local/bin/devenv-entrypoint
 ENTRYPOINT ["/usr/local/bin/devenv-entrypoint"]
