@@ -43,7 +43,8 @@ auf Linux in der Projektdatei `compose.yaml` unter `services.dev` die Zeile
 pro Display in einer privaten Datei auf einem flüchtigen Dateisystem im
 Container. Der Client erreicht
 den SSH-Listener auf dem Loopback-Interface des Docker-Hosts direkt.
-Eine neue Displaynummer allein ändert die Compose-Konfiguration nicht.
+Wenn VS Code erstmals SSH-X11 nutzt, ergänzt der Helfer den Cookie-Mount.
+Weitere SSH-Displays verwenden denselben Mount.
 In tmux übernehmen neu geöffnete Panes die Umgebung des letzten Attach.
 Bereits geöffnete Panes behalten ihre Prozessumgebung. Wenn deren alte
 SSH-Verbindung beendet ist, öffne ein neues Pane für grafische Programme.
@@ -73,13 +74,13 @@ beim nächsten tmux-Start geladen. Wenn sich ein gebundener Socket bei
 gleichem Pfad ersetzt, erstelle den Container mit `make down && make up` neu.
 
 VS Code verwendet über „Reopen in Container“ denselben Dienst, Workspace und
-Home-Speicher. `make editor` bereitet den Dienst vor und legt bei Bedarf eine
-private Kopie des ausgewählten Cookies unter `/dev/shm` auf dem Host ab.
-Dadurch kann der Start-Hook das Cookie auch nach „Rebuild Container“ in das
-flüchtige Dateisystem des neuen Containers übernehmen. VS Code verwendet
-seine regulären Shell-Profile für Terminals und Tasks und bezieht `DISPLAY`
-aus seiner Host-Umgebung. Laufzeit-Tokens können in der ignorierten
-`secrets.env` stehen.
+Home-Speicher. Für SSH-X11 legt `make editor` eine private Cookie-Kopie
+unter `/dev/shm` auf dem Host ab. Der Start-Hook kann sie nach „Rebuild
+Container“ in das flüchtige Dateisystem des neuen Containers übernehmen.
+Das Profil „Development“ startet die konfigurierte Shell mit den Argumenten
+von VS Code und setzt die SSH-X11-Werte bei einem lesbaren Cookie. Für
+lokales X11 kommen die Werte aus der Compose-Umgebung. Laufzeit-Tokens
+können in der ignorierten `secrets.env` stehen.
 
 ## OpenSpec und weitere Skills
 

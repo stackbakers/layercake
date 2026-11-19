@@ -26,11 +26,11 @@ Der Container muss einen verfügbaren SSH-Agenten und ein verfügbares X11-Displ
 
 #### Scenario: X11-Anwendung über SSH mit Hostnetz starten
 - **WHEN** ein Benutzer aus einer SSH-Sitzung mit Loopback-Display und passendem Cookie `make tmux`, `make shell` oder das VS-Code-Terminal für einen Dienst mit Linux-Hostnetz verwendet
-- **THEN** erhält der Einstieg den ursprünglichen DISPLAY-Wert und das Cookie für den direkten Zugriff auf den SSH-Listener. Das Cookie liegt in einer privaten Datei pro Display auf einem flüchtigen Dateisystem im Container. Ein weiteres Display ändert die Service-Konfiguration nicht und behält das Cookie des ersten Displays bei.
+- **THEN** erhält der Einstieg den ursprünglichen DISPLAY-Wert und das Cookie für den direkten Zugriff auf den SSH-Listener. Das Cookie liegt in einer privaten Datei pro Display auf einem flüchtigen Dateisystem im Container. Nach dem ersten VS-Code-Start mit SSH-X11 verwenden weitere SSH-Displays denselben Cookie-Mount und behalten die Cookies der bestehenden Displays bei.
 
 #### Scenario: VS-Code-Container mit SSH-X11 neu erstellen
 - **WHEN** VS Code einen Dienst mit Linux-Hostnetz aus einer SSH-Umgebung mit Loopback-Display und passendem Cookie neu erstellt
-- **THEN** übernimmt der Start-Hook die private, flüchtige Cookie-Kopie für dieses Display vom Host. Das integrierte Terminal und Shell-Tasks verwenden die regulären VS-Code-Shell-Profile.
+- **THEN** übernimmt der Start-Hook die private, flüchtige Cookie-Kopie für dieses Display vom Host. Das Profil „Development“ startet die konfigurierte Shell mit den Argumenten von VS Code.
 
 ### Requirement: Zwischenablage im Terminal
 tmux muss kopierten Text per OSC 52 für kompatible Terminalclients bereitstellen (MUST).

@@ -12,7 +12,19 @@
   "postStartCommand": ["python3", "/workspace/.devenv/prepare.py", "editor-x11"],
   "waitFor": "postStartCommand",
   "remoteEnv": {
-    "DISPLAY": "${localEnv:DISPLAY}",
-    "XAUTHORITY": "/run/devenv-ssh-x11/editor-${localEnv:DISPLAY}"
+    "DEVENV_EDITOR_DISPLAY": "${localEnv:DISPLAY}",
+    "DEVENV_EDITOR_SHELL": "${containerEnv:SHELL}"
+  },
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "terminal.integrated.defaultProfile.linux": "Development",
+        "terminal.integrated.profiles.linux": {
+          "Development": {
+            "path": ["/run/devenv-ssh-x11/shell${containerEnv:SHELL}", "${containerEnv:SHELL}"]
+          }
+        }
+      }
+    }
   }
 }

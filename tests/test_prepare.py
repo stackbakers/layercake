@@ -64,9 +64,6 @@ class DesktopPreparationTests(unittest.TestCase):
     def test_prepare_mounts_available_ssh_agent_automatically(self):
         with tempfile.TemporaryDirectory() as temporary, socket.socket(socket.AF_UNIX) as agent:
             local = Path(temporary)
-            staging = Path(temporary, "editor")
-            self.enterContext(patch.object(prepare, "editor_directory", return_value=staging))
-            stage_mount = prepare.bind(staging, str(prepare.EDITOR_COOKIE_STAGE))
             agent_path = local / "agent.sock"
             agent.bind(str(agent_path))
             agent.listen()
@@ -74,20 +71,17 @@ class DesktopPreparationTests(unittest.TestCase):
                 prepare.prepare(local)
                 dev = json.loads((local / "compose.json").read_text())["services"]["dev"]
                 self.assertEqual(dev["environment"], {"SSH_AUTH_SOCK": "/run/host-ssh-agent"})
-                self.assertEqual(dev["volumes"], [
-                    prepare.bind(agent_path, "/run/host-ssh-agent"), stage_mount,
-                ])
+                self.assertEqual(dev["volumes"], [prepare.bind(agent_path, "/run/host-ssh-agent")])
 
             with patch.dict(os.environ, {"SSH_AUTH_SOCK": str(local / "missing.sock")}, clear=True):
                 prepare.prepare(local)
                 dev = json.loads((local / "compose.json").read_text())["services"]["dev"]
                 self.assertEqual(dev["environment"], {})
-                self.assertEqual(dev["volumes"], [stage_mount])
+                self.assertEqual(dev["volumes"], [])
 
     def test_compose_targets_run_project_prepare_prerequisites(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)
-            self.track_editor_staging(project)
             shutil.copytree(runtime, project / ".devenv")
             shutil.copyfile(runtime.parent / "Makefile", project / "Makefile")
             (project / "project.mk").write_text(
@@ -106,7 +100,7 @@ class DesktopPreparationTests(unittest.TestCase):
             docker.chmod(0o700)
             env = dict(os.environ, DISPLAY="", SSH_AUTH_SOCK="",
                        DEVENV_DOCKER_SOCKET="", PATH=f"{project}:{os.environ['PATH']}")
-            for target in ("up", "build", "rebuild", "config"):
+            for target in ("up", "editor", "build", "rebuild", "config"):
                 with self.subTest(target=target):
                     (project / "generated.conf").unlink(missing_ok=True)
                     result = subprocess.run(["make", target], cwd=project, env=env,
@@ -122,20 +116,34 @@ class DesktopPreparationTests(unittest.TestCase):
             docker = project / "docker"
             docker.write_text(
                 f"#!{sys.executable}\n"
-                "import json, sys\n"
+                "import json, os, sys\n"
                 "from pathlib import Path\n"
                 "args = sys.argv[1:]\n"
+                "override = Path('.local/compose.json')\n"
+                "volumes = json.loads(override.read_text())['services']['dev']['volumes']\n"
+                "stage = next((Path(v['source']) for v in volumes"
+                " if v['target'] == '/run/devenv-editor-cookies'), None)\n"
                 "if 'config' in args and '--images' in args:\n"
                 "    print('dev-image')\n"
                 "if 'config' in args and '--format' in args:\n"
                 "    mode = 'host' if 'host.yaml' in args else 'bridge'\n"
                 "    print(json.dumps({'services': {'dev': {'network_mode': mode}}}))\n"
+                "if 'ps' in args:\n"
+                "    print('dev-id')\n"
+                "if args[:2] == ['inspect', '--format']:\n"
+                "    print(json.dumps([{'Type': 'bind', 'Source': str(stage)}] if stage else []))\n"
                 "if 'exec' in args and '-T' in args:\n"
-                "    authority = Path(Path(args[-1]).name)\n"
-                "    if 'rm' in args:\n"
-                "        authority.unlink(missing_ok=True)\n"
+                "    if args[-1] == 'editor-x11':\n"
+                "        if os.environ.get('FAIL_EDITOR_EXEC'):\n"
+                "            sys.exit(1)\n"
+                "        display = next(a.split('=', 1)[1] for a in args if a.startswith('DEVENV_EDITOR_DISPLAY='))\n"
+                "        authority = Path(f'editor-{display}')\n"
+                "        if stage and (stage / authority).is_file():\n"
+                "            authority.write_bytes((stage / authority).read_bytes())\n"
+                "        else:\n"
+                "            authority.unlink(missing_ok=True)\n"
                 "    else:\n"
-                "        authority.write_bytes(sys.stdin.buffer.read())\n"
+                "        Path(Path(args[-1]).name).write_bytes(sys.stdin.buffer.read())\n"
                 "elif 'exec' in args:\n"
                 "    with open('sessions', 'a') as log:\n"
                 "        log.write(json.dumps(args[args.index('exec') + 1:]) + '\\n')\n"
@@ -145,7 +153,7 @@ class DesktopPreparationTests(unittest.TestCase):
             xauth.write_text(
                 '#!/bin/sh\n'
                 'case "$1" in\n'
-                '  nlist) printf "0100 %s\\n" "$2" ;;\n'
+                '  nlist) if [ -z "$MISSING_X11" ]; then printf "0100 %s\\n" "$2"; fi ;;\n'
                 '  -f) cat > "$2" ;;\n'
                 'esac\n'
             )
@@ -163,6 +171,7 @@ class DesktopPreparationTests(unittest.TestCase):
             run(compose, "tmux")
             before = override.read_bytes()
             self.assertEqual(json.loads(before)["services"]["dev"]["environment"], {})
+            self.assertEqual(json.loads(before)["services"]["dev"]["volumes"], [])
             paths = [f"/run/devenv-ssh-x11/Xauthority-{os.getuid()}-{number}"
                      for number in (10, 11)]
             first, second = (project / Path(path).name for path in paths)
@@ -171,9 +180,13 @@ class DesktopPreparationTests(unittest.TestCase):
             self.assertFalse(second.exists())
             run(compose, "shell", DISPLAY="localhost:11.0")
             run(compose, "editor", DISPLAY="localhost:12.0")
+            with_stage = override.read_bytes()
+            self.assertEqual(json.loads(with_stage)["services"]["dev"]["volumes"],
+                             [prepare.bind(staging, str(prepare.EDITOR_COOKIE_STAGE))])
             run(compose, "editor", DISPLAY="localhost:13.0")
-            run("tmux", DISPLAY="localhost:13.0")
-            self.assertEqual(override.read_bytes(), before)
+            self.assertEqual(override.read_bytes(), with_stage)
+            run(compose, "up", DISPLAY="localhost:14.0")
+            self.assertEqual(override.read_bytes(), with_stage)
             self.assertEqual(first.read_bytes(), b"ffff unix:10.0\n")
             self.assertEqual(second.read_bytes(), b"ffff unix:11.0\n")
             editor_cookie = staging / "editor-localhost:12.0"
@@ -188,16 +201,34 @@ class DesktopPreparationTests(unittest.TestCase):
                 ["-e", "DISPLAY=localhost:10.0", "-e", f"XAUTHORITY={paths[0]}", *tmux],
                 ["-e", "DISPLAY=localhost:11.0", "-e", f"XAUTHORITY={paths[1]}",
                  "dev", "sh", "-c", 'exec "$SHELL" -i'],
-                tmux,
             ])
-            run("editor", DISPLAY="localhost:12.0")
+            with self.assertRaises(subprocess.CalledProcessError):
+                run(compose, "editor", DISPLAY="localhost:12.0", MISSING_X11="1", FAIL_EDITOR_EXEC="1")
             self.assertFalse(editor_cookie.exists())
+            self.assertTrue((project / editor_cookie.name).exists())
+            run(compose, "editor", DISPLAY="localhost:12.0", MISSING_X11="1")
             self.assertFalse((project / editor_cookie.name).exists())
             self.assertTrue((staging / "editor-localhost:13.0").exists())
 
-    def test_editor_restores_only_its_display_after_a_rebuild_without_a_shell_wrapper(self):
+            # Upgrade from v4.0.3 and start headless from the same project.
+            desktop_cookie = staging / "editor-:0"
+            desktop_cookie.write_bytes(b"old desktop cookie")
+            run("up", DISPLAY="")
+            self.assertEqual(override.read_bytes(), before)
+            self.assertFalse(desktop_cookie.exists())
+
+            run("tmux", DISPLAY="localhost:13.0")
+            self.assertEqual(json.loads((project / "sessions").read_text().splitlines()[-1]), tmux)
+
+    def test_editor_restores_only_its_display_and_keeps_shell_arguments(self):
         adapter = json.loads((runtime.parent / ".devcontainer/devcontainer.json").read_text())
-        self.assertNotIn("customizations", adapter)
+        self.assertNotIn("DISPLAY", adapter["remoteEnv"])
+        self.assertNotIn("XAUTHORITY", adapter["remoteEnv"])
+        profile = adapter["customizations"]["vscode"]["settings"]["terminal.integrated.profiles.linux"]
+        executable, fallback = [p.replace("${containerEnv:SHELL}", "/bin/bash")
+                                for p in profile["Development"]["path"]]
+        self.assertEqual(fallback, "/bin/bash")
+        self.assertEqual(Path(executable).name, "bash")
         self.assertEqual(adapter["waitFor"], "postStartCommand")
         action = adapter["postStartCommand"][-1]
         with tempfile.TemporaryDirectory() as temporary:
@@ -207,8 +238,10 @@ class DesktopPreparationTests(unittest.TestCase):
             session.mkdir()
             display = "[::1]:12.0"
             env = {key: value.replace("${localEnv:DISPLAY}", display)
+                   .replace("${containerEnv:SHELL}", "/bin/bash")
                    for key, value in adapter["remoteEnv"].items()}
-            name = Path(env["XAUTHORITY"]).name
+            name = f"editor-{display}"
+            launcher = session / Path(executable).relative_to(prepare.SESSION_X11)
             (stage / name).write_bytes(b"cookie")
             (stage / "editor-localhost:13.0").write_bytes(b"other session")
             self.addCleanup(os.umask, os.umask(0o077))
@@ -218,10 +251,23 @@ class DesktopPreparationTests(unittest.TestCase):
                 patch.dict(os.environ, env),
             ):
                 prepare.run(action, [])
-                self.assertEqual(list(session.iterdir()), [session / name])
+                self.assertFalse((session / "editor-localhost:13.0").exists())
                 self.assertEqual((session / name).read_bytes(), b"cookie")
                 self.assertEqual((session / name).stat().st_mode & 0o777, 0o600)
+                self.assertTrue(os.access(launcher, os.X_OK))
+                args = ["--init-file", "/path/from/vscode", "-c", "exit 23"]
+                with patch.dict(os.environ, DISPLAY=":77", XAUTHORITY="/project-cookie"):
+                    with patch.object(prepare.os, "execv") as execv:
+                        prepare.run("editor-shell", args)
+                        execv.assert_called_once_with("/bin/bash", ["/bin/bash", *args])
+                        self.assertEqual(os.environ["DISPLAY"], display)
+                        self.assertEqual(os.environ["XAUTHORITY"], str(session / name))
                 (session / name).unlink()
+                with patch.dict(os.environ, DISPLAY=":77", XAUTHORITY="/project-cookie"):
+                    with patch.object(prepare.os, "execv"):
+                        prepare.run("editor-shell", args)
+                        self.assertEqual(os.environ["DISPLAY"], ":77")
+                        self.assertEqual(os.environ["XAUTHORITY"], "/project-cookie")
                 # Different UIDs prevent dev from traversing the host's private bind mount.
                 read_bytes = Path.read_bytes
 
@@ -247,7 +293,6 @@ class DesktopPreparationTests(unittest.TestCase):
             self.addCleanup(os.chdir, Path.cwd())
             self.addCleanup(os.umask, os.umask(0o077))
             os.chdir(project)
-            stage = self.track_editor_staging(project)
 
             def xauth(command, **kwargs):
                 if command[1] == "nlist":
@@ -285,9 +330,7 @@ class DesktopPreparationTests(unittest.TestCase):
                         self.assertTrue(legacy_cookie.is_file())
                         self.assertTrue(cookie.is_file())
                         dev = json.loads(override.read_text())["services"]["dev"]
-                        self.assertEqual(dev["volumes"], [
-                            prepare.bind(stage, str(prepare.EDITOR_COOKIE_STAGE)),
-                        ])
+                        self.assertEqual(dev["volumes"], [])
                         self.assertNotIn("XAUTHORITY", dev["environment"])
 
                         for mounted in (legacy_desktop, credentials, None):
@@ -303,7 +346,6 @@ class DesktopPreparationTests(unittest.TestCase):
     def test_make_cleans_up_only_after_successful_up(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)
-            self.track_editor_staging(project)
             shutil.copytree(runtime, project / ".devenv")
             legacy_cookie = project / ".local/desktop/Xauthority"
             legacy_cookie.parent.mkdir(parents=True)
