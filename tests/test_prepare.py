@@ -89,6 +89,7 @@ class DesktopPreparationTests(unittest.TestCase):
                 "generated.conf:\n"
                 "\t@printf 'generated\\n' > $@\n"
                 "up config: generated.mount\n"
+                ".PHONY: generated.mount\n"
                 "generated.mount:\n"
                 "\t@printf 'services: {dev: {network_mode: host}}\\n' > $@\n"
             )
@@ -100,7 +101,10 @@ class DesktopPreparationTests(unittest.TestCase):
                 '  *" -f generated.mount "*) test -s generated.mount || exit 1 ;;\n'
                 'esac\n'
                 'case " $* " in\n'
-                '  *" config --no-env-resolution "*) echo \'{"services":{"dev":{"network_mode":"host"}}}\' ;;\n'
+                '  *" config --no-env-resolution "*)\n'
+                '    mode=host\n'
+                '    if grep -qs "network_mode: bridge" generated.mount; then mode=bridge; fi\n'
+                '    printf \'{"services":{"dev":{"network_mode":"%s"}}}\\n\' "$mode" ;;\n'
                 '  *" config --images "*) test -s generated.mount || exit 1; echo dev-image ;;\n'
                 'esac\n'
             )
@@ -110,6 +114,9 @@ class DesktopPreparationTests(unittest.TestCase):
             staging = self.track_editor_staging(project)
             local = project / ".local"
             local.mkdir()
+            mount = prepare.bind(staging, str(prepare.EDITOR_COOKIE_STAGE))
+            cached = {"services": {"dev": {"volumes": [mount]}}}
+            compose = "COMPOSE=docker compose -f compose.yaml -f .local/compose.json -f generated.mount"
             for goals in (["up"], ["editor"], ["build"], ["rebuild"], ["config"],
                           ["prepare", "config"], ["-j2", "prepare", "config"]):
                 with self.subTest(goals=goals):
@@ -117,15 +124,24 @@ class DesktopPreparationTests(unittest.TestCase):
                     (project / "generated.mount").unlink(missing_ok=True)
                     command = ["make", *goals]
                     if goals[-1] in ("up", "editor", "config"):
-                        mount = prepare.bind(staging, str(prepare.EDITOR_COOKIE_STAGE))
-                        prepare.write_override(local, {"services": {"dev": {"volumes": [mount]}}})
-                        command.append(
-                            "COMPOSE=docker compose -f compose.yaml -f .local/compose.json "
-                            "-f generated.mount"
-                        )
+                        prepare.write_override(local, cached)
+                        command.append(compose)
                     result = subprocess.run(command, cwd=project, env=env,
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    if goals[-1] == "config":
+                        dev = json.loads((local / "compose.json").read_text())["services"]["dev"]
+                        self.assertEqual(dev["volumes"], [mount])
+
+            # A stale generated input may be readable before its recipe replaces it.
+            (project / "generated.mount").write_text("services: {dev: {network_mode: bridge}}\n")
+            prepare.write_override(local, cached)
+            result = subprocess.run(["make", "prepare", "config", compose], cwd=project, env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            dev = json.loads((local / "compose.json").read_text())["services"]["dev"]
+            self.assertEqual(dev["volumes"], [mount])
+            self.assertFalse((local / "editor-stage").exists())
 
     def test_ssh_x11_is_set_per_exec_and_uses_the_effective_compose_config(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -134,8 +150,9 @@ class DesktopPreparationTests(unittest.TestCase):
             shutil.copytree(runtime, project / ".devenv")
             (project / "host.yaml").write_text("services:\n  dev:\n    network_mode: host\n")
             (project / "project.mk").write_text(
+                "config: project-config\n"
                 "project-config: prepare\n"
-                "\t$(COMPOSE) config --quiet\n"
+                "\t$(COMPOSE) config --format json dev > .local/export.json\n"
             )
             docker = project / "docker"
             docker.write_text(
@@ -151,7 +168,7 @@ class DesktopPreparationTests(unittest.TestCase):
                 "    print('dev-image')\n"
                 "if 'config' in args and '--format' in args:\n"
                 "    mode = 'host' if 'host.yaml' in args else 'bridge'\n"
-                "    print(json.dumps({'services': {'dev': {'network_mode': mode}}}))\n"
+                "    print(json.dumps({'services': {'dev': {'network_mode': mode, 'volumes': volumes}}}))\n"
                 "running = Path('running-dev')\n"
                 "if 'ps' in args:\n"
                 "    if os.environ.get('DOCKER_OFFLINE'):\n"
@@ -290,11 +307,16 @@ class DesktopPreparationTests(unittest.TestCase):
                     self.assertEqual(starts.read_bytes(), starts_before)
                 finally:
                     staging.chmod(0o700)
-            for target in ("prepare", "config", "project-config"):
-                with self.subTest(target=target):
+            for goals in (("prepare",), ("config",), ("project-config",),
+                          ("prepare", "config"), ("-j2", "prepare", "config")):
+                with self.subTest(goals=goals):
+                    exported = project / ".local/export.json"
+                    exported.unlink(missing_ok=True)
                     override.write_bytes(with_stage)
-                    run(target, DISPLAY="", DOCKER_OFFLINE="1")
+                    run(*goals, DISPLAY="", DOCKER_OFFLINE="1")
                     self.assertEqual(override.read_bytes(), before)
+                    if goals[-1] != "prepare":
+                        self.assertEqual(json.loads(exported.read_text())["services"]["dev"]["volumes"], [])
             run("up", DISPLAY="")
             self.assertEqual(override.read_bytes(), before)
             self.assertFalse(desktop_cookie.exists())

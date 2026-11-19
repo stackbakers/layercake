@@ -162,9 +162,12 @@ def prepare(local, compose=(), action="prepare"):
         env["DEVENV_PROVISION_VM"] = "1"
 
     override = {"services": {"base": {"build": {"args": args}}, "dev": dev}}
+    pending_stage = local / "editor-stage"
+    keep_pending_stage = False
     if compose:
         stage = editor_directory(uid)
         starting = action in ("up", "editor")
+        before_compose = action == "prepare-before-compose"
         remote = ssh_display(display) if action == "editor" else None
         previous_stage = configured_editor_stage(local, stage)
         candidate = previous_stage
@@ -172,15 +175,12 @@ def prepare(local, compose=(), action="prepare"):
             private_directory(stage, uid)
             if candidate is None and has_staged_ssh_cookies(stage):
                 candidate = stage
-        if action == "prepare-host":
-            # Project prerequisites can generate Compose files after this step.
-            if previous_stage:
-                volumes.append(bind(previous_stage, str(EDITOR_COOKIE_STAGE)))
-        elif remote or candidate:
+        if remote or candidate:
             # Compose needs the generated override to read the network mode.
-            if not previous_stage:
+            if not previous_stage or not (local / "compose.json").is_file():
                 write_override(local, override)
-            if uses_host_network(compose):
+            host_network = uses_host_network(compose, defer_errors=before_compose)
+            if host_network:
                 if remote and update_editor_cookie(stage, display, remote):
                     volumes.append(bind(stage, str(EDITOR_COOKIE_STAGE)))
                 elif candidate:
@@ -190,7 +190,14 @@ def prepare(local, compose=(), action="prepare"):
                         private_directory(candidate, owner)
                     if not starting or has_running_editor_mount(compose, candidate):
                         volumes.append(bind(candidate, str(EDITOR_COOKIE_STAGE)))
+            elif before_compose and candidate:
+                # Later prerequisites can still replace a Compose input. Keep
+                # the source available for the next check without mounting it.
+                atomic_write(pending_stage, os.fsencode(candidate))
+                keep_pending_stage = True
     write_override(local, override)
+    if compose and not keep_pending_stage:
+        pending_stage.unlink(missing_ok=True)
 
 
 def write_override(local, override):
@@ -226,10 +233,13 @@ def desktop_display(display):
     return None
 
 
-def uses_host_network(compose):
-    config = subprocess.check_output([*compose, "config", "--no-env-resolution",
-                                      "--format", "json", "dev"])
-    return json.loads(config)["services"]["dev"].get("network_mode") == "host"
+def uses_host_network(compose, *, defer_errors=False):
+    result = subprocess.run([*compose, "config", "--no-env-resolution", "--format", "json", "dev"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE if defer_errors else None)
+    if defer_errors and result.returncode > 0:
+        return None
+    result.check_returncode()
+    return json.loads(result.stdout)["services"]["dev"].get("network_mode") == "host"
 
 
 def ssh_cookie(remote):
@@ -270,14 +280,17 @@ def configured_editor_stage(local, stage):
     try:
         config = json.loads((local / "compose.json").read_bytes())
     except (FileNotFoundError, json.JSONDecodeError):
-        return None
-    for mount in config.get("services", {}).get("dev", {}).get("volumes", []):
-        if mount.get("target") == str(EDITOR_COOKIE_STAGE):
-            source = Path(mount["source"])
-            if source.parent == stage.parent and re.fullmatch(
-                r"devenv-editor-x11-[0-9]+-[0-9a-f]{64}", source.name
-            ):
-                return source
+        config = {}
+    volumes = config.get("services", {}).get("dev", {}).get("volumes", [])
+    sources = [mount["source"] for mount in volumes if mount.get("target") == str(EDITOR_COOKIE_STAGE)]
+    pending = local / "editor-stage"
+    if not pending.is_symlink() and pending.is_file():
+        sources.append(os.fsdecode(pending.read_bytes()))
+    for source in map(Path, sources):
+        if source.parent == stage.parent and re.fullmatch(
+            r"devenv-editor-x11-[0-9]+-[0-9a-f]{64}", source.name
+        ):
+            return source
     return None
 
 
@@ -373,7 +386,7 @@ def run(action, compose):
         "rebuild": ["build", "--pull", "--no-cache", "dev"],
         "config": ["config", "--quiet"],
     }
-    prepare_only = action in ("prepare", "prepare-host")
+    prepare_only = action in ("prepare", "prepare-before-compose")
     if not prepare_only and (action not in ("up", "editor", *commands) or not compose):
         raise ValueError("Ungültiger Aufruf für die Compose-Vorbereitung")
     # Keep the lock file in place so all invocations lock the same inode.
