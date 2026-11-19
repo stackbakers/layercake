@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -19,8 +20,21 @@ spec = importlib.util.spec_from_file_location(
     "prepare", Path(__file__).resolve().parents[1] / "template/.devenv/prepare.py"
 )
 prepare = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(prepare)
 runtime = Path(spec.origin).parent
+with patch.object(sys, "path", [str(runtime), *sys.path]):
+    spec.loader.exec_module(prepare)
+
+
+run_subprocess = subprocess.run
+
+
+def xauth_fixture(command, **kwargs):
+    if command[0] != "xauth":
+        return run_subprocess(command, **kwargs)
+    if command[1] == "nlist":
+        return subprocess.CompletedProcess(command, 0, stdout=b"0100 test-cookie\n")
+    Path(command[2]).write_bytes(kwargs["input"])
+    return subprocess.CompletedProcess(command, 0)
 
 
 @unittest.skipIf(os.getuid() == 0, "Host preparation requires a non-root user")
@@ -48,6 +62,49 @@ class DesktopPreparationTests(unittest.TestCase):
                 dev = json.loads((local / "compose.json").read_text())["services"]["dev"]
                 self.assertEqual(dev["environment"], {})
                 self.assertEqual(dev["volumes"], [])
+
+    def test_forwarded_x11_relay_bridges_the_ssh_listener(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            local = Path(temporary)
+            override = local / "compose.json"
+            with socket.socket(socket.AF_INET) as upstream:
+                upstream.bind(("127.0.0.1", 0))
+                upstream.listen()
+                upstream.settimeout(5)
+                number = upstream.getsockname()[1] - 6000
+                with (
+                    patch.object(prepare.Path, "cwd", return_value=local),
+                    patch.dict(os.environ, {"DISPLAY": f"localhost:{number}.1"}, clear=True),
+                    patch.object(prepare.subprocess, "run", side_effect=xauth_fixture) as xauth,
+                ):
+                    prepare.prepare(local)
+                    dev = json.loads(override.read_text())["services"]["dev"]
+                    mounts = {mount["target"]: mount for mount in dev["volumes"]}
+                    relay = Path(mounts["/tmp/.X11-unix"]["source"])
+                    self.assertFalse(relay.exists())
+                    self.assertEqual(dev["environment"], {
+                        "DISPLAY": f":{number}.1", "XAUTHORITY": "/run/devenv-x11/Xauthority"})
+                    self.assertTrue(mounts["/tmp/.X11-unix"]["read_only"])
+                    self.assertEqual(mounts["/run/devenv-x11"]["source"], str(relay))
+                    xauth.assert_called_once_with(["xauth", "nlist", f"unix:{number}.1"],
+                                                  capture_output=True, check=True)
+                    prepare.prepare(local, start_relay=True)
+                    self.assertEqual((relay / "Xauthority").read_bytes(), b"ffff test-cookie\n")
+                    with socket.socket(socket.AF_UNIX) as client:
+                        client.settimeout(5)
+                        client.connect(str(relay / f"X{number}"))
+                        client.sendall(b"x11 request")
+                        server, _ = upstream.accept()
+                        with server:
+                            server.settimeout(5)
+                            self.assertEqual(server.recv(32), b"x11 request")
+                            server.sendall(b"x11 response")
+                            self.assertEqual(client.recv(32), b"x11 response")
+
+            deadline = time.monotonic() + 5
+            while relay.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(relay.exists())
 
     def test_compose_targets_run_project_prepare_prerequisites(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -88,17 +145,12 @@ class DesktopPreparationTests(unittest.TestCase):
             self.addCleanup(os.umask, os.umask(0o077))
             os.chdir(project)
 
-            def xauth(command, **kwargs):
-                if command[1] == "nlist":
-                    return subprocess.CompletedProcess(command, 0, stdout=b"0100 test-cookie\n")
-                Path(command[2]).write_bytes(kwargs["input"])
-                return subprocess.CompletedProcess(command, 0)
-
             override = project / ".local/compose.json"
             with (
                 patch.dict(os.environ, {"DISPLAY": ":99"}, clear=True),
                 patch.object(prepare.Path, "is_socket", return_value=True),
-                patch.object(prepare.subprocess, "run", side_effect=xauth),
+                patch.object(prepare.subprocess, "run", side_effect=xauth_fixture),
+                patch.object(prepare.x11_forward, "listener_inode", return_value=None),
             ):
                 prepare.run("prepare", [])
                 dev = json.loads(override.read_text())["services"]["dev"]

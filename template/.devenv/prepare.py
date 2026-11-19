@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 
+import x11_forward
+
 
 def bind(source, target, read_only=True):
     return {"type": "bind", "source": str(source).replace("$", "$$"),
@@ -77,17 +79,46 @@ def cleanup_x11(compose):
             (directory / "Xauthority").unlink(missing_ok=True)
 
 
-def x11(credentials, uid):
+def x11(credentials, uid, start_relay):
     display = os.environ.get("DISPLAY", "")
-    match = re.fullmatch(r"(?:unix)?:([0-9]+)(?:\.[0-9]+)?", display)
-    if not match or not Path("/tmp/.X11-unix", "X" + match[1]).is_socket():
+    match = re.fullmatch(r"(unix|localhost|127\.0\.0\.1|\[::1\])?:([0-9]{1,5})(\.[0-9]+)?",
+                         display)
+    if not match:
         return None
+    host, number, screen = match.groups()
+    local_display = f":{number}{screen or ''}"
+    sockets = Path("/tmp/.X11-unix")
+    relay = None
+    auth_display = display
+    if host in (None, "unix"):
+        if not (sockets / f"X{number}").is_socket():
+            return None
+    else:
+        port = 6000 + int(number)
+        if port > 65535:
+            return None
+        addresses = ("127.0.0.1", "::1") if host == "localhost" else (host.strip("[]"),)
+        for address in addresses:
+            inode = x11_forward.listener_inode(address, port)
+            if inode is not None:
+                relay = (address, port, inode)
+                break
+        if relay is None:
+            return None
+        # OpenSSH stores its loopback display cookie under the Unix display name.
+        auth_display = "unix" + local_display
+        key = hashlib.sha256(os.fsencode(credentials) + repr(relay).encode()).hexdigest()[:32]
+        credentials = credentials.with_name(f"devenv-x11-{uid}-{key}")
+        sockets = credentials
+
     try:
-        cookies = subprocess.run(["xauth", "nlist", display], capture_output=True, check=True).stdout
+        cookies = subprocess.run(["xauth", "nlist", auth_display], capture_output=True, check=True).stdout
     except (FileNotFoundError, subprocess.CalledProcessError):
         return None
     if not cookies.strip():
         return None
+    if relay and not start_relay:
+        return local_display, sockets, credentials
     # Allow the selected display cookie to match the container hostname.
     records = b"".join(b"ffff" + line[4:] + b"\n" for line in cookies.splitlines() if line)
     credentials.mkdir(mode=0o700, exist_ok=True)
@@ -100,10 +131,12 @@ def x11(credentials, uid):
         except (FileNotFoundError, subprocess.CalledProcessError):
             return None
         atomic_write(credentials / "Xauthority", cookie.read_bytes())
-    return ":" + display.split(":", 1)[1]
+    if relay:
+        x11_forward.start(sockets / f"X{number}", *relay)
+    return local_display, sockets, credentials
 
 
-def prepare(local):
+def prepare(local, start_relay=False):
     uid, gid = os.getuid(), os.getgid()
     args = {"DEV_UID": str(uid), "DEV_GID": str(gid)}
     env = {}
@@ -114,10 +147,10 @@ def prepare(local):
         volumes.append(bind(agent, "/run/host-ssh-agent"))
         env["SSH_AUTH_SOCK"] = "/run/host-ssh-agent"
 
-    credentials = desktop_directory(uid)
-    display = x11(credentials, uid)
-    if display:
-        volumes.extend([bind("/tmp/.X11-unix", "/tmp/.X11-unix"),
+    desktop = x11(desktop_directory(uid), uid, start_relay)
+    if desktop:
+        display, sockets, credentials = desktop
+        volumes.extend([bind(sockets, "/tmp/.X11-unix"),
                         bind(credentials, "/run/devenv-x11")])
         env.update(DISPLAY=display, XAUTHORITY="/run/devenv-x11/Xauthority")
 
@@ -168,7 +201,7 @@ def run(action, compose):
     flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
     with os.fdopen(os.open(local / "compose.lock", flags, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        prepare(local)
+        prepare(local, start_relay=action == "up")
         if action == "up":
             start(compose)
         elif action != "prepare":

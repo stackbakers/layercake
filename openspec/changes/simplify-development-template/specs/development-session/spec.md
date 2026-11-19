@@ -14,7 +14,7 @@ Beide Basisvarianten müssen eine konfigurierbare Shell, Git, sudo und tmux bere
 - **THEN** öffnet sich die vorhandene Sitzung. `make shell` startet die gewählte Shell direkt.
 
 ### Requirement: Host-Anbindung
-Der Container muss einen verfügbaren SSH-Agenten und ein verfügbares lokales X11-Display automatisch anbinden (MUST).
+Der Container muss einen verfügbaren SSH-Agenten und ein verfügbares X11-Display automatisch anbinden (MUST).
 
 #### Scenario: Angebundenen SSH-Agenten verwenden
 - **WHEN** ein Benutzer mit gültigem `SSH_AUTH_SOCK` eine Sitzung öffnet
@@ -23,6 +23,10 @@ Der Container muss einen verfügbaren SSH-Agenten und ein verfügbares lokales X
 #### Scenario: X11-Anwendung starten
 - **WHEN** ein Benutzer eine Sitzung mit lokalem X11-Display, Socket und lesbarem Xauthority-Cookie öffnet
 - **THEN** können Anwendungen im Container das Host-Display verwenden.
+
+#### Scenario: X11-Anwendung über SSH starten
+- **WHEN** ein Benutzer `make up` aus einer SSH-Sitzung mit einem verfügbaren OpenSSH-X11-Proxy und passendem Xauthority-Cookie aufruft
+- **THEN** können Anwendungen im Container über einen privaten Unix-Socket das weitergeleitete Display verwenden.
 
 ### Requirement: Zwischenablage im Terminal
 tmux muss kopierten Text per OSC 52 für kompatible Terminalclients bereitstellen (MUST).
@@ -35,7 +39,7 @@ tmux muss kopierten Text per OSC 52 für kompatible Terminalclients bereitstelle
 Die Umgebung muss ohne lokalen X11-Socket und ohne SSH-Agenten startbar sein (MUST).
 
 #### Scenario: Host ohne Display
-- **WHEN** das Projekt auf einem Host ohne X11 oder mit einem per SSH weitergeleiteten Display startet
+- **WHEN** das Projekt auf einem Host ohne verfügbares X11-Display startet
 - **THEN** sind Terminal und tmux nutzbar.
 
 ### Requirement: Persistentes Home

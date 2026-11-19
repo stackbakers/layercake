@@ -36,6 +36,13 @@ Pro Projekt führt der Helfer Vorbereitung, Start und Cookie-Bereinigung
 nacheinander aus. Nach einem erfolgreichen `make up` entfernt er Cookie-Kopien,
 deren Verzeichnisse der laufende Dienst nicht mehr einbindet.
 
+Über `ssh -X` kann `make up` oder `make tmux` auch das von OpenSSH
+weitergeleitete Display anbinden. Der Helfer verbindet den Loopback-Proxy
+auf dem Docker-Host über einen privaten Unix-Socket mit dem Container.
+Aus `localhost:10.0` wird im Container beispielsweise `:10.0`. Läuft die
+SSH-Verbindung aus, beendet der Helfer die Weiterleitung. Stelle sie bei
+einer neuen SSH-Verbindung mit `make up` erneut her.
+
 tmux kopiert mit `y`, `Ctrl-c` oder beim Loslassen der Mausauswahl per OSC 52
 in die Zwischenablage des lokalen Terminals. Erlaube dafür in den
 Terminaleinstellungen das Schreiben per OSC 52. Wähle zum Einfügen das
