@@ -132,6 +132,10 @@ class DesktopPreparationTests(unittest.TestCase):
             staging = self.track_editor_staging(project)
             shutil.copytree(runtime, project / ".devenv")
             (project / "host.yaml").write_text("services:\n  dev:\n    network_mode: host\n")
+            (project / "project.mk").write_text(
+                "project-config: prepare\n"
+                "\t$(COMPOSE) config --quiet\n"
+            )
             docker = project / "docker"
             docker.write_text(
                 f"#!{sys.executable}\n"
@@ -191,7 +195,7 @@ class DesktopPreparationTests(unittest.TestCase):
             xauth.chmod(0o700)
             env = dict(os.environ, DISPLAY="localhost:10.0", SSH_AUTH_SOCK="",
                        DEVENV_DOCKER_SOCKET="", PATH=f"{project}:{os.environ['PATH']}")
-            make = ["make", "-f", ".devenv/devenv.mk"]
+            make = ["make", "-f", ".devenv/devenv.mk", "-f", "project.mk"]
             compose = "COMPOSE=docker compose -f compose.yaml -f .local/compose.json -f host.yaml"
 
             def run(*args, **overrides):
@@ -276,8 +280,20 @@ class DesktopPreparationTests(unittest.TestCase):
             self.assertEqual(override.read_bytes(), with_stage)
             desktop_cookie = staging / "editor-:0"
             desktop_cookie.write_bytes(b"old desktop cookie")
-            run("config", DISPLAY="", DOCKER_OFFLINE="1")
-            self.assertEqual(override.read_bytes(), before)
+            starts_before = starts.read_bytes()
+            with self.subTest(network="bridge", stage_mode=0o755):
+                staging.chmod(0o755)
+                try:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        run("up", DISPLAY="")
+                    self.assertEqual(starts.read_bytes(), starts_before)
+                finally:
+                    staging.chmod(0o700)
+            for target in ("prepare", "config", "project-config"):
+                with self.subTest(target=target):
+                    override.write_bytes(with_stage)
+                    run(target, DISPLAY="", DOCKER_OFFLINE="1")
+                    self.assertEqual(override.read_bytes(), before)
             run("up", DISPLAY="")
             self.assertEqual(override.read_bytes(), before)
             self.assertFalse(desktop_cookie.exists())

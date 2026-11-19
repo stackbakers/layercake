@@ -168,9 +168,11 @@ def prepare(local, compose=(), action="prepare"):
         remote = ssh_display(display) if action == "editor" else None
         previous_stage = configured_editor_stage(local, stage)
         candidate = previous_stage
-        if starting and candidate is None and has_staged_ssh_cookies(stage):
-            candidate = stage
-        if action == "prepare":
+        if starting and (stage.exists() or stage.is_symlink()):
+            private_directory(stage, uid)
+            if candidate is None and has_staged_ssh_cookies(stage):
+                candidate = stage
+        if action == "prepare-host":
             # Project prerequisites can generate Compose files after this step.
             if previous_stage:
                 volumes.append(bind(previous_stage, str(EDITOR_COOKIE_STAGE)))
@@ -246,9 +248,6 @@ def upload_cookie(compose, authority, cookie):
 
 
 def has_staged_ssh_cookies(directory):
-    if not (directory.exists() or directory.is_symlink()):
-        return False
-    private_directory(directory, os.getuid())
     return any(not path.is_symlink() and path.is_file() and
                ssh_display(path.name[len("editor-"):]) for path in directory.glob("editor-*"))
 
@@ -374,7 +373,8 @@ def run(action, compose):
         "rebuild": ["build", "--pull", "--no-cache", "dev"],
         "config": ["config", "--quiet"],
     }
-    if action not in ("prepare", "up", "editor", *commands) or (action != "prepare" and not compose):
+    prepare_only = action in ("prepare", "prepare-host")
+    if not prepare_only and (action not in ("up", "editor", *commands) or not compose):
         raise ValueError("Ungültiger Aufruf für die Compose-Vorbereitung")
     # Keep the lock file in place so all invocations lock the same inode.
     flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
@@ -388,7 +388,7 @@ def run(action, compose):
                 subprocess.run([*compose, "exec", "-T", "-e", f"DEVENV_EDITOR_DISPLAY={display}",
                                 "dev", "python3", "/workspace/.devenv/prepare.py", "editor-x11"],
                                check=True)
-        elif action != "prepare":
+        elif not prepare_only:
             subprocess.run([*compose, *commands[action]], check=True)
 
 

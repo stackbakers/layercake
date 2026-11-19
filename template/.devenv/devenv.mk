@@ -6,8 +6,11 @@ COMPOSE = docker compose -f compose.yaml -f .local/compose.json
 # prepares its own settings again while holding the lock through the action.
 editor: START_ACTION = editor
 editor: up
+up build rebuild config: PREPARE_ACTION = prepare-host
 up build rebuild config: prepare
-prepare build rebuild config:
+prepare:
+	python3 .devenv/prepare.py $(or $(PREPARE_ACTION),prepare) $(COMPOSE)
+build rebuild config:
 	python3 .devenv/prepare.py $@ $(COMPOSE)
 up:
 	python3 .devenv/prepare.py $(or $(START_ACTION),$(if $(filter editor,$(MAKECMDGOALS)),editor),up) $(COMPOSE)
