@@ -30,3 +30,11 @@ Updates MUST Änderungen prüfbar machen und bei Konflikten lokale Arbeit erhalt
 #### Scenario: Konflikt im Home
 - **WHEN** eine Dotfile im bestehenden Home bearbeitet wurde und der aktualisierte Layer eine abweichende Fassung ausliefert
 - **THEN** bleibt die bearbeitete Datei bei der Übernahme erhalten und der Konflikt wird mit Pfad gemeldet.
+
+#### Scenario: Dotfiles eines abgewählten Profils
+- **WHEN** ein Profilwechsel zwei zuvor verwaltete Dotfiles abwählt und eine davon lokal geändert wurde
+- **THEN** MUST die Aktivierung die unveränderte Datei entfernen, die geänderte Datei erhalten und ihren Pfad als Konflikt melden. Fremde Home-Dateien bleiben erhalten.
+
+#### Scenario: Team-Build aus einem persönlich konfigurierten Checkout
+- **WHEN** Annas lokaler Verweis gesetzt bleibt und die private Profilquelle unerreichbar ist
+- **THEN** MUST der gemeinsame CI-Build ebenso wie das Release aus diesem Checkout erfolgreich den Teamstand liefern. Teammarker sind im jeweiligen Artefakt vorhanden und private Marker fehlen.

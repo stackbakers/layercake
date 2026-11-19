@@ -37,3 +37,23 @@ make acceptance MUST auf einem geeigneten Linux-Runner Generierung, echte Builds
 #### Scenario: Drei unabhängige Checkouts
 - **WHEN** zwei Entwickler unterschiedliche private Einstellungen nutzen und CI ausschließlich das Teamprofil baut
 - **THEN** prüft die Suite Shell, Sitzung und Toolchain im Container, die Erreichbarkeit des Teamdienstes, den Inhalt des Mounts und die Abwesenheit privater Testmarker im gemeinsamen Image und Releasearchiv.
+
+### Requirement: Profilidentität und externe Quellen
+
+Der Generator MUST Profilreferenzen über Git-Quelle, repositoryrelativen Manifestpfad und gesperrten Commit auflösen. Der öffentliche Make-Einstieg MUST getrennte lokale Quellen und autorisierte SSH-Quellen entlang der Elternkette unterstützen.
+
+#### Scenario: Zwei Profile im selben Commit
+- **WHEN** Laptop und Debug in zwei Unterverzeichnissen desselben Commits liegen und Kunde-A Debug als Elternteil angibt
+- **THEN** lädt der Generator das Debug-Manifest und erkennt beide Profile bei der Abstammungs- und Zyklusprüfung als eigenständig.
+
+#### Scenario: Getrennte Generatorquellen
+- **WHEN** make generate ein lokales Template, einen separaten Profilcheckout und ein über SSH erreichbares Elternrepository mit bereitgestelltem Agenten verwendet
+- **THEN** enthält das generierte Projekt die Beiträge der gewählten Kette und kann die gespeicherten Quellen nach Ende des Toolchaincontainers erneut auflösen.
+
+### Requirement: Checkout und Dienste
+
+Jeder Checkout MUST seine Entwicklungscontainer und sein Home auf demselben Docker-Daemon unabhängig betreiben können. Up MUST alle aktiven Laufzeitdienste einschließlich ihrer Abhängigkeiten starten und abgewählte verwaltete Dienstcontainer dieses Checkouts unter Erhalt ihrer benannten Volumes entfernen.
+
+#### Scenario: Profilwechsel bei zwei laufenden Klonen
+- **WHEN** Anna und Ben zwei Klone derselben App ohne manuelle Namensvorgabe starten und Anna einen Dienst mit veröffentlichtem Port abwählt
+- **THEN** haben beide getrennte Homes, Bens Container läuft durch, Annas Dienst gibt den Port frei und findet bei erneuter Aktivierung seine vorherigen Volumedaten.
