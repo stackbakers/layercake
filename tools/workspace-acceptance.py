@@ -136,6 +136,7 @@ class Fixtures:
         self.ref = "v9.0.0"
         self.label = "layered-" + secrets.token_hex(4)
         self.image = self.label + "-sshd"
+        cleanup.callback(self.remove_images)
         shutil.copytree(ROOT, self.template, ignore=shutil.ignore_patterns(
             ".git", ".local", "__pycache__", "node_modules", ".venv", ".agent-delivery"))
         git(self.template, "init", "-q", "-b", "main")
@@ -144,7 +145,10 @@ class Fixtures:
 
     def generate(self, name, *, profile=None, directory=None, env=None, roots=None, failure=False):
         output = (directory or self.root) / name
-        args = [f"SOURCE={self.template}", f"REF={self.ref}", f"NAME={name}", f"OUT={output}"]
+        # This is the Copier project name, shared by all ordinary clones.
+        # The run prefix also scopes cleanup of every resulting image tag.
+        args = [f"SOURCE={self.template}", f"REF={self.ref}",
+                f"NAME={self.label}-{name}", f"OUT={output}"]
         if profile:
             args += [f"PROFILE={profile}"]
         if roots:
@@ -161,6 +165,13 @@ class Fixtures:
         git(self.root, "clone", "-q", str(source), str(replica))
         self.cleanup.callback(self.down, replica)
         return replica
+
+    def remove_images(self):
+        tags = command("docker", "image", "ls", "--filter", f"reference={self.label}-*:*",
+                       "--format", "{{.Repository}}:{{.Tag}}").splitlines()
+        owned = [tag for tag in tags if tag.startswith(f"{self.label}-") and not tag.endswith(":<none>")]
+        if owned:
+            command("docker", "image", "rm", *owned)
 
     @staticmethod
     def down(path):
@@ -365,7 +376,6 @@ def ssh_fixture(fixture):
             process.wait(timeout=10)
     finally:
         command("docker", "rm", "--force", container)
-        command("docker", "image", "rm", fixture.image)
 
 
 @contextmanager
@@ -436,7 +446,10 @@ def profile_family(fixture):
     (organization / "mount").mkdir()
     (organization / "mount/marker").write_text("organization-mount\n")
     org_manifest = read_profile(organization / "workspace.yaml")
-    org_manifest["contributes"]["mounts"] = {"/organization": "./mount"}
+    org_manifest["contributes"]["mounts"] = {
+        "/organization": "./mount",
+        "/organization-editable": {"source": "./mount", "read_only": False},
+    }
     (organization / "workspace.yaml").write_text(yaml.safe_dump(org_manifest))
     commit(organization, "Organizational build and mount")
     app = fixture.generate("team-app", profile=organization)
@@ -468,12 +481,12 @@ def profile_family(fixture):
                          "zsh screen && rm -rf /var/lib/apt/lists/*\nUSER dev\n")
     (debug / "mount").mkdir()
     (debug / "mount/marker").write_text("debug-mount\n")
-    for name in ("keep", "edit", "mode"):
+    for name in ("keep", "edit", "mode", "unreadable"):
         (debug / "dotfiles" / name).write_text("PRIVATE-DOTFILE-" + name + "\n")
     (debug / "compose.yaml").write_text(yaml.safe_dump({
         "services": {"debug-http": {"image": "python:3.12-slim-bookworm", "ports": ["8080"],
                                    "command": ["python", "-m", "http.server", "8080", "--directory", "/data"],
-                                   "volumes": ["debug-data:/data"]}},
+                                   "volumes": ["debug-data:/data", "./mount:/debug-editable"]}},
         "volumes": {"debug-data": {}},
     }))
     manifest(debug / "workspace.yaml", parent=parent, shell="/bin/zsh", multiplexer="screen",
@@ -481,7 +494,7 @@ def profile_family(fixture):
                           "mounts": {"/debug": "./mount"},
                           "dotfiles": {".debug-marker": "./dotfiles/marker",
                                        **{f".debug-{name}": f"./dotfiles/{name}"
-                                          for name in ("keep", "edit", "mode")}}})
+                                          for name in ("keep", "edit", "mode", "unreadable")}}})
     for profile in (laptop, debug):
         selected(app, profile)
         make(app, "update", "SCOPE=local")
@@ -577,6 +590,11 @@ def lifecycle(fixture, host, agent_env, fingerprint):
         check(dev(path, "cat", "/usr/local/share/devenv/org-marker") == "org", "Organisationsbuild fehlt")
         check(dev(path, "cat", "/usr/local/share/devenv/team-marker") == "team-head", "Teamtoolchain fehlt")
         dev(path, "sh", "-ec", f"echo {home} > ~/.acceptance-home")
+    dev(anna, "sh", "-ec", "echo local-edit > /organization-editable/marker")
+    check(dev(anna, "cat", "/organization/marker") == "organization-mount",
+          "Schreibbarer Mount hat gesperrten Organisationsstand verändert")
+    check(dev(ben, "cat", "/organization-editable/marker") == "organization-mount",
+          "Schreibbarer Mount wurde checkoutübergreifend geteilt")
     check(dev(anna, "cat", "/laptop/marker") == "laptop-mount", "Laptop-Mount fehlt")
     check(dev(anna, "cat", "/usr/local/share/devenv/laptop-marker") == "laptop", "Laptop-Toolchain fehlt")
     ports = [dynamic_port(path, "team-http") for path in (anna, ben)]
@@ -611,10 +629,12 @@ def lifecycle(fixture, host, agent_env, fingerprint):
         'test -f .agents/skills/provision-vm/SKILL.md && '
         'python3 .agents/skills/provision-vm/scripts/provision-vm.py ubuntu --dry-run >/dev/null')
     compose(anna, "exec", "-T", "--user", "root", "debug-http",
-            "sh", "-ec", "echo debug-persistent > /data/index.html")
+            "sh", "-ec", "echo debug-persistent > /data/index.html; echo local-debug > /debug-editable/marker")
+    check(dev(anna, "cat", "/debug/marker") == "debug-mount",
+          "Schreibbarer Compose-Mount hat gesperrten Debug-Stand verändert")
     debug_port = dynamic_port(anna, "debug-http")
     expect_service(host, debug_port, "debug-persistent")
-    dev(anna, "sh", "-ec", 'echo edited > ~/.debug-edit; chmod 0600 ~/.debug-mode')
+    dev(anna, "sh", "-ec", 'echo edited > ~/.debug-edit; chmod 0600 ~/.debug-mode; chmod 000 ~/.debug-unreadable')
     selected(anna, laptop)
     make(anna, "up")
     old_service = command("docker", "ps", "-aq", "--filter",
@@ -628,9 +648,11 @@ def lifecycle(fixture, host, agent_env, fingerprint):
     else:
         raise RuntimeError("Abgewählter Debug-Dienst hat seinen Port nicht freigegeben")
     log = compose(anna, "logs", "dev")
-    check(".debug-edit" in log and ".debug-mode" in log, "Konfliktmeldungen für geänderte Dotfiles fehlen")
+    check(all(name in log for name in (".debug-edit", ".debug-mode", ".debug-unreadable")),
+          "Konfliktmeldungen für geänderte Dotfiles fehlen")
     dev(anna, "sh", "-ec", 'test ! -e ~/.debug-keep && test "$(cat ~/.debug-edit)" = edited && '
-        'test "$(stat -c %a ~/.debug-mode)" = 600 && test "$(cat ~/.debug-mode)" = PRIVATE-DOTFILE-mode')
+        'test "$(stat -c %a ~/.debug-mode)" = 600 && test "$(cat ~/.debug-mode)" = PRIVATE-DOTFILE-mode && '
+        'test "$(stat -c %a ~/.debug-unreadable)" = 0')
     selected(anna, customer)
     make(anna, "up")
     expect_service(host, dynamic_port(anna, "debug-http"), "debug-persistent")

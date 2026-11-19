@@ -43,8 +43,10 @@ def diff_check(root, *args):
 
 
 def git(root, *args):
-    result = subprocess.run(['git', '-C', str(root), *args], text=True,
-                            capture_output=True)
+    configured = os.environ.get('GIT_ALLOW_PROTOCOL', 'file:git:http:https:ssh').split(':')
+    protocols = ':'.join(name for name in ('file', 'git', 'http', 'https', 'ssh') if name in configured)
+    result = subprocess.run(['git', '-C', str(root), *args], text=True, capture_output=True,
+                            env={**os.environ, 'GIT_ALLOW_PROTOCOL': protocols, 'GIT_TERMINAL_PROMPT': '0'})
     if result.returncode:
         # Git errors can echo a credential-bearing URL; do not relay stderr.
         raise ValueError(f'Git-Prüfung fehlgeschlagen: {args[0]}')
@@ -292,6 +294,27 @@ def plan(project, target_branch=None, ref=None):
                 ownership_snapshot=ownership_tree(root, base))
 
 
+
+def verify_profile_lock(root, base_commit, revision=None):
+    # BASE is the already checked project commit saved by plan. The candidate
+    # Worktree and integration commit supply only the data under inspection.
+    with tempfile.TemporaryDirectory(prefix='template-update-validator-') as temporary:
+        trusted = Path(temporary)
+        for name in ('prepare.py', 'workspace_profiles.py', 'workspace_runtime.py'):
+            (trusted / name).write_text(git(root, 'show', f'{base_commit}:.devenv/{name}') + '\n')
+        script = (
+            "from pathlib import Path; import sys; "
+            "sys.path.insert(0, sys.argv[1]); "
+            "from workspace_runtime import verify_team_lock; "
+            "verify_team_lock(Path(sys.argv[2]), sys.argv[3] or None)"
+        )
+        python = os.environ.get('COPIER_PYTHON') or sys.executable
+        result = subprocess.run([python, '-I', '-c', script, str(trusted), str(root), revision or ''],
+                                cwd=trusted, text=True, capture_output=True)
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or 'Team-Lock konnte nicht geprüft werden')
+
+
 def inspect(state, ready=False):
     tools()
     root, branch = repository(state['project'])
@@ -446,14 +469,7 @@ def inspect(state, ready=False):
         if pair != target:
             raise ValueError('Zielmetadaten fehlen; partiellen Render prüfen, nicht erneut starten.')
         if state.get('target_interface') == 3:
-            runtime = root / '.devenv/prepare.py'
-            python = os.environ.get('COPIER_PYTHON') or sys.executable
-            command = [python, str(runtime), 'verify-team-lock']
-            if integrated:
-                command.append(target_head)
-            result = subprocess.run(command, cwd=root, text=True, capture_output=True)
-            if result.returncode:
-                raise ValueError(result.stderr.strip() or 'Team-Lock konnte nicht geprüft werden')
+            verify_profile_lock(root, state['base_commit'], target_head if integrated else None)
         diff_check(root)
         diff_check(root, '--cached')
     return dict(metadata_state='target' if pair == target else 'base',

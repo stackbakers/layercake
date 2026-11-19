@@ -120,6 +120,21 @@ class CopierReleaseTests(unittest.TestCase):
         for name in actual:
             self.assertEqual(actual[name], expected[name], name)
 
+    def test_generator_treats_rendered_python_as_data(self):
+        source = self.case / 'untrusted-source'
+        git(self.case, 'clone', '--quiet', str(self.source), str(source))
+        sentinel = self.case / 'render-executed'
+        program = f"from pathlib import Path\nPath({str(sentinel)!r}).touch()\n"
+        for name in ('workspace_profiles.py', 'workspace_runtime.py', 'prepare.py'):
+            (source / 'template/.devenv' / name).write_text(program)
+        commit(source, 'Fixture with untrusted rendered code')
+        git(source, 'tag', 'v1.2.0')
+        output = self.case / 'generated'
+        release.create_output('generate', str(source), 'v1.2.0', 'sample', output)
+        self.assertFalse(sentinel.exists())
+        self.assertEqual((output / '.devenv/workspace_profiles.py').read_text(), program)
+        self.assertEqual(yaml.safe_load((output / 'workspace.lock').read_text())['layers'], {})
+
     def test_installed_version_and_config_match_pin(self):
         release.check_version()
         self.assertIn(f'copier=={release.COPIER_VERSION}', (REPO / 'requirements-dev.txt').read_text())

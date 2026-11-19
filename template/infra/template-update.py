@@ -2,6 +2,7 @@
 """Run pinned Copier update with project/component ownership exclusions."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -26,12 +27,28 @@ def update(root, ref):
     if skill_root.is_dir():
         patterns += [f'.agents/skills/{path.name}/**'
                      for path in skill_root.iterdir() if path.name not in managed]
+    has_profile = (root / 'workspace.yaml').is_file()
+    configured = os.environ.get('GIT_ALLOW_PROTOCOL', 'file:git:http:https:ssh').split(':')
+    protocols = ':'.join(name for name in ('file', 'git', 'http', 'https', 'ssh') if name in configured)
+    environment = {**os.environ, 'GIT_ALLOW_PROTOCOL': protocols, 'GIT_TERMINAL_PROMPT': '0'}
+    if has_profile:
+        # Import from the updater's installed runtime before Copier changes
+        # any code on the update branch. All later inputs are data.
+        runtime = Path(__file__).resolve().parents[1] / '.devenv'
+        sys.path.insert(0, str(runtime))
+        try:
+            from workspace_profiles import git_environment
+            from workspace_runtime import update_workspace
+        finally:
+            sys.path.pop(0)
+        environment = git_environment()
     result = subprocess.run(
-        [sys.executable, '-m', 'copier', 'update', '--vcs-ref', ref, '--defaults',
-         *[arg for pattern in patterns for arg in ('--exclude', pattern)]], cwd=root)
-    if result.returncode or not (root / 'workspace.yaml').is_file():
-        return result.returncode
-    return subprocess.run([sys.executable, '.devenv/prepare.py', 'update-team'], cwd=root).returncode
+        [sys.executable, '-I', '-m', 'copier', 'update', '--vcs-ref', ref, '--defaults',
+         *[arg for pattern in patterns for arg in ('--exclude', pattern)]], cwd=root, env=environment)
+    if result.returncode == 0 and has_profile:
+        update_workspace(root)
+    return result.returncode
+
 
 
 if __name__=='__main__':

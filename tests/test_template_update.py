@@ -98,6 +98,42 @@ class TemplateUpdateTests(unittest.TestCase):
         commit(self.project, 'chore(template): update and pin team layer')
         self.integrate(state)
 
+    def test_update_and_resume_use_trusted_code_for_candidate_data(self):
+        source = self.case / 'candidate-source'
+        git(self.case, 'clone', '--quiet', str(self.source), str(source))
+        git(source, 'switch', '-c', 'candidate', 'v1.1.0')
+        sentinel = self.case / 'candidate-executed'
+        program = f"from pathlib import Path\nPath({str(sentinel)!r}).touch()\n"
+        for name in ('prepare.py', 'workspace_profiles.py', 'workspace_runtime.py'):
+            (source / 'template/.devenv' / name).write_text(program)
+        commit(source, 'Unreviewed candidate workspace program')
+        git(source, 'tag', 'v1.3.0')
+        self.project = self.case / 'candidate-project'
+        release.create_output('generate', str(source), 'v1.0.0', 'sample', self.project)
+        state = self.plan('v1.3.0')
+        self.start(state)
+        self.assertEqual((self.project / '.devenv/prepare.py').read_text(), program)
+        self.assertFalse(sentinel.exists())
+        self.assertEqual(check.inspect(state, ready=True)['phase'], 'updating')
+        self.assertFalse(sentinel.exists())
+        commit(self.project, 'Candidate project update')
+        state['integration_commit'] = git(self.project, 'rev-parse', 'HEAD')
+        git(self.project, 'switch', 'main')
+        git(self.project, 'merge', '--ff-only', state['update_branch'])
+        self.assertEqual(check.inspect(state, ready=True)['phase'], 'integrated')
+        self.assertFalse(sentinel.exists())
+
+        # Given an explicit data revision, the trusted validator must reject
+        # that revision's malformed lock even after returning to a valid tree.
+        git(self.project, 'switch', '-c', 'malformed-lock')
+        (self.project / 'workspace.lock').write_text('version: 2\n')
+        commit(self.project, 'Invalid inspected lock')
+        bad_commit = git(self.project, 'rev-parse', 'HEAD')
+        git(self.project, 'switch', 'main')
+        with self.assertRaisesRegex(ValueError, 'Lockversion'):
+            check.verify_profile_lock(self.project, state['base_commit'], bad_commit)
+        self.assertFalse(sentinel.exists())
+
     def test_legacy_mapping_guard_preserves_security_image_home_and_secret_sources(self):
         with tempfile.TemporaryDirectory() as directory:
             legacy=Path(directory)/'legacy';legacy.mkdir();git(legacy,'init','-q','-b','main')

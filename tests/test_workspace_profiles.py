@@ -1,5 +1,6 @@
 """Resolve and update real local Git graphs with portable profile locks."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -19,6 +20,7 @@ from .test_copier_releases import REPO, commit as commit_tree, git
 RUNTIME = REPO / "template/.devenv"
 sys.path.insert(0, str(RUNTIME))
 import workspace_profiles as profiles
+import workspace_runtime as runtime
 sys.path.pop(0)
 
 spec = importlib.util.spec_from_file_location("activate_home", RUNTIME / "activate_home.py")
@@ -37,7 +39,6 @@ def manifest(path, **fields):
 
 class WorkspaceHomeTests(unittest.TestCase):
     def test_activation_conserves_changes_and_removes_only_identical_abandoned_files(self):
-        import hashlib
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             source, home = directory / "dotfiles", directory / "home"
@@ -47,14 +48,24 @@ class WorkspaceHomeTests(unittest.TestCase):
             (home / ".foreign").write_text("unmanaged")
             item = {"sha256": hashlib.sha256(b"payload").hexdigest(), "mode": 0o644, "file": "marker"}
             with patch.object(activate_home, "DOTFILES", source):
-                activate_home.activate(home, dict.fromkeys([".same", ".content", ".mode"], item))
+                activate_home.activate(home, dict.fromkeys([".same", ".content", ".mode", ".unreadable"], item))
                 (home / ".content").write_text("local content")
                 (home / ".mode").chmod(0o600)
-                activate_home.activate(home, {})
+                unreadable = home / ".unreadable"
+                unreadable.chmod(0)
+                checksum = activate_home.checksum
+
+                def accessible(path):
+                    self.assertNotEqual(path, unreadable, "Changed permissions must be checked before reading")
+                    return checksum(path)
+
+                with patch.object(activate_home, "checksum", side_effect=accessible):
+                    activate_home.activate(home, {})
             self.assertFalse((home / ".same").exists())
             self.assertEqual((home / ".content").read_text(), "local content")
             self.assertEqual((home / ".mode").stat().st_mode & 0o777, 0o600)
             self.assertEqual((home / ".foreign").read_text(), "unmanaged")
+            self.assertEqual(unreadable.stat().st_mode & 0o777, 0)
             self.assertEqual(json.loads((home / ".devenv-dotfiles.json").read_text()), {})
 
 
@@ -76,6 +87,102 @@ class WorkspaceProfileTests(unittest.TestCase):
 
     def lock(self, path):
         return json.loads((path / "workspace.lock").read_text())
+
+    def test_source_validation_allows_scp_and_local_urls_and_blocks_custom_transports(self):
+        self.assertEqual(profiles.canonical_source("example.invalid:repo.git"), "example.invalid:repo.git")
+        self.assertEqual(profiles.canonical_source("git@[::1]:repo.git"), "git@[::1]:repo.git")
+        self.assertEqual(profiles.canonical_source(self.root.as_uri()), str(self.root))
+        for source in ("unsupported::repo", "unsupported://host/repo", "-badhost:repo"):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                profiles.canonical_source(source)
+        with patch.dict(os.environ, {"GIT_ALLOW_PROTOCOL": "file:ssh:unsupported:ext"}):
+            self.assertEqual(profiles.git_environment()["GIT_ALLOW_PROTOCOL"], "file:ssh")
+
+    def test_consumer_maps_dotfiles_from_manifestless_pinned_repo(self):
+        layer, app = self.repo("my dotfiles"), self.repo("consumer")
+        (layer / "config").write_text("pinned source")
+        commit(layer, "Publish dotfiles without a manifest")
+        (layer / "config").write_text("uncommitted source")
+        (app / "config").write_text("consumer canary")
+        manifest(app / "workspace.yaml", layers=[{
+            "id": "personal", "source": str(layer), "branch": "main",
+            "contributes": {"dotfiles": {".local-config": "config"}},
+        }])
+        stack = profiles.update(self.profile(app), self.sources)
+        self.assertEqual(stack.outputs("dotfiles")[".local-config"].read_text(), "pinned source")
+
+    def test_deduplicated_layer_does_not_reapply_settings(self):
+        layer, parent, child = [self.repo(name) for name in ("external", "parent", "child")]
+        manifest(layer / "layer.yaml", shell="/bin/zsh", multiplexer="screen")
+        commit(layer, "External terminal preferences")
+        reference = {"id": "terminal", "source": str(layer), "branch": "main"}
+        manifest(parent / "workspace.yaml", layers=[reference], shell="/bin/bash", multiplexer="tmux")
+        profiles.update(self.profile(parent), self.sources)
+        commit(parent, "Project terminal preferences")
+        manifest(child / "workspace.yaml", parent={"source": str(parent), "branch": "main"}, layers=[reference])
+        stack = profiles.update(self.profile(child), self.sources)
+        self.assertEqual(list(stack.contributions), ["terminal"])
+        self.assertEqual((stack.shell, stack.multiplexer), ("/bin/bash", "tmux"))
+
+    def test_update_preserves_lock_until_compose_conflicts_are_resolved(self):
+        app = self.repo("composer")
+        manifest(app / "workspace.yaml", layers=[])
+        runtime.update_workspace(app)
+        lock = app / "workspace.lock"
+        previous = lock.read_bytes()
+        (app / "first").write_text("manifest")
+        layer = self.repo("compose-layer")
+        (layer / "second").write_text("Compose")
+        (layer / "compose.yaml").write_text("services:\n  dev:\n    volumes: [./second:/target:ro]\n")
+        manifest(layer / "layer.yaml", contributes={"compose": "compose.yaml"})
+        pin = commit(layer, "Compose mount")
+        layers = [
+            {"id": "manifest", "contributes": {"mounts": {"/target": "first"}}},
+            {"id": "compose", "source": str(layer), "branch": "main"},
+        ]
+        manifest(app / "workspace.yaml", layers=layers)
+        with self.assertRaisesRegex(ValueError, "Konflikt für Mount /target: .*manifest.*compose"):
+            runtime.update_workspace(app)
+        self.assertEqual(lock.read_bytes(), previous)
+        manifest(app / "workspace.yaml", layers=layers, conflicts={"mounts": {"/target": "compose"}})
+        runtime.update_workspace(app)
+        self.assertEqual(self.lock(app)["layers"]["compose"]["commit"], pin)
+
+    def test_compose_build_args_allow_list_and_key_only_entries(self):
+        options = {"args": ["EXPLICIT=value", "HOST_VALUE", "DEV_UID=1"],
+                   "additional_contexts": ["assets=/some/path"]}
+        build = runtime.stage(self.root, self.root / "Dockerfile", {"DEV_UID": "1000"}, "base", options)
+        self.assertEqual(build["args"], {"EXPLICIT": "value", "HOST_VALUE": None, "DEV_UID": "1000"})
+        self.assertEqual(build["additional_contexts"], {"assets": "/some/path", "base": "service:base"})
+
+    def test_writable_bind_uses_checkout_copy_and_checkout_bind_masks_cache(self):
+        state = self.root / ".local"
+        export = state / runtime.EXPORTS / "object"
+        export.mkdir(parents=True)
+        (export / "marker").write_text("pinned content")
+        mounts = [
+            {"type": "bind", "source": str(self.root), "target": "/workspace"},
+            {"type": "bind", "source": "${LAYER_PATH}", "target": "/editable"},
+            {"type": "bind", "source": str(export), "target": "/readonly", "read_only": True},
+        ]
+        resolved = [dict(mount) for mount in mounts]
+        resolved[1]["source"] = str(export)
+        expanded = {"services": {"dev": {"volumes": resolved}}}
+        model = {"services": {"dev": {"volumes": mounts}}}
+        runtime.protect_git_mounts(model, expanded, state)
+        mounts = model["services"]["dev"]["volumes"]
+        working = Path(mounts[1]["source"])
+        self.assertTrue(working.is_relative_to(state / "workspace-writable"))
+        (working / "marker").write_text("edited")
+        self.assertEqual(runtime.writable_copy(export, state / "workspace-writable"), working)
+        self.assertEqual((export / "marker").read_text(), "pinned content")
+        shutil.rmtree(working)
+        working.symlink_to(export, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "Symlink"):
+            runtime.writable_copy(export, state / "workspace-writable")
+        self.assertEqual(mounts[2]["source"], str(export))
+        hidden = {mount["target"] for mount in mounts if mount["type"] == "tmpfs"}
+        self.assertEqual(hidden, {f"/workspace/.local/{name}" for name in (runtime.EXPORTS, runtime.OBJECTS)})
 
     def test_forks_with_two_manifests_at_the_same_commit_use_the_right_directory(self):
         parent = self.repo("private configurations")

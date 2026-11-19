@@ -76,9 +76,12 @@ Jede Git-Referenz wählt genau einen vollständigen `commit`, einen
 `branch` oder eine `major`-Version stabiler Tags. Ein Elternprofil
 verwendet standardmäßig `workspace.yaml`. Ein separates Layer-Repository
 kann `layer.yaml` mit `version: 1` und `contributes` bereitstellen.
-Ein bereits vorhandenes Git-Repository kann auch direkt über
-`contributes` am Verwendungsort ergänzt werden. Relative Beiträge
-stehen relativ zum deklarierenden Manifest. Der mit `manifest` gewählte
+Ein vorhandenes Dotfile-Repository kommt ohne eigenes Manifest aus.
+Deklariere die Zuordnung unter `contributes.dotfiles` am Verwendungsort.
+Die Quelldateien dieser Zuordnung liegen im gesperrten Layer. Relative
+Dateipfade darin beziehen sich auf das Verzeichnis des Layer-Manifests
+oder auf die Repositorywurzel, wenn kein Manifest angegeben ist.
+Andere relative Beiträge stehen relativ zum deklarierenden Manifest. Der mit `manifest` gewählte
 Pfad steht relativ zum Git-Repository. Verschiedene Manifeste im selben
 Repository führen eigene Locks neben der jeweiligen Datei.
 
@@ -92,6 +95,8 @@ du Dienste mit `ports: ["8080"]` auf je einem freien Hostport.
 `docker compose -f .local/compose.json port <dienst> 8080` zeigt ihn an.
 Eine feste Bindung belegt Hostadresse, Protokoll und Port am ganzen Daemon.
 Abgewählte Dienste geben Ports frei und behalten ihre benannten Volumes.
+Schreibbare Mounts aus gesperrten Git-Bäumen verwenden pro Checkout und
+Revision eine separat gespeicherte Arbeitskopie.
 
 Bei identischen Zielpfaden mit verschiedenen Quellen wählt
 `conflicts.mounts` oder `conflicts.dotfiles` die gewünschte Layer-ID.

@@ -11,9 +11,20 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
-from urllib.parse import urlsplit
+
+
+# The generator belongs to the running toolchain. SOURCE and the Copier
+# destination supply data only, even when they contain files of these names.
+_runtime = Path(__file__).resolve().parents[1] / "template/.devenv"
+sys.path.insert(0, str(_runtime))
+try:
+    from workspace_profiles import GitSources, Origin, Profile, canonical_source, git_environment, update
+    from workspace_runtime import validate_profile_compose
+finally:
+    sys.path.pop(0)
 
 
 COPIER_VERSION = '9.19.1'
@@ -30,13 +41,7 @@ def check_version():
 
 
 def source_location(source):
-    if not source or any(ord(char) < 32 for char in source):
-        raise ValueError('Eine Quelladresse ohne Steuerzeichen ist erforderlich.')
-    address = urlsplit(source)
-    if address.password is not None or (address.scheme in ('http', 'https') and address.username):
-        raise ValueError('Keine Zugangsdaten in der Quelladresse; Git-Credentialverwaltung verwenden.')
-    path = Path(source).expanduser()
-    return str(path.resolve()) if path.is_dir() else source
+    return canonical_source(source)
 
 
 def validate_destination(destination):
@@ -63,9 +68,20 @@ def render(source, ref, project_name, destination, data=None):
     from copier import run_copy, Settings
     import yaml
 
-    run_copy(source, destination, vcs_ref=ref, data={'project_name': project_name, **(data or {})},
-             defaults=True, quiet=True, settings=Settings(), unsafe=False)
-    answers = yaml.safe_load((destination / '.copier-answers.yml').read_text())
+    previous_protocols = os.environ.get('GIT_ALLOW_PROTOCOL')
+    os.environ['GIT_ALLOW_PROTOCOL'] = git_environment()['GIT_ALLOW_PROTOCOL']
+    try:
+        run_copy(source, destination, vcs_ref=ref, data={'project_name': project_name, **(data or {})},
+                 defaults=True, quiet=True, settings=Settings(), unsafe=False)
+    finally:
+        if previous_protocols is None:
+            os.environ.pop('GIT_ALLOW_PROTOCOL', None)
+        else:
+            os.environ['GIT_ALLOW_PROTOCOL'] = previous_protocols
+    answers_path = destination / '.copier-answers.yml'
+    if answers_path.is_symlink() or any(destination.rglob('.git')):
+        raise ValueError('Gerenderte Git-Metadaten und verlinkte Copier-Antworten sind unzulässig')
+    answers = yaml.safe_load(answers_path.read_text())
     if answers.get('_commit') != ref:
         raise ValueError('Quelle muss das gewählte Release-Tag eindeutig auflösen.')
     commit = answers.get('_source_commit', '')
@@ -138,21 +154,9 @@ def verify_archive(archive, inventory):
 
 
 def initialize_workspace(project, output, temporary):
-    # Import inside the rendered release's process so different tagged
-    # versions never share a resolver module.
-    from sys import executable
-    script = (
-        "from pathlib import Path; import sys; "
-        "from workspace_profiles import GitSources, Origin, Profile, update; "
-        "target, temporary = map(Path, sys.argv[1:]); "
-        "update(Profile(Path.cwd().parent, Origin(str(target))), "
-        "GitSources(temporary / 'objects', temporary / 'sources'))"
-    )
-    result = subprocess.run([executable, "-c", script, str(output.resolve()), str(temporary)],
-                            cwd=project / ".devenv", text=True, capture_output=True,
-                            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-    if result.returncode:
-        raise ValueError(result.stderr.strip())
+    profile = Profile(project, Origin(str(output.resolve())))
+    sources = GitSources(temporary / "objects", temporary / "sources")
+    update(profile, sources, validate=lambda stack: validate_profile_compose(stack, project))
 
 
 def initial_commit(project):

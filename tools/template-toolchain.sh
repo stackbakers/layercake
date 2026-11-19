@@ -38,6 +38,51 @@ prepare_ssh() {
                 ssh_hosts_parent=$(CDPATH= cd -- "$HOME/.ssh" && pwd -P)
                 ssh_known_hosts=$ssh_hosts_parent/known_hosts
 }
+# Determine which host mounts and credentials the explicit URL needs.
+# file:// escapes are decoded without requiring host Git or Python.
+classify_source() {
+    location=$1
+    transport=local
+    case "$location" in
+        file:///*|file://localhost/*)
+            location=${location#file://}
+            location=${location#localhost}
+            location=$(printf '%s\n' "$location" | LC_ALL=C awk '
+                function hex(character) { return index("0123456789abcdef", tolower(character)) - 1 }
+                {
+                    for (i = 1; i <= length($0); i++) {
+                        character = substr($0, i, 1)
+                        if (character == "?" || character == "#") exit 1
+                        if (character == "%") {
+                            hi = hex(substr($0, i + 1, 1))
+                            lo = hex(substr($0, i + 2, 1))
+                            if (i + 2 > length($0) || hi < 0 || lo < 0 || 16 * hi + lo < 32) exit 1
+                            character = sprintf("%c", 16 * hi + lo)
+                            i += 2
+                        }
+                        printf "%s", character
+                    }
+                }') || fail 'Ungültiger lokaler file://-Pfad'
+            ;;
+        /*|./*|../*) ;;
+        '~/'*)
+            [ -n "${HOME:-}" ] || fail 'Git-Quelle mit ~ benötigt HOME'
+            location=$HOME${location#'~'}
+            ;;
+        ssh://*|git+ssh://*|ssh+git://*) transport=ssh ;;
+        http://*|https://*|git://*) transport=remote ;;
+        *://*) fail 'Unbekanntes Git-Quellprotokoll' ;;
+        *)
+            case "${location%%/*}" in
+                *:*)
+                    printf '%s\n' "$location" | LC_ALL=C grep -Eq                         '^([[:alnum:]_.][[:alnum:]_.-]*@)?([[:alnum:]_.][[:alnum:]_.-]*|\[[[:alnum:]:.%_-]+\]):[^:].*$' ||
+                        fail 'Ungültige SCP-Adresse oder unbekanntes Git-Quellprotokoll'
+                    transport=ssh
+                    ;;
+            esac
+            ;;
+    esac
+}
 # Keep local roots and Git metadata at their original absolute paths so
 # references in pinned manifests still resolve after the toolchain exits.
 append_profile_root() {
@@ -82,14 +127,12 @@ case "$operation" in
                 OUT=$HOME${OUT#'~'}
                 ;;
         esac
-        source=${SOURCE:-$checkout}
-        # A URL is passed intact to Git; local sources must already exist.
-        case "$source" in
-            *://*|*@*:*) local_source= ;;
-            *) source=$(CDPATH= cd -- "$source" && pwd -P) || fail 'Lokale Quelle fehlt'; local_source=$source ;;
-        esac
-        case "$source" in
-            ssh://*|git+ssh://*|*@*:*) prepare_ssh ;;
+        classify_source "${SOURCE:-$checkout}"
+        source=$location
+        local_source=
+        case "$transport" in
+            local) source=$(CDPATH= cd -- "$source" && pwd -P) || fail 'Lokale Quelle fehlt'; local_source=$source ;;
+            ssh) prepare_ssh ;;
         esac
         if [ -n "${PROFILE:-}" ]; then
             [ "$operation" = generate ] || fail 'PROFILE ist für make generate vorgesehen'
@@ -98,10 +141,18 @@ case "$operation" in
                 *\#*) profile_suffix=#${PROFILE#*#} ;;
                 *) profile_suffix= ;;
             esac
-            case "$profile_source" in
-                ssh://*|*@*:*) prepare_ssh ;;
-                *://*) ;;
-                *) append_profile_root "$profile_source"; profile_source=$root ;;
+            classify_source "$profile_source"
+            profile_source=$location
+            case "$transport" in
+                ssh) prepare_ssh ;;
+                local)
+                    append_profile_root "$profile_source"
+                    profile_source=$root
+                    case "$root" in
+                        *'#'*) profile_source=file://$(printf '%s' "$root" |
+                            sed -e 's/%/%25/g' -e 's/#/%23/g' -e 's/?/%3F/g') ;;
+                    esac
+                    ;;
             esac
             profile=$profile_source$profile_suffix
         fi

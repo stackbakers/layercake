@@ -12,7 +12,7 @@ import re
 import subprocess
 import tarfile
 import tempfile
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import yaml
 
@@ -22,7 +22,17 @@ LOCK = "workspace.lock"
 PIN = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
 STABLE = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
-SCP = re.compile(r"([^/@:]+@)?(\[[^\]]+\]|[^/:]+):(.+)")
+SCP = re.compile(r"(?:(?P<user>[A-Za-z0-9_.][A-Za-z0-9_.-]*)@)?"
+                 r"(?P<host>\[[0-9A-Fa-f:.%A-Za-z0-9_-]+\]|[A-Za-z0-9_.][A-Za-z0-9_.-]*):"
+                 r"(?P<path>[^:].*)")
+GIT_PROTOCOLS = ("file", "git", "http", "https", "ssh")
+SSH_SCHEMES = {"git+ssh", "ssh+git"}
+
+
+def git_environment():
+    configured = os.environ.get("GIT_ALLOW_PROTOCOL", ":".join(GIT_PROTOCOLS)).split(":")
+    return {**os.environ, "GIT_TERMINAL_PROMPT": "0",
+            "GIT_ALLOW_PROTOCOL": ":".join(name for name in GIT_PROTOCOLS if name in configured)}
 
 
 def git(directory, *args, check=True):
@@ -30,7 +40,7 @@ def git(directory, *args, check=True):
     if directory is not None:
         command += ["-C", str(directory)]
     result = subprocess.run([*command, *map(str, args)], text=True, capture_output=True,
-                            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+                            env=git_environment())
     if check and result.returncode:
         raise ValueError(result.stderr.strip() or f"Git-Befehl fehlgeschlagen ({args[0]})")
     return result.stdout.strip() if result.returncode == 0 else None
@@ -43,23 +53,29 @@ def root_of(directory):
 def canonical_source(value, origin=None):
     if not isinstance(value, str) or not value or any(ord(ch) < 32 for ch in value):
         raise ValueError("Git-Quelle muss eine nicht leere Adresse ohne Steuerzeichen sein")
-    # Git treats a colon in the first component as SCP syntax. Limit protocols
-    # to ordinary Git transports and never accept a remote-helper command.
-    if "://" in value:
+    qualified = not value.startswith(("/", "./", "../", "~/"))
+    if qualified and "://" in value:
         parsed = urlsplit(value)
-        if parsed.scheme == "file" and parsed.netloc in ("", "localhost"):
-            from urllib.parse import unquote
-            if not parsed.query and not parsed.fragment:
-                return str(Path(unquote(parsed.path)).resolve())
-        if parsed.scheme not in ("ssh", "git", "https", "http") or not parsed.hostname:
+        scheme = "ssh" if parsed.scheme in SSH_SCHEMES else parsed.scheme
+        if scheme == "file" and parsed.netloc in ("", "localhost"):
+            if (parsed.path.startswith("/") and not parsed.query and not parsed.fragment
+                    and not re.search(r"%(?![0-9a-fA-F]{2})", parsed.path)):
+                path = unquote(parsed.path, errors="strict")
+                if not any(ord(ch) < 32 for ch in path):
+                    return str(Path(path).resolve())
+            raise ValueError("Ungültiger lokaler file://-Pfad")
+        if scheme not in ("ssh", "git", "https", "http") or not parsed.hostname:
             raise ValueError("Unbekanntes Git-Quellprotokoll")
         if parsed.password is not None or parsed.query or parsed.fragment or (
-                parsed.scheme in ("http", "https") and parsed.username):
+                scheme in ("http", "https") and parsed.username):
             raise ValueError("Zugangsdaten und URL-Parameter in der Git-Quelle sind unzulässig")
-        return urlunsplit(parsed._replace(path=posixpath.normpath(parsed.path)))
-    if SCP.fullmatch(value) and not value.startswith(("/", "./", "../", "~/")):
-        host, path = value.split(":", 1) if "[" not in value else value.rsplit("]:", 1)
-        return (host + ("]:" if "[" in value else ":") + posixpath.normpath(path))
+        return urlunsplit(parsed._replace(scheme=scheme, path=posixpath.normpath(parsed.path)))
+    if qualified and ":" in value.split("/", 1)[0]:
+        scp = SCP.fullmatch(value)
+        if not scp:
+            raise ValueError("Ungültige SCP-Adresse oder unbekanntes Git-Quellprotokoll")
+        user = f"{scp['user']}@" if scp["user"] else ""
+        return f"{user}{scp['host'].lower()}:{posixpath.normpath(scp['path'])}"
     local = Path(value).expanduser()
     if local.is_absolute():
         return str(local.resolve())
@@ -68,8 +84,9 @@ def canonical_source(value, origin=None):
         if "://" in origin.source:
             parsed = urlsplit(origin.source)
             return urlunsplit(parsed._replace(path=posixpath.normpath(posixpath.join(parsed.path, suffix))))
-        host, _, path = origin.source.rpartition(":")
-        return host + ":" + posixpath.normpath(posixpath.join(path, suffix))
+        scp = SCP.fullmatch(origin.source)
+        prefix = origin.source[:scp.start("path")]
+        return prefix + posixpath.normpath(posixpath.join(scp["path"], suffix))
     base = Path(origin.source, origin.manifest).parent if origin else Path.cwd()
     return str((base / local).resolve())
 
@@ -234,7 +251,7 @@ class GitSources:
 
     @staticmethod
     def list_refs(source, pattern):
-        output = git(None, "-c", "protocol.ext.allow=never", "ls-remote", "--", source, pattern)
+        output = git(None, "ls-remote", "--", source, pattern)
         return {name: commit for commit, name in (line.split("\t", 1) for line in output.splitlines())}
 
     def fetch(self, origin, refresh=False):
@@ -249,7 +266,7 @@ class GitSources:
                     git(self.cache, "init", "--bare", *options, repo)
                 exists = git(repo, "cat-file", "-t", origin.commit, check=False)
                 if refresh or exists != "commit":
-                    git(repo, "-c", "protocol.ext.allow=never", "fetch", "--no-tags",
+                    git(repo, "fetch", "--no-tags",
                         "--no-write-fetch-head", "--depth=1", "--", origin.source, origin.commit)
                     if git(repo, "cat-file", "-t", origin.commit, check=False) != "commit":
                         raise ValueError("gesperrtes Objekt ist kein Commit")
@@ -377,7 +394,7 @@ class Contribution:
     dotfiles: dict
 
 
-def contribution(name, profile, data):
+def contribution(name, profile, data, *, dotfile_source=None):
     data = fields(data, ("dockerfile", "context", "compose", "mounts", "dotfiles"), str(profile.origin))
     where = profile.path.parent
     manifest_paths = ("dockerfile", "compose")
@@ -417,9 +434,10 @@ def contribution(name, profile, data):
     for target, source in raw_dotfiles.items():
         if target != manifest_path(target) or target.startswith(".devenv-dotfiles"):
             raise ValueError(f"{profile.origin}: ungültiger Dotfile-Zielpfad {target!r}")
-        path = tree_file(profile.tree, where, source)
+        files = dotfile_source or profile
+        path = tree_file(files.tree, files.path.parent, source)
         if not path.is_file():
-            raise ValueError(f"{profile.origin}: Dotfile-Quelle muss eine Datei sein: {path}")
+            raise ValueError(f"{files.origin}: Dotfile-Quelle muss eine Datei sein: {path}")
         dotfiles[target] = path
     return Contribution(name, profile.origin, profile.tree, paths["dockerfile"], context,
                         paths["compose"], mounts, dotfiles)
@@ -438,7 +456,9 @@ class Stack:
         previous = self.contributions.get(item.name)
         if previous is not None and previous != item:
             raise ValueError(f"Layer-ID {item.name!r} widerspricht sich: {previous.origin} und {item.origin}")
-        self.contributions[item.name] = item
+        if previous is None:
+            self.contributions[item.name] = item
+        return previous is None
 
     def outputs(self, kind):
         options = {}
@@ -504,6 +524,7 @@ def resolve(profile, sources, lock_override=None):
         stack.profiles.append(origin)
         same_tree_revision(stack, origin)
         for name, layer in layers:
+            settings = {}
             if isinstance(layer, Reference):
                 pinned = checked_pin(lock["layers"][name], layer, origin)
                 same_tree_revision(stack, pinned)
@@ -515,16 +536,17 @@ def resolve(profile, sources, lock_override=None):
                     if manifest.get("version") != 1:
                         raise ValueError(f"{pinned}: Manifestversion 1 erforderlich")
                     extra = manifest.get("contributes", {})
-                    merge_settings(stack, manifest, pinned)
+                    settings = manifest
                 source_part = contribution(name, loaded, extra)
-                use_part = contribution(name, node, layer.overrides)
+                use_part = contribution(name, node, layer.overrides, dotfile_source=loaded)
                 item = Contribution(name, pinned, loaded.tree, use_part.dockerfile or source_part.dockerfile,
                                     use_part.context or source_part.context, use_part.compose or source_part.compose,
                                     {**source_part.mounts, **use_part.mounts},
                                     {**source_part.dotfiles, **use_part.dotfiles})
             else:
                 item = contribution(name, node, layer)
-            stack.add(item)
+            if stack.add(item) and settings:
+                merge_settings(stack, settings, item.origin)
         if "contributes" in data:
             name = data.get("id", str(origin))
             if not isinstance(name, str) or not name:
@@ -534,8 +556,10 @@ def resolve(profile, sources, lock_override=None):
         visited.pop()
 
     visit(profile, lock_override)
-    for kind in stack.conflicts:
-        stack.outputs(kind)
+    # With Compose fragments the runtime validator must consider both kinds
+    # of mount declaration, including a choice that points at a fragment.
+    if not any(item.compose for item in stack.contributions.values()):
+        stack.outputs("mounts")
     dotfiles = stack.outputs("dotfiles")
     for target in dotfiles:
         overlap = next((str(parent) for parent in PurePosixPath(target).parents

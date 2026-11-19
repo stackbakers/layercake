@@ -66,6 +66,10 @@ Checks und nach jedem Schritt Phase, HEAD, geänderte Pfade sowie Ergebnisse und
 Blocker. Die Ausgabe ist kein Integrationsnachweis. Keine Secrets oder lokalen
 Freigaben übertragen; keine Zustandsdatei ins Projekt committen.
 
+Bewahre vor dem Rendern auch eine Kopie des installierten Prüfscripts
+außerhalb des Worktrees auf. Nutze diese für Inspektion, Review und
+Wiederaufnahme, bis der neue Stand geprüft ist.
+
 ## 2. Genau einmal auf separatem Branch rendern
 
 1. Unmittelbar vor Beginn nochmals sauberen Status, unveränderten Hauptbranch

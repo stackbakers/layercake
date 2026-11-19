@@ -70,7 +70,8 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
     def test_ssh_sources_forward_agent_and_known_hosts_readonly(self):
         agent, known_hosts = self.ssh_fixture()
         for operation in ('generate', 'release'):
-            for source in ('git@example.invalid:team/template.git',
+            for source in ('example.invalid:team/template.git',
+                           'git@example.invalid:team/template.git',
                            'ssh://git@example.invalid/team/template.git',
                            'git+ssh://git@example.invalid/team/template.git'):
                 with self.subTest(operation=operation, source=source):
@@ -118,6 +119,45 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
                 self.assertNotIn(str(agent), ' '.join(run))
                 self.assertFalse(any(arg.startswith(('SSH_AUTH_SOCK=', 'GIT_SSH_COMMAND='))
                                      for arg in run))
+
+    def test_file_url_sources_are_decoded_and_mounted_read_only(self):
+        profile = self.root / 'profile space, quote" $'
+        profile.mkdir()
+        result = self.run_tool(SOURCE=self.source.as_uri(), PROFILE=profile.as_uri())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.calls()[1]
+        mounts = [next(csv.reader([run[i + 1]])) for i, arg in enumerate(run) if arg == '--mount']
+        for source, option in ((self.source, '--source'), (profile, '--profile')):
+            self.assertIn(['type=bind', f'source={source}', f'target={source}', 'readonly'], mounts)
+            self.assertEqual(run[run.index(option) + 1], str(source))
+        self.assertNotIn('SSH_AUTH_SOCK=/run/host-ssh-agent', run)
+
+    def test_escaped_profile_filename_preserves_manifest_separator(self):
+        profile = self.root / 'profile # numbered'
+        profile.mkdir()
+        selection = profile.as_uri() + '#qa/workspace.yaml'
+        result = self.run_tool(PROFILE=selection)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.calls()[1]
+        option = run[run.index('--profile') + 1]
+        self.assertEqual(option.split('#', 1)[1], 'qa/workspace.yaml')
+        self.assertIn('%23', option.split('#', 1)[0])
+        self.assertTrue(any(f'source={profile}' in arg for arg in run))
+
+    def test_explicit_scp_profile_mounts_credentials(self):
+        agent, _ = self.ssh_fixture()
+        profile = 'example.invalid:private/profiles.git#profiles/team/workspace.yaml'
+        result = self.run_tool(PROFILE=profile, SSH_AUTH_SOCK=str(agent))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.calls()[1]
+        self.assertEqual(run[run.index('--profile') + 1], profile)
+        self.assertIn('SSH_AUTH_SOCK=/run/host-ssh-agent', run)
+
+    def test_named_remote_helper_rejected_before_forwarding_credentials(self):
+        result = self.run_tool(PROFILE='unsupported::repo', PROFILE_SSH='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Git-Quellprotokoll', result.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_argument_boundaries_mounts_ownership_and_lifetime(self):
         result = self.run_tool(REF='v1.0.0;$(touch SHOULD_NOT_EXIST)')

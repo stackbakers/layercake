@@ -6,12 +6,13 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
 import prepare
 from workspace_profiles import (
-    GitSources, MANIFEST, Origin, Profile, export_tree, git, load_mapping, local_profile,
+    GitSources, MANIFEST, Origin, Profile, export_tree, git, git_environment, load_mapping, local_profile,
     local_selection, locked_directory, resolve, root_of, update, verify_team_ancestry,
     write_json,
 )
@@ -19,12 +20,14 @@ from workspace_profiles import (
 
 MANAGED = "io.devenv.managed"
 BUILD_PROFILE = "devenv-build"
+OBJECTS = "workspace-objects"
+EXPORTS = "workspace-sources"
 COMPOSE_PROJECT = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 
 def compose_json(command, *options):
     result = subprocess.run([*command, "config", "--format", "json", *options],
-                            text=True, capture_output=True)
+                            text=True, capture_output=True, env=git_environment())
     if result.returncode:
         raise ValueError(result.stderr.strip() or "Compose-Konfiguration fehlgeschlagen")
     return json.loads(result.stdout)
@@ -112,13 +115,20 @@ def dev_defaults(app):
     }
 
 
+def mapping_options(value):
+    if isinstance(value, list):
+        return {key: content if separator else None for key, separator, content in
+                (entry.partition("=") for entry in value)}
+    return value or {}
+
+
 def stage(context, dockerfile, args, previous=None, options=None):
     build = dict(options or {})
     build.pop("dockerfile_inline", None)
     build.update(context=path_value(context), dockerfile=path_value(dockerfile.relative_to(context)),
-                 args={**build.get("args", {}), **args})
+                 args={**mapping_options(build.get("args")), **args})
     if previous:
-        build["additional_contexts"] = {**build.get("additional_contexts", {}),
+        build["additional_contexts"] = {**mapping_options(build.get("additional_contexts")),
                                         "base": f"service:{previous}"}
     return build
 
@@ -159,6 +169,78 @@ def effective_mounts(stack, fragments, defaults):
     return selected
 
 
+
+def compose_contributions(stack, name, defaults):
+    fragments = []
+    for item in stack.contributions.values():
+        model = source_model(item, name) if item.compose else {}
+        services = model.get("services", {})
+        if any(key == "base" or key.startswith("devenv-layer-") for key in services):
+            raise ValueError(f"{item.origin}: Compose-Dienstname ist für Baustufen reserviert")
+        options = services.get("dev", {}).pop("build", None)
+        if options and not item.dockerfile:
+            raise ValueError(f"{item.origin}: Build-Optionen für dev benötigen einen Dockerfile-Beitrag")
+        fragments.append((item, model, options))
+    mounts = effective_mounts(stack, ((item, model) for item, model, _ in fragments), defaults)
+    return fragments, mounts
+
+
+def validate_profile_compose(stack, app):
+    compose_contributions(stack, "workspace-check", dev_defaults(app)["volumes"])
+
+
+def writable_copy(source, state):
+    if state.is_symlink():
+        raise ValueError(f"Symlink für schreibbare Layerdaten unzulässig: {state}")
+    state.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(os.fsencode(source)).hexdigest()
+    target = state / key
+    if target.is_symlink():
+        raise ValueError(f"Symlink für schreibbare Layerdaten unzulässig: {target}")
+    if not target.exists():
+        with tempfile.TemporaryDirectory(dir=state) as temporary:
+            prepared = Path(temporary) / "source"
+            if source.is_dir():
+                shutil.copytree(source, prepared, symlinks=True)
+            else:
+                shutil.copy2(source, prepared)
+            prepared.rename(target)
+    return target
+
+
+def literal_mount_value(value):
+    if isinstance(value, dict):
+        return {key: literal_mount_value(item) for key, item in value.items()}
+    return path_value(value) if isinstance(value, str) else value
+
+
+def protect_git_mounts(model, expanded, state):
+    protected_roots = [state / name for name in (OBJECTS, EXPORTS)]
+    for name, settings in model["services"].items():
+        volumes = expanded["services"][name].get("volumes", [])
+        if len(settings.get("volumes", [])) != len(volumes):
+            raise ValueError(f"{name}: Mountziele nach Variablenauflösung nicht eindeutig")
+        if not volumes:
+            continue
+        settings["volumes"] = [literal_mount_value(entry) for entry in volumes]
+        masks = []
+        for mount, entry in zip(settings["volumes"], volumes, strict=True):
+            if entry["type"] != "bind" or entry.get("read_only"):
+                continue
+            source = Path(entry["source"]).resolve()
+            target = Path(entry["target"])
+            for protected in protected_roots:
+                if source.is_relative_to(protected):
+                    mount["source"] = path_value(writable_copy(source, state / "workspace-writable"))
+                    break
+                if protected.is_relative_to(source):
+                    mask = target / protected.relative_to(source)
+                    if any(Path(other["target"]).is_relative_to(mask) for other in volumes):
+                        raise ValueError(f"{name}: Mountziel liegt im Workspace-Git-Cache: {mask}")
+                    masks.append({"type": "tmpfs", "target": path_value(mask), "read_only": True})
+        settings["volumes"].extend(masks)
+
+
 def paths_and_metadata(app):
     answers = load_mapping(app / ".copier-answers.yml")
     project, variant = answers.get("project_name"), answers.get("variant", "debian")
@@ -180,22 +262,13 @@ def compose_model(app, stack, contexts, command, *, team_commit=None):
     uid_args = settings["build"]["args"]
     defaults = dev_defaults(app)
     root = {"name": name, "services": {"dev": defaults}, "volumes": {"home": {}}}
-    fragments = [(item, source_model(item, name) if item.compose else {})
-                 for item in stack.contributions.values()]
-    mounts = effective_mounts(stack, fragments, defaults["volumes"])
+    fragments, mounts = compose_contributions(stack, name, defaults["volumes"])
     services = {}
     system = app / ".devenv"
     services["base"] = {"build": stage(system, system / f"Dockerfile.{variant}", uid_args),
                         "profiles": [BUILD_PROFILE]}
     previous = "base"
-    for index, (item, source) in enumerate(fragments, 1):
-        names = set(source.get("services", {}))
-        if any(key == "base" or key.startswith("devenv-layer-") for key in names):
-            raise ValueError(f"{item.origin}: Compose-Dienstname ist für Baustufen reserviert")
-        development = source.get("services", {}).get("dev", {})
-        options = development.pop("build", None)
-        if options and not item.dockerfile:
-            raise ValueError(f"{item.origin}: Build-Optionen für dev benötigen einen Dockerfile-Beitrag")
+    for index, (item, _, options) in enumerate(fragments, 1):
         if item.dockerfile:
             next_stage = f"devenv-layer-{index}"
             services[next_stage] = {"build": stage(item.context, item.dockerfile, uid_args, previous, options),
@@ -207,24 +280,25 @@ def compose_model(app, stack, contexts, command, *, team_commit=None):
     settings.setdefault("environment", {}).update(SHELL=stack.shell, DEVENV_MULTIPLEXER=stack.multiplexer)
     for service, volumes in mounts.items():
         services.setdefault(service, {}).setdefault("volumes", []).extend(volumes)
-    for service in {"dev", *(key for _, model in fragments for key in model.get("services", {}))}:
+    for service in {"dev", *(key for _, model, _ in fragments for key in model.get("services", {}))}:
         services.setdefault(service, {}).setdefault("labels", {})[MANAGED] = "true"
 
     # Let Compose apply its native merge rules after each fragment's paths were
     # resolved at that fragment's location. Paths in all fragments are absolute.
     with tempfile.TemporaryDirectory(dir=contexts) as temporary:
         args = [*command[:2], "--project-directory", str(app), "--project-name", name, "--profile", "*"]
-        for index, model in enumerate([root, *(model for _, model in fragments), {"services": services}]):
+        for index, model in enumerate([root, *(model for _, model, _ in fragments), {"services": services}]):
             path = Path(temporary) / f"{index}.json"
             write_json(path, model)
             args += ["-f", str(path)]
         result = compose_json(args, "--no-interpolate", "--no-env-resolution")
+        if not team_commit:
+            expanded = compose_json(args, "--no-env-resolution")
+            protect_git_mounts(result, expanded, contexts.parent)
     # Compose can serialize environment values as either a mapping or a list
     # when variable interpolation is deferred to the actual runtime.
     dev = result["services"]["dev"]
-    if isinstance(dev.get("environment"), list):
-        dev["environment"] = {key: value if separator else None for key, separator, value in
-                              (entry.partition("=") for entry in dev["environment"])}
+    dev["environment"] = mapping_options(dev["environment"])
     # Build-only service dependency contexts are followed by Compose build
     # without enabling their runtime profile.
     return result, name, image
@@ -239,18 +313,32 @@ def checkout_selection(app, scope):
     return selected
 
 
-def update_workspace(app, scope="team", layer=None, *, verify=False):
+def update_workspace(app, scope="team", layer=None):
     selected = checkout_selection(app, scope)
     profile = local_profile(selected) if selected else Profile(app, Origin(str(app)))
+
+    def validate(stack):
+        if selected:
+            verify_team_ancestry(stack, app)
+        validate_profile_compose(stack, app)
+
     # Temp exports keep failed updates and their private contents out of Git
     # and away from the persistent Compose state.
     with tempfile.TemporaryDirectory(prefix="devenv-update-") as temporary:
         root = Path(temporary)
         sources = GitSources(root / "objects", root / "sources")
-        if verify:
-            return resolve(profile, sources)
-        validator = (lambda stack: verify_team_ancestry(stack, app)) if selected else None
-        return update(profile, sources, layer, validate=validator)
+        return update(profile, sources, layer, validate=validate)
+
+
+def verify_team_lock(app, revision=None):
+    if revision:
+        with team_export(app, revision) as (source, _, _, stack):
+            validate_profile_compose(stack, source)
+        return
+    with tempfile.TemporaryDirectory(prefix="devenv-review-") as temporary:
+        root = Path(temporary)
+        sources = GitSources(root / "objects", root / "sources")
+        validate_profile_compose(resolve(Profile(app, Origin(str(app))), sources), app)
 
 
 @contextmanager
@@ -290,6 +378,7 @@ def output_directory(raw):
 def project_release(app, raw_output):
     output = output_directory(raw_output)
     with team_export(app) as (source, _, commit, stack):
+        validate_profile_compose(stack, source)
         project, _ = paths_and_metadata(source)
         name = f"{project}-{commit}"
         with tempfile.TemporaryDirectory(prefix=".devenv-release-", dir=output.parent) as temporary:
@@ -358,11 +447,7 @@ def run(action, compose):
         update_workspace(app)
         return
     if action == "verify-team-lock":
-        if compose:
-            with team_export(app, compose[0]):
-                pass
-        else:
-            update_workspace(app, verify=True)
+        verify_team_lock(app, compose[0] if compose else None)
         return
     if action == "update":
         update_workspace(app, scope or "team", os.environ.get("LAYER") or None)
@@ -387,7 +472,11 @@ def run(action, compose):
         else:
             selected = checkout_selection(app, scope)
             profile = local_profile(selected) if selected else Profile(app, Origin(str(app)))
-            sources = GitSources(local / "workspace-objects", local / "workspace-sources")
+            sources = GitSources(local / OBJECTS, local / EXPORTS)
+            for directory in (sources.cache, sources.exports):
+                if directory.is_symlink():
+                    raise ValueError(f"Symlink für Workspace-Git-Cache unzulässig: {directory}")
+                directory.mkdir(exist_ok=True)
             stack = resolve(profile, sources)
             if selected:
                 verify_team_ancestry(stack, app)

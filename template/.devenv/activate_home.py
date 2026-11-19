@@ -19,14 +19,23 @@ def checksum(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def signature(path):
+def signature(path, previous):
     try:
         info = path.lstat()
     except FileNotFoundError:
         return None
     if not stat.S_ISREG(info.st_mode):
         return {"type": "other"}
-    return {"type": "file", "sha256": checksum(path), "mode": stat.S_IMODE(info.st_mode)}
+    mode = stat.S_IMODE(info.st_mode)
+    result = {"type": "file", "mode": mode}
+    # An unrelated file or a file with changed permissions already conflicts.
+    # Do not attempt to read it, including when the owner removed read access.
+    if previous and previous.get("type") == "file" and previous.get("mode") == mode:
+        try:
+            result["sha256"] = checksum(path)
+        except PermissionError:
+            pass
+    return result
 
 
 def write_file(target, contents, mode):
@@ -69,8 +78,8 @@ def activate(home, supplied):
             if target is None:
                 print(f"Dotfile-Konflikt: {home / name}", file=sys.stderr)
                 continue
-            actual = signature(target)
             old = previous.get(name)
+            actual = signature(target, old)
             if desired is None:
                 if actual == old and actual is not None:
                     target.unlink()
