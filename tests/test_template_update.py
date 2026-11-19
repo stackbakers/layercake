@@ -61,11 +61,42 @@ class TemplateUpdateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             mirror=Path(directory)/'source'
             git(self.root,'clone','--quiet',str(self.source),str(mirror))
-            path=mirror/'copier.yml';document=yaml.safe_load(path.read_text());document['_devenv_interface']=3;document['_min_copier_version']='9.19.1';document['_subdirectory']='template';path.write_text(yaml.safe_dump(document));commit(mirror,'incompatible interface fixture')
+            path=mirror/'copier.yml';document=yaml.safe_load(path.read_text());document['_devenv_interface']=999;document['_min_copier_version']='9.19.1';document['_subdirectory']='template';path.write_text(yaml.safe_dump(document));commit(mirror,'incompatible interface fixture')
             before=contents(self.project)
             with self.assertRaisesRegex(ValueError,'Schnittstelle'):
                 check.compatible(mirror,git(mirror,'rev-parse','HEAD'))
             self.assertEqual(contents(self.project),before)
+
+    def test_shared_update_branch_resolves_profile_lock_without_private_selection(self):
+        layer = self.case / 'team-layer'
+        layer.mkdir()
+        git(layer, 'init', '-q', '-b', 'main')
+        (layer / 'layer.yaml').write_text('version: 1\n')
+        commit(layer, 'Layer release A')
+        first = git(layer, 'rev-parse', 'HEAD')
+        profile = self.project / 'workspace.yaml'
+        settings = yaml.safe_load(profile.read_text())
+        settings['layers'] = [{'id': 'team', 'source': str(layer), 'branch': 'main'}]
+        profile.write_text(yaml.safe_dump(settings))
+        subprocess.run([sys.executable, '.devenv/prepare.py', 'update-team'], cwd=self.project,
+                       check=True, capture_output=True)
+        lock = self.project / 'workspace.lock'
+        before = lock.read_bytes()
+        self.assertEqual(json.loads(before)['layers']['team']['commit'], first)
+        commit(self.project, 'Team profile pinned to A')
+        (layer / 'marker').write_text('revision B')
+        commit(layer, 'Layer release B')
+        second = git(layer, 'rev-parse', 'HEAD')
+        local = self.project / '.local'
+        local.mkdir()
+        (local / 'workspace-path').write_text('/nonexistent-private-profile\n')
+        state = self.plan()
+        self.start(state)
+        self.assertEqual(json.loads(lock.read_bytes())['layers']['team']['commit'], second)
+        self.assertEqual(git(self.project, 'show', 'main:workspace.lock').strip(), before.decode().strip())
+        self.assertEqual(check.inspect(state, ready=True)['phase'], 'updating')
+        commit(self.project, 'chore(template): update and pin team layer')
+        self.integrate(state)
 
     def test_legacy_mapping_guard_preserves_security_image_home_and_secret_sources(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -98,8 +129,7 @@ class TemplateUpdateTests(unittest.TestCase):
         self.case = Path(temporary.name)
         self.project = self.case / 'project'
         release.create_output('generate', str(self.source), 'v1.0.0', 'sample', self.project)
-        git(self.project, 'init', '-q', '-b', 'main')
-        commit(self.project, 'Independent generated project history')
+        self.assertEqual(git(self.project, 'rev-list', '--count', 'HEAD'), '1')
 
     def plan(self, ref='v1.1.0'):
         return check.plan(self.project, ref=ref)
@@ -437,8 +467,7 @@ class TemplateUpdateTests(unittest.TestCase):
                 else:
                     self.project = self.case / 'second-project'
                     release.create_output('generate', str(self.source), 'v1.0.0', 'sample', self.project)
-                    git(self.project, 'init', '-q', '-b', 'main')
-                    commit(self.project, 'Second independent project')
+                    self.assertEqual(git(self.project, 'rev-list', '--count', 'HEAD'), '1')
                     git(self.project, 'switch', '-c', original)
                     (self.project / 'feature.txt').write_text('feature content\n')
                     commit(self.project, 'Original feature work')
@@ -691,9 +720,10 @@ class TemplateUpdateTests(unittest.TestCase):
         original = git(output, 'rev-parse', 'HEAD')
 
         shutil.rmtree(source / 'template')
-        shutil.copytree(REPO / 'template', source / 'template',
-                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
-        shutil.copyfile(REPO / 'copier.yml', source / 'copier.yml')
+        new_archive = self.case / 'v2.tar'
+        git(REPO, 'archive', '--output', str(new_archive), 'v1.0.4', 'copier.yml', 'template')
+        with tarfile.open(new_archive) as archive:
+            archive.extractall(source, filter='data')
         commit(source, 'New template contract')
         git(source, 'tag', 'v1.0.0')
         git(source, 'tag', 'v2.0.0-rc.1')

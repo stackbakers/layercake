@@ -118,7 +118,7 @@ def read_answers(root):
 def compatible(source, commit):
     config = mapping(git(source, 'show', f'{commit}:copier.yml'))
     interface = config.get('_devenv_interface', 1)
-    if interface not in (1, 2):
+    if interface not in (1, 2, 3):
         raise ValueError('Template-Schnittstelle inkompatibel; explizite Migration erforderlich.')
     if config.get('_subdirectory') != 'template' or str(
             config.get('_min_copier_version')) != COPIER_VERSION:
@@ -153,7 +153,7 @@ def legacy_basis(project, old_commit):
 
 
 def protected(name):
-    return (name in ('compose.yaml', 'Dockerfile', 'project.mk', '.devenv.json', '.components.lock.json')
+    return (name in ('compose.yaml', 'Dockerfile', 'workspace.yaml', 'project.mk', '.devenv.json', '.components.lock.json')
             or name.startswith(('project/', '.vendor/', '.claude/'))
             or name.startswith('.agents/skills/') and not name.startswith(('.agents/skills/template-update/', '.agents/skills/provision-vm/')))
 
@@ -274,6 +274,8 @@ def plan(project, target_branch=None, ref=None):
             raise ValueError('Downgrade nicht zulässig.')
         target_hash = git(mirror, 'rev-parse', '--verify', f'refs/tags/{ref}^{{commit}}')
         target_interface = compatible(mirror, target_hash)
+        if source_interface != target_interface and 3 in (source_interface, target_interface):
+            raise ValueError('Template-Schnittstelle 3 erfordert ein neu erzeugtes Projekt.')
     branches = git(root, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').splitlines()
     stem = 'chore-template-update' if 'chore' in branches else 'chore/template-update'
     update_branch = stem
@@ -443,6 +445,15 @@ def inspect(state, ready=False):
             raise ValueError('Ungelöste Konflikte: ' + ', '.join(sorted(paths)))
         if pair != target:
             raise ValueError('Zielmetadaten fehlen; partiellen Render prüfen, nicht erneut starten.')
+        if state.get('target_interface') == 3:
+            runtime = root / '.devenv/prepare.py'
+            python = os.environ.get('COPIER_PYTHON') or sys.executable
+            command = [python, str(runtime), 'verify-team-lock']
+            if integrated:
+                command.append(target_head)
+            result = subprocess.run(command, cwd=root, text=True, capture_output=True)
+            if result.returncode:
+                raise ValueError(result.stderr.strip() or 'Team-Lock konnte nicht geprüft werden')
         diff_check(root)
         diff_check(root, '--cached')
     return dict(metadata_state='target' if pair == target else 'base',

@@ -9,7 +9,7 @@ import sys
 
 # Exclusions apply to Copier's old AND new render trees, so upstream deletion
 # cannot remove project-owned files. skip_if_exists alone does not protect that.
-OWNED = ['compose.yaml', 'Dockerfile', 'project.mk', 'project/**', '.devenv.json',
+OWNED = ['compose.yaml', 'workspace.yaml', 'workspace.lock', 'Dockerfile', 'project.mk', 'project/**', '.devenv.json',
          '.vendor/**', '.components.lock.json', '.claude/**',
          '.agents/skills/commit/**', '.agents/skills/delegate-change/**']
 
@@ -26,8 +26,12 @@ def update(root, ref):
     if skill_root.is_dir():
         patterns += [f'.agents/skills/{path.name}/**'
                      for path in skill_root.iterdir() if path.name not in managed]
-    return subprocess.run([sys.executable,'-m','copier','update','--vcs-ref',ref,'--defaults',
-                           *[arg for pattern in patterns for arg in ('--exclude',pattern)]],cwd=root).returncode
+    result = subprocess.run(
+        [sys.executable, '-m', 'copier', 'update', '--vcs-ref', ref, '--defaults',
+         *[arg for pattern in patterns for arg in ('--exclude', pattern)]], cwd=root)
+    if result.returncode or not (root / 'workspace.yaml').is_file():
+        return result.returncode
+    return subprocess.run([sys.executable, '.devenv/prepare.py', 'update-team'], cwd=root).returncode
 
 
 if __name__=='__main__':

@@ -19,17 +19,11 @@ case "$SHELL" in
         ;;
 esac
 
-# Optional user hook, run before the template fills any missing defaults.
+# Optional user hook from the image.
 if [ -x /usr/local/bin/devenv-home ]; then
     /usr/local/bin/devenv-home
 fi
-tmux_config="${XDG_CONFIG_HOME:-$HOME/.config}/tmux/tmux.conf"
-if [ ! -e "$HOME/.tmux.conf" ] && [ ! -L "$HOME/.tmux.conf" ] \
-    && [ ! -e "$HOME/.config/tmux/tmux.conf" ] && [ ! -L "$HOME/.config/tmux/tmux.conf" ] \
-    && [ ! -e "$tmux_config" ] && [ ! -L "$tmux_config" ]; then
-    (
-        set -C
-        printf '%s\n' 'source-file /usr/local/share/devenv/tmux.conf.default' > "$HOME/.tmux.conf"
-    )
+if [ -r /usr/local/libexec/devenv/activate-home.py ]; then
+    python3 /usr/local/libexec/devenv/activate-home.py
 fi
 exec "$@"

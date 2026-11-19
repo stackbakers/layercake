@@ -5,10 +5,12 @@ import gzip
 import hashlib
 from importlib.metadata import PackageNotFoundError, version
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import stat
+import subprocess
 import tarfile
 import tempfile
 from urllib.parse import urlsplit
@@ -79,6 +81,8 @@ def tree_inventory(root):
     result = {}
     for path in sorted(root.rglob('*')):
         relative = path.relative_to(root).as_posix()
+        if relative == ".git" or relative.startswith(".git/"):
+            continue
         mode = path.lstat().st_mode
         if stat.S_ISDIR(mode):
             result[relative] = {'type': 'directory', 'mode': '0755'}
@@ -133,20 +137,62 @@ def verify_archive(archive, inventory):
         raise ValueError('Archiv entspricht nicht dem frisch generierten Dateibaum.')
 
 
-def create_output(command, source, ref, project_name, output, variant="debian"):
+def initialize_workspace(project, output, temporary):
+    # Import inside the rendered release's process so different tagged
+    # versions never share a resolver module.
+    from sys import executable
+    script = (
+        "from pathlib import Path; import sys; "
+        "from workspace_profiles import GitSources, Origin, Profile, update; "
+        "target, temporary = map(Path, sys.argv[1:]); "
+        "update(Profile(Path.cwd().parent, Origin(str(target))), "
+        "GitSources(temporary / 'objects', temporary / 'sources'))"
+    )
+    result = subprocess.run([executable, "-c", script, str(output.resolve()), str(temporary)],
+                            cwd=project / ".devenv", text=True, capture_output=True,
+                            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+    if result.returncode:
+        raise ValueError(result.stderr.strip())
+
+
+def initial_commit(project):
+    subprocess.run(["git", "init", "--initial-branch=main", str(project)],
+                   check=True, capture_output=True, text=True)
+    subprocess.run(["git", "-C", str(project), "add", "--all"],
+                   check=True, capture_output=True, text=True)
+    # The toolchain has an ephemeral home, so use a reproducible identity for
+    # the generated starting point. Later commits use the developer's identity.
+    subprocess.run(["git", "-C", str(project), "-c", "user.name=Workspace Template",
+                    "-c", "user.email=workspace-template@localhost", "-c", "commit.gpgsign=false",
+                    "commit", "-m", "chore: initialize workspace"],
+                   check=True, capture_output=True, text=True)
+
+
+def create_output(command, source, ref, project_name, output, variant="debian", profile=None):
     if variant not in ("debian", "alpine"):
         raise ValueError("Choose debian or alpine")
     output = Path(output).absolute()
     source = validate_inputs(source, ref, project_name, output)
-    # Copier renders outside the source repository. Only complete, checked output
-    # is copied to the requested path; no Git init and no existing files replaced.
+    # Complete profile validation before publishing files to the target.
     with tempfile.TemporaryDirectory(prefix='template-render-') as temporary:
         root = Path(temporary)
         project = root / 'project'
-        commit = render(source, ref, project_name, project, {"variant": variant})
+        data = {"variant": variant}
+        if profile:
+            profile_source, _, profile_manifest = profile.partition("#")
+            data.update(profile_source=source_location(profile_source),
+                        profile_manifest=profile_manifest or "workspace.yaml")
+        commit = render(source, ref, project_name, project, data)
+        managed = (project / "workspace.yaml").is_file()
+        if profile and not managed:
+            raise ValueError("Gewähltes Template-Release unterstützt PROFILE nicht")
+        if managed:
+            initialize_workspace(project, output, root)
         inventory = tree_inventory(project)
         normalize_permissions(project, inventory)
         if command == 'generate':
+            if managed:
+                initial_commit(project)
             validate_destination(output)
             shutil.copytree(project, output, dirs_exist_ok=True)
             return
@@ -178,9 +224,10 @@ def main():
     parser.add_argument('--project-name', required=True)
     parser.add_argument('--output', required=True, type=Path, help='Neuer oder leerer Ausgabeordner; Parent muss existieren')
     parser.add_argument('--variant', choices=('debian', 'alpine'), default='debian')
+    parser.add_argument('--profile', help='Elternprofil: Git-Quelle[#Manifestpfad]')
     args = parser.parse_args()
     try:
-        create_output(args.command, args.source, args.ref, args.project_name, args.output, args.variant)
+        create_output(args.command, args.source, args.ref, args.project_name, args.output, args.variant, args.profile)
     except Exception as exc:
         parser.exit(1, f'template-release: {exc}\n')
 

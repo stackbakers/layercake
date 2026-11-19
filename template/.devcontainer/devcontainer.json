@@ -1,6 +1,6 @@
 {
   "name": "Development",
-  "dockerComposeFile": ["../compose.yaml", "../.local/compose.json"],
+  "dockerComposeFile": ["../.local/compose.json"],
   "initializeCommand": ["make", "-C", "${localWorkspaceFolder}", "editor"],
   "service": "dev",
   "runServices": ["dev"],

@@ -12,6 +12,8 @@ git_dir=
 git_common_dir=
 ssh_agent=
 ssh_known_hosts=
+profile=
+profile_roots=
 check_internal_mount() {
     case "$1" in
         /|/tmp|/tmp/toolchain-home|/tmp/toolchain-home/*)
@@ -36,6 +38,38 @@ prepare_ssh() {
                 ssh_hosts_parent=$(CDPATH= cd -- "$HOME/.ssh" && pwd -P)
                 ssh_known_hosts=$ssh_hosts_parent/known_hosts
 }
+# Keep local roots and Git metadata at their original absolute paths so
+# references in pinned manifests still resolve after the toolchain exits.
+append_profile_root() {
+    root=$(CDPATH= cd -- "$1" && pwd -P) || fail "Lokale Profilquelle fehlt: $1"
+    check_internal_mount "$root"
+    case "$root" in *'
+'*) fail 'Quellpfad darf keinen Zeilenumbruch enthalten' ;; esac
+    profile_roots=${profile_roots:+$profile_roots'
+'}$root
+    if [ -f "$root/.git" ]; then
+        pointer=
+        IFS= read -r pointer < "$root/.git" || [ -n "$pointer" ]
+        case "$pointer" in
+            'gitdir: '*) metadata=$(resolve_git_path "$root" "${pointer#gitdir: }") ||
+                fail 'Git-Metadaten der Profilquelle fehlen' ;;
+            *) fail 'Ungültige .git-Verweisdatei der Profilquelle' ;;
+        esac
+        check_internal_mount "$metadata"
+        profile_roots="$profile_roots
+$metadata"
+        if [ -f "$metadata/commondir" ]; then
+            common=
+            IFS= read -r common < "$metadata/commondir" || [ -n "$common" ]
+            common=$(resolve_git_path "$metadata" "$common") ||
+                fail 'Gemeinsame Metadaten der Profilquelle fehlen'
+            check_internal_mount "$common"
+            profile_roots="$profile_roots
+$common"
+        fi
+    fi
+}
+
 case "$operation" in
     generate|release)
         case "${VARIANT:-debian}" in debian|alpine) ;; *) fail 'Unknown VARIANT; choose debian or alpine' ;; esac
@@ -57,6 +91,30 @@ case "$operation" in
         case "$source" in
             ssh://*|git+ssh://*|*@*:*) prepare_ssh ;;
         esac
+        if [ -n "${PROFILE:-}" ]; then
+            [ "$operation" = generate ] || fail 'PROFILE ist für make generate vorgesehen'
+            profile_source=${PROFILE%%#*}
+            case "$PROFILE" in
+                *\#*) profile_suffix=#${PROFILE#*#} ;;
+                *) profile_suffix= ;;
+            esac
+            case "$profile_source" in
+                ssh://*|*@*:*) prepare_ssh ;;
+                *://*) ;;
+                *) append_profile_root "$profile_source"; profile_source=$root ;;
+            esac
+            profile=$profile_source$profile_suffix
+        fi
+        case "${PROFILE_SSH:-}" in
+            1) prepare_ssh ;;
+            0|'') ;;
+            *) fail 'PROFILE_SSH muss 0 oder 1 sein' ;;
+        esac
+        while IFS= read -r extra_root; do
+            [ -z "$extra_root" ] || append_profile_root "$extra_root"
+        done <<EOF
+${PROFILE_ROOTS:-}
+EOF
         if [ -n "$local_source" ]; then
             if [ -f "$source/.git" ]; then
                 git_pointer=
@@ -100,6 +158,13 @@ case "$operation" in
             case "$output/" in "$protected/"*) fail 'Zielordner überlappt Quelle oder Checkout' ;; esac
             case "$protected/" in "$output/"*) fail 'Zielordner überlappt Quelle oder Checkout' ;; esac
         done
+        while IFS= read -r protected; do
+            [ -n "$protected" ] || continue
+            case "$output/" in "$protected/"*) fail 'Zielordner überlappt Profilquelle' ;; esac
+            case "$protected/" in "$output/"*) fail 'Zielordner überlappt Profilquelle' ;; esac
+        done <<EOF
+$profile_roots
+EOF
         ;;
     bootstrap|check|test|test-plain|run) ;;
     *) fail "Unbekannte Operation: $operation" ;;
@@ -120,6 +185,7 @@ case "$operation" in
         set -- python "$checkout/tools/template-release.py" "$operation" \
             --source "$source" --ref "$REF" --project-name "$NAME" --output "$output"
         if [ -n "${VARIANT:-}" ]; then set -- "$@" --variant "$VARIANT"; fi
+        if [ -n "$profile" ]; then set -- "$@" --profile "$profile"; fi
         ;;
     check|test|test-plain) set -- make --no-print-directory -f tools/toolchain-checks.mk "$operation" ;;
     run) [ "$#" -gt 0 ] || fail 'run benötigt einen Befehl' ;;
@@ -139,6 +205,23 @@ if [ "$operation" = generate ] || [ "$operation" = release ]; then
     fi
     mkdir -p -- "$output"
     set -- --mount "$(mount_spec "$output" '')" "$@"
+    mounted="$checkout
+$local_source
+$git_dir
+$git_common_dir"
+    while IFS= read -r profile_root; do
+        [ -n "$profile_root" ] || continue
+        case "
+$mounted
+" in *"
+$profile_root
+"*) continue ;; esac
+        set -- --mount "$(mount_spec "$profile_root" ',readonly')" "$@"
+        mounted="$mounted
+$profile_root"
+    done <<EOF
+$profile_roots
+EOF
     if [ -n "$local_source" ]; then
         if [ "$local_source" != "$checkout" ]; then
             set -- --mount "$(mount_spec "$local_source" ',readonly')" "$@"

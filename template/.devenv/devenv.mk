@@ -1,23 +1,39 @@
-.DEFAULT_GOAL := tmux
-COMPOSE = docker compose -f compose.yaml -f .local/compose.json
+.DEFAULT_GOAL := mux
 
-.PHONY: tmux shell editor up prepare build rebuild config stop down
-# Preserve prerequisites added to prepare in project.mk. Each Compose action
-# prepares its own settings again while holding the lock through the action.
+# project.mk may append extra Compose files and prerequisites.
+ifneq ($(wildcard workspace.yaml),)
+COMPOSE = docker compose --project-directory . -f .local/compose.json
+else
+COMPOSE = docker compose -f compose.yaml -f .local/compose.json
+endif
+override SCOPE := $(value SCOPE)
+override LAYER := $(value LAYER)
+override OUT := $(value OUT)
+export SCOPE LAYER OUT
+
+.PHONY: tmux mux shell editor up prepare build rebuild config stop down update release
 editor: up
-up build rebuild config: prepare
+up rebuild config: prepare
+ifneq ($(SCOPE),team)
+build: prepare
+endif
 
 prepare:
-	python3 .devenv/prepare.py prepare
+	python3 .devenv/prepare.py prepare $(COMPOSE)
 up build rebuild config:
 	python3 .devenv/prepare.py $@ $(COMPOSE)
-tmux shell: up
+tmux mux shell: up
 	python3 .devenv/prepare.py $@ $(COMPOSE)
+ifneq ($(wildcard workspace.yaml),)
+stop down:
+	python3 .devenv/prepare.py $@ $(COMPOSE)
+else
 stop down:
 	$(COMPOSE) $@
+endif
+update release:
+	python3 .devenv/prepare.py $@ $(COMPOSE)
 
 .PHONY: openspec-init openspec-update
-openspec-init: up
-	$(COMPOSE) exec -T dev sh -ec 'openspec config set profile custom; openspec config set workflows "[\"propose\",\"explore\",\"apply\",\"verify\",\"sync\",\"archive\"]"; openspec init --scope project --no-animation --tools "$$OPENSPEC_TOOLS"'
-openspec-update: up
-	$(COMPOSE) exec -T dev openspec update
+openspec-init openspec-update: up
+	python3 .devenv/prepare.py $@ $(COMPOSE)

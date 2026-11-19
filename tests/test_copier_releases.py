@@ -110,8 +110,9 @@ class CopierReleaseTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def initialize_project(self, output):
-        git(output, 'init', '-q')
-        commit(output, 'Own project history')
+        if not (output / '.git').exists():
+            git(output, 'init', '-q')
+            commit(output, 'Own project history')
 
     def assert_same_tree(self, first, second):
         actual, expected = contents(first), contents(second)
@@ -140,15 +141,18 @@ class CopierReleaseTests(unittest.TestCase):
                 self.assertEqual(yaml.safe_load((output / 'compose.yaml').read_text())['name'], name)
                 self.assertEqual((output / 'infra/fixture/update.txt').read_text(), 'release A\n')
                 self.assertFalse((output / 'infra/fixture/untracked.txt').exists())
-                self.assertFalse((output / '.git').exists())
+                self.assertEqual(git(output, 'rev-list', '--count', 'HEAD'), '1')
+                self.assertEqual(git(output, 'status', '--porcelain'), '')
                 for path in output.rglob('*'):
+                    if '.git' in path.relative_to(output).parts:
+                        continue
                     self.assertFalse(path.is_symlink(), str(path))
                     self.assertFalse(path.name.endswith('.jinja'), str(path))
                     self.assertNotIn(path.name, ('.git', '.local', '.venv', '.agent-delivery',
                         'tests', 'openspec', 'node_modules', '__pycache__', '.env', '.env.private',
                         'requirements-dev.txt', 'copier.yml'))
-                self.assertEqual((output / '.devenv/tmux.conf').read_bytes(),
-                                 (REPO / 'template/.devenv/tmux.conf').read_bytes())
+                self.assertTrue((output / 'workspace.lock').is_file())
+                self.assertFalse((output / '.devenv/tmux.conf').exists())
 
     def test_invalid_names_are_rejected_by_copier_before_any_project_change(self):
         for name in ('', '../escape', 'a/b', 'a\\b', 'Upper', '-start', '_start',

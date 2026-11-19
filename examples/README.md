@@ -66,3 +66,24 @@ eigenem Dockerfile etwa dessen Build-Service auf `base` aufbauen, SSH für den
 Build angeben und danach vom vcsh-Image im Projekt-Dockerfile ableiten. Den
 Home-Pfad `/home/dev` für die Build-Ausgabe separat halten, damit beim Start
 das beschreibbare, persistente Home des Projekts zur Verfügung steht.
+
+## Profil-Layer
+
+`layers/tmux/` enthält eine optionale tmux-Konfiguration mit OSC-52-
+Zwischenablage und Maus-Unterstützung. Verwende das Beispiel als
+versionierten Layer. In einem Git-Repository, das die Beispieldateien
+enthält, lautet der Manifestpfad `examples/layers/tmux/layer.yaml`.
+Die umgebende Profilkonfiguration legt die Layer-Reihenfolge und den
+festgehaltenen Commit fest.
+
+```yaml
+layers:
+  - id: tmux-defaults
+    source: /pfad/zum/devenv-template
+    manifest: examples/layers/tmux/layer.yaml
+    branch: main
+```
+
+Erlaube dem Terminal für OSC 52 das Schreiben in seine Zwischenablage.
+`Ctrl-b ]` fügt den letzten tmux-Puffer ein. Bei einem Terminal mit eigenem
+`TERM`-Wert kann dessen Terminfo-Eintrag im Entwicklungsimage nötig sein.

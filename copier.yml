@@ -1,4 +1,4 @@
-_devenv_interface: 2
+_devenv_interface: 3
 _min_copier_version: "9.19.1"
 _subdirectory: template
 _answers_file: .copier-answers.yml
@@ -34,6 +34,8 @@ project_name:
 
 _skip_if_exists:
   - compose.yaml
+  - workspace.yaml
+  - workspace.lock
   - Dockerfile
   - project.mk
   - project/**
@@ -48,3 +50,11 @@ variant:
   type: str
   default: debian
   choices: [debian, alpine]
+
+profile_source:
+  type: str
+  default: ""
+
+profile_manifest:
+  type: str
+  default: workspace.yaml

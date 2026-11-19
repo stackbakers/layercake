@@ -1,0 +1,11 @@
+version: 1
+{% if profile_source %}
+parent:
+  source: {{ profile_source | to_json }}
+  manifest: {{ profile_manifest | to_json }}
+  branch: HEAD
+{% endif %}
+layers: []
+contributes:
+  dockerfile: Dockerfile
+  compose: compose.yaml

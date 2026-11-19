@@ -1,22 +1,6 @@
 name: {{ project_name | to_json }}
 services:
-  # Build dependency. Start the development service with make up.
-  base:
-    build:
-      context: .devenv
-      dockerfile: Dockerfile.{{ variant }}
-      args:
-        DEV_UID: "${DEVENV_UID:-1000}"
-        DEV_GID: "${DEVENV_GID:-1000}"
-
   dev:
-    extends:
-      file: .devenv/compose.yaml
-      service: dev
     environment:
-      SHELL: /bin/bash
-      # Comma-separated OpenSpec IDs, e.g. codex,claude.
+      # Kommagetrennte OpenSpec-IDs, z. B. codex,claude.
       OPENSPEC_TOOLS: "none"
-
-volumes:
-  home:

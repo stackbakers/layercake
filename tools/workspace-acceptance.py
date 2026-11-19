@@ -1,0 +1,755 @@
+#!/usr/bin/env python3
+"""Linux/Docker acceptance of generated workspace profiles through public commands."""
+
+from contextlib import ExitStack, contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import pty
+import re
+import secrets
+import shlex
+import select
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import termios
+import tempfile
+import time
+import urllib.request
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+ENV = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "COMPOSE_ANSI": "never", "BUILDKIT_PROGRESS": "plain"}
+for name in ("COMPOSE_PROJECT_NAME", "COMPOSE_PROFILES", "COMPOSE_FILE", "DISPLAY", "XAUTHORITY",
+             "SSH_AUTH_SOCK", "SCOPE", "LAYER", "OUT", "PROFILE", "PROFILE_ROOTS", "PROFILE_SSH",
+             "DEVENV_DOCKER_SOCKET"):
+    ENV.pop(name, None)
+ENV.update(GIT_AUTHOR_NAME="Workspace Acceptance", GIT_COMMITTER_NAME="Workspace Acceptance",
+           GIT_AUTHOR_EMAIL="acceptance@example.invalid", GIT_COMMITTER_EMAIL="acceptance@example.invalid")
+HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def command(*args, cwd=ROOT, env=None, failure=False):
+    result = subprocess.run(list(map(str, args)), cwd=cwd, env=ENV if env is None else env,
+                            text=True, capture_output=True, timeout=900)
+    if (result.returncode != 0) != failure:
+        log = (result.stdout + result.stderr)[-12000:]
+        raise RuntimeError(f"{cwd}: {args[:5]} (Status {result.returncode})\n{log}")
+    return (result.stdout + result.stderr).strip()
+
+
+def check(condition, description):
+    if not condition:
+        raise RuntimeError(description)
+
+
+def wait(probe, description, timeout=20):
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        try:
+            result = probe()
+            if result:
+                return result
+        except (OSError, RuntimeError):
+            pass
+        time.sleep(0.2)
+    raise RuntimeError(description)
+
+
+def note(message):
+    print(message, flush=True)
+
+
+def git(path, *args, **kwargs):
+    return command("git", "-C", path, *args, **kwargs)
+
+
+def commit(path, message):
+    git(path, "add", "-A")
+    git(path, "-c", "commit.gpgsign=false", "commit", "-qm", message)
+    return git(path, "rev-parse", "HEAD")
+
+
+def make(path, target, *assignments, **kwargs):
+    return command("make", "--no-print-directory", target, *assignments, cwd=path, **kwargs)
+
+
+def compose(path, *args, **kwargs):
+    return command("docker", "compose", "--project-directory", ".", "-f", ".local/compose.json",
+                   *args, cwd=path, **kwargs)
+
+
+def dev(path, *args):
+    return compose(path, "exec", "-T", "dev", *args)
+
+
+def read_profile(path):
+    return yaml.safe_load(path.read_text())
+
+
+def manifest(path, **data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump({"version": 1, **data}, sort_keys=False))
+
+
+def selected(app, profile, *, default=False):
+    local = app / ".local"
+    local.mkdir(exist_ok=True)
+    pointer = local / "workspace-path"
+    if default:
+        pointer.unlink(missing_ok=True)
+        (local / "workspace").symlink_to(profile, target_is_directory=True)
+    else:
+        (local / "workspace").unlink(missing_ok=True)
+        pointer.write_text(str(profile) + "\n")
+
+
+def app_clean(app, expected):
+    check(git(app, "rev-parse", "HEAD") == expected, "App-HEAD wurde verändert")
+    check(not git(app, "status", "--porcelain"), "App-Working-Tree wurde verändert")
+
+
+def require():
+    names = ["docker", "git", "make", "ssh-agent", "ssh-add", "ssh-keygen", "xauth", "Xvfb", "xdpyinfo"]
+    missing = [name for name in names if not shutil.which(name, path=ENV.get("PATH"))]
+    if missing:
+        raise RuntimeError("Pflichtprogramme fehlen: " + ", ".join(missing))
+    check(sys.platform.startswith("linux") and os.getuid() != 0, "Linux-Runner mit normalem Benutzer erforderlich")
+    check(command("docker", "info", "--format", "{{.OSType}}") == "linux", "Linux-Docker-Daemon erforderlich")
+    command("docker", "compose", "version")
+    command("docker", "buildx", "version")
+    check(Path("/tmp/.X11-unix").is_dir(), "Lokales X11-Socketverzeichnis /tmp/.X11-unix fehlt")
+
+
+class Fixtures:
+    def __init__(self, root, cleanup):
+        self.root = root
+        self.cleanup = cleanup
+        self.template = root / "template checkout"
+        self.ref = "v9.0.0"
+        self.label = "layered-" + secrets.token_hex(4)
+        self.image = self.label + "-sshd"
+        shutil.copytree(ROOT, self.template, ignore=shutil.ignore_patterns(
+            ".git", ".local", "__pycache__", "node_modules", ".venv", ".agent-delivery"))
+        git(self.template, "init", "-q", "-b", "main")
+        commit(self.template, "Workspace acceptance template")
+        git(self.template, "tag", self.ref)
+
+    def generate(self, name, *, profile=None, directory=None, env=None, roots=None, failure=False):
+        output = (directory or self.root) / name
+        args = [f"SOURCE={self.template}", f"REF={self.ref}", f"NAME={name}", f"OUT={output}"]
+        if profile:
+            args += [f"PROFILE={profile}"]
+        if roots:
+            args += [f"PROFILE_ROOTS={roots}"]
+        log = make(ROOT, "generate", *args, env=env, failure=failure)
+        if failure:
+            check(not output.exists() or not any(output.iterdir()), "Fehlerhafte Ableitung hat Dateien ausgegeben")
+            return log
+        check(git(output, "rev-list", "--count", "HEAD") == "1", "Eigenständiger Git-Initialcommit fehlt")
+        return output
+
+    def clone(self, source, name):
+        replica = self.root / name
+        git(self.root, "clone", "-q", str(source), str(replica))
+        self.cleanup.callback(self.down, replica)
+        return replica
+
+    @staticmethod
+    def down(path):
+        if (path / ".local/compose.json").is_file():
+            try:
+                compose(path, "down", "--volumes", "--remove-orphans")
+            except RuntimeError as error:
+                print(error, file=sys.stderr)
+
+
+def make_marker(path, content, name):
+    (path / "marker").write_text(content + "\n")
+    (path / "Dockerfile").write_text(
+        f"FROM base\nUSER root\nCOPY marker /usr/local/share/devenv/{name}\nUSER dev\n")
+
+
+def dynamic_port(path, service):
+    return int(compose(path, "port", service, "8080").splitlines()[0].rsplit(":", 1)[1])
+
+
+def response(host, port):
+    return HTTP.open(f"http://{host}:{port}", timeout=2).read().decode().strip()
+
+
+def expect_service(host, port, marker):
+    wait(lambda: response(host, port) == marker, f"Port {port} liefert {marker!r} nicht")
+
+
+def check_image(image, name, expected):
+    args = ("docker", "run", "--rm", image, "cat", "/usr/local/share/devenv/" + name)
+    check(command(*args) == expected, f"Image {image} enthält unerwarteten Marker {name}")
+
+
+def common_build(app, marker, expected, name):
+    log = make(app, "build", "SCOPE=team")
+    match = re.search(r"^Teamimage (\S+)", log, re.MULTILINE)
+    check(match is not None, "Teamimage-Herkunft fehlt in der Buildausgabe")
+    image = match[1]
+    check_image(image, name, marker)
+    check(image.rsplit(":", 1)[1] == expected, "Teamimage trägt nicht den App-HEAD")
+    command("docker", "run", "--rm", image, "sh", "-ec",
+            'test ! -e /usr/local/share/devenv/private-marker && '
+            'test ! -e /usr/local/share/devenv/debug-marker && '
+            'test ! -e /home/dev/.debug-keep && '
+            '! grep -r -q "PRIVATE-DOTFILE" /usr/local/share/devenv/dotfiles')
+    return image
+
+
+def project_release(app, output, expected, marker=None):
+    make(app, "release", f"OUT={output}")
+    files = sorted(output.iterdir())
+    check(len(files) == 3, "Release muss Archiv, Herkunft und Prüfsumme enthalten")
+    archive = next(path for path in files if path.name.endswith(".tar.gz"))
+    manifest_path = next(path for path in files if path.name.endswith(".manifest.json"))
+    checksum = next(path for path in files if path.name.endswith(".sha256"))
+    provenance = json.loads(manifest_path.read_text())
+    check(provenance["app_commit"] == expected and provenance["archive"] == archive.name,
+          "Release-Herkunft stimmt nicht")
+    for line in checksum.read_text().splitlines():
+        digest, name = line.split("  ")
+        check(digest == hashlib.sha256((output / name).read_bytes()).hexdigest(), f"Prüfsumme für {name} falsch")
+    with tarfile.open(archive) as tree:
+        members = tree.getnames()
+        check(not any(".local" in Path(item).parts or "private" in Path(item).parts for item in members),
+              "Release enthält lokale Profildaten")
+        lock = tree.extractfile("workspace.lock").read()
+        private_markers = (b"PRIVATE-DOTFILE", b"ben-private", b"private-a", b"private-b",
+                           b"UNCOMMITTED-TEAM-MARKER")
+        for entry in tree:
+            if entry.isfile():
+                content = tree.extractfile(entry).read()
+                check(not any(probe in content for probe in private_markers),
+                      f"Release enthält private oder uncommittete Daten in {entry.name}")
+        if marker is not None:
+            check(tree.extractfile("marker").read().decode().strip() == marker,
+                  "Release enthält einen anderen Arbeitsbaumstand")
+    pinned = subprocess.check_output(["git", "-C", str(app), "show", f"{expected}:workspace.lock"], env=ENV)
+    check(lock == pinned, "Archiv-Lock weicht von HEAD ab")
+    return provenance
+
+
+@contextmanager
+def attached(app, keys):
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 25, 120, 0, 0))
+    env = {**ENV, **keys, "TERM": "xterm"}
+    target, detach = env.pop("ACCEPTANCE_SESSION"), env.pop("ACCEPTANCE_DETACH")
+    process = subprocess.Popen(["make", "--no-print-directory", target], cwd=app, env=env,
+                               stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+    os.close(slave)
+    output = b""
+
+    def wait_output(marker, payload=None):
+        nonlocal output
+        end = time.monotonic() + 120
+        next_input = time.monotonic() + 0.5
+        while time.monotonic() < end:
+            if payload and time.monotonic() >= next_input and process.poll() is None:
+                os.write(master, payload)
+                next_input = time.monotonic() + 1
+            if select.select([master], [], [], 0.2)[0]:
+                try:
+                    new = os.read(master, 65536)
+                except OSError:
+                    break
+                output += new
+                if marker in output:
+                    return
+            if process.poll() is not None:
+                break
+        raise RuntimeError(f"Interaktiver {target}-Einstieg erreichte {marker!r} nicht:\n"
+                           + output[-2500:].decode(errors="replace"))
+
+    try:
+        wait_output(f".devenv/prepare.py {target} docker compose".encode())
+        yield wait_output
+        os.write(master, detach.encode())
+        check(process.wait(timeout=20) == 0, f"{target} konnte nicht sauber beendet werden")
+    finally:
+        os.close(master)
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=10)
+
+
+def sessions(app, mux, shell):
+    if mux == "tmux":
+        identity = ("tmux", "display-message", "-p", "#{session_created}:#{session_id}")
+        detach = "\x02d"
+    else:
+        identity = ("sh", "-ec", "screen -ls | grep '[.]dev[[:space:]]' | awk '{print $1}'")
+        detach = "\x01d"
+    with attached(app, {"ACCEPTANCE_SESSION": "shell", "ACCEPTANCE_DETACH": "\x04"}) as output:
+        output(("ACCEPTANCE-SHELL=" + shell).encode(), b"printf 'ACCEPTANCE-SHELL=%s\\n' \"$0\"\n")
+    previous = None
+    for _ in range(2):
+        with attached(app, {"ACCEPTANCE_SESSION": "mux", "ACCEPTANCE_DETACH": detach}) as output:
+            output(b"ACCEPTANCE-ATTACH-ready", b"printf 'ACCEPTANCE-ATTACH-%s\\n' ready\n")
+            current = dev(app, *identity)
+            check(bool(current) and (previous is None or current == previous), f"{mux}-Reattach hat die Sitzung gewechselt")
+            previous = current
+
+
+@contextmanager
+def ssh_fixture(fixture):
+    directory = fixture.root / "ssh fixture"
+    directory.mkdir(mode=0o700)
+    home = fixture.root / "ssh-home"
+    (home / ".ssh").mkdir(parents=True, mode=0o700)
+    for key in ("host", "client"):
+        command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", directory / key)
+    remote = directory / "ssh-profile"
+    remote.mkdir()
+    git(remote, "init", "-q", "-b", "main")
+    make_marker(remote, "ssh-parent", "ssh-marker")
+    manifest(remote / "workspace.yaml", contributes={"dockerfile": "Dockerfile"})
+    manifest(remote / "workspace.lock", layers={})
+    commit(remote, "SSH parent profile")
+    (directory / "sshd.cfg").write_text(
+        "Port 2222\nHostKey /fixture/host\nAuthorizedKeysFile /fixture/client.pub\n"
+        "PasswordAuthentication no\nKbdInteractiveAuthentication no\nAllowUsers fixture\n"
+        "PidFile /run/sshd/fixture.pid\n")
+    image_context = fixture.root / "sshd image"
+    image_context.mkdir()
+    (image_context / "Dockerfile").write_text(
+        "FROM python:3.12-slim-bookworm\n"
+        "ARG FIXTURE_UID\n"
+        "RUN apt-get update && apt-get install -y --no-install-recommends git openssh-server "
+        '&& useradd -u "$FIXTURE_UID" -m fixture && passwd -d fixture '
+        "&& mkdir -p /run/sshd && rm -rf /var/lib/apt/lists/*\n")
+    command("docker", "build", "-t", fixture.image, "--build-arg",
+            f"FIXTURE_UID={os.getuid()}", image_context)
+    container = command("docker", "run", "-d",
+                        "--mount", f"type=bind,source={directory},target=/fixture,readonly",
+                        fixture.image, "/usr/sbin/sshd", "-D", "-e", "-f", "/fixture/sshd.cfg")
+    try:
+        address = command("docker", "inspect", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}", container)
+        port = 2222
+        public = " ".join((directory / "host.pub").read_text().split()[:2])
+        known = home / ".ssh/known_hosts"
+        known.write_text(f"[{address}]:{port} {public}\n")
+        agent = fixture.root / "agent.sock"
+        process = subprocess.Popen(["ssh-agent", "-D", "-a", str(agent)], env=ENV,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            wait(agent.is_socket, "Test-SSH-Agent lauscht nicht")
+            ssh = shlex.join(["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                              "-o", f'UserKnownHostsFile="{known}"'])
+            env = {**ENV, "SSH_AUTH_SOCK": str(agent), "HOME": str(home), "PROFILE_SSH": "1",
+                   "GIT_SSH_COMMAND": ssh}
+            command("ssh-add", directory / "client", env=env)
+            url = f"ssh://fixture@{address}:{port}/fixture/ssh-profile"
+            try:
+                wait(lambda: command("git", "ls-remote", url, "HEAD", env=env), "SSH-Profilquelle fehlt")
+            except RuntimeError:
+                print(command("docker", "logs", container), file=sys.stderr)
+                command("git", "ls-remote", url, "HEAD", env=env)
+                raise
+            yield url, env, command("ssh-keygen", "-lf", directory / "client.pub").split()[1]
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+    finally:
+        command("docker", "rm", "--force", container)
+        command("docker", "image", "rm", fixture.image)
+
+
+@contextmanager
+def x11(root, env):
+    authority = root / "Xauthority"
+    authority.touch(mode=0o600)
+    runtime = root / "x11 runtime"
+    runtime.mkdir(mode=0o700)
+    displays = [number for number in range(121, 199)
+                if not Path(f"/tmp/.X11-unix/X{number}").exists()
+                and not Path(f"/tmp/.X{number}-lock").exists()]
+    check(bool(displays), "Kein freier Xvfb-Testdisplay")
+    display = f":{secrets.choice(displays)}"
+    command("xauth", "-f", authority, "add", display, "MIT-MAGIC-COOKIE-1", secrets.token_hex(16))
+    process = subprocess.Popen(["Xvfb", display, "-screen", "0", "800x600x24", "-nolisten", "tcp",
+                                "-auth", str(authority)], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        settings = {**env, "DISPLAY": display, "XAUTHORITY": str(authority), "XDG_RUNTIME_DIR": str(runtime)}
+        wait(lambda: "dimensions:" in command("xdpyinfo", env=settings), "Xvfb mit Testcookie nicht erreichbar")
+        yield settings
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+
+
+def ssh_generation(fixture, url, env):
+    addon = fixture.root / "extra local source"
+    addon.mkdir()
+    git(addon, "init", "-q", "-b", "main")
+    (addon / "probe").write_text("übergebene lokale Quelle\n")
+    commit(addon, "Separate local source")
+    seed = fixture.root / "local profile checkout"
+    seed.mkdir()
+    git(seed, "init", "-q", "-b", "main")
+    manifest(seed / "workspace.yaml", parent={"source": url, "branch": "main"}, layers=[
+        {"id": "extra", "source": f"../{addon.name}", "branch": "main",
+         "contributes": {}},
+    ])
+    app = fixture.generate("separate-sources")
+    # This separate profile does not descend from the new app. Build its own
+    # first lock using a generated Makefile as an ordinary Git project.
+    for filename in ("Makefile", ".copier-answers.yml"):
+        shutil.copy2(app / filename, seed / filename)
+    shutil.copytree(app / ".devenv", seed / ".devenv", ignore=shutil.ignore_patterns("__pycache__"))
+    make(seed, "update", env=env)
+    commit(seed, "Independent local profile with SSH parent")
+    fixture.generate("missing-profile-root", profile=seed, env=env, failure=True)
+    derived = fixture.generate("ssh-derived", profile=seed, env=env, roots=addon)
+    pin = read_profile(derived / "workspace.lock")["parent"]
+    check(pin["source"] == str(seed) and pin["commit"] == git(seed, "rev-parse", "HEAD"),
+          "Starter hat keine dauerhafte Elternadresse gespeichert")
+    make(derived, "config", env=env)
+    # Re-resolve and build after the generating toolchain has exited.
+    log = make(derived, "build", "SCOPE=team", env=env)
+    image = re.search(r"^Teamimage (\S+)", log, re.MULTILINE)[1]
+    check_image(image, "ssh-marker", "ssh-parent")
+    note("Separates Template, lokales Profil, zusätzliche Quelle und SSH-Elternprofil geprüft")
+
+
+def team_service():
+    return {"image": "python:3.12-slim-bookworm", "command": ["python", "-m", "http.server", "8080", "--directory", "/srv"],
+            "ports": ["8080"], "volumes": ["./service:/srv:ro"]}
+
+
+def profile_family(fixture):
+    organization = fixture.generate("organization")
+    make_marker(organization, "org", "org-marker")
+    (organization / "mount").mkdir()
+    (organization / "mount/marker").write_text("organization-mount\n")
+    org_manifest = read_profile(organization / "workspace.yaml")
+    org_manifest["contributes"]["mounts"] = {"/organization": "./mount"}
+    (organization / "workspace.yaml").write_text(yaml.safe_dump(org_manifest))
+    commit(organization, "Organizational build and mount")
+    app = fixture.generate("team-app", profile=organization)
+    make_marker(app, "team-head", "team-marker")
+    with (app / "Dockerfile").open("a") as dockerfile:
+        dockerfile.write("USER root\nRUN apt-get update && apt-get install -y --no-install-recommends "
+                         "x11-utils && rm -rf /var/lib/apt/lists/*\nUSER dev\n")
+    (app / "service").mkdir()
+    (app / "service/index.html").write_text("team-service")
+    (app / "compose.yaml").write_text(yaml.safe_dump({"services": {"team-http": team_service()}}))
+    app_commit = commit(app, "Team toolchain and HTTP service")
+    developer = fixture.generate("anna", profile=app, roots=organization)
+    for path, marker in ((developer / "dotfiles", "WRONG-REPOSITORY-ROOT"),
+                         (developer / "debug/dotfiles", "PRIVATE-DOTFILE-DEBUG")):
+        path.mkdir(parents=True)
+        (path / "marker").write_text(marker + "\n")
+    laptop = developer / "laptop"
+    laptop.mkdir()
+    make_marker(laptop, "laptop", "laptop-marker")
+    (laptop / "mount").mkdir()
+    (laptop / "mount/marker").write_text("laptop-mount\n")
+    parent = {"source": "..", "branch": "main"}
+    manifest(laptop / "workspace.yaml", parent=parent,
+             contributes={"dockerfile": "Dockerfile", "mounts": {"/laptop": "./mount"}})
+    debug = developer / "debug"
+    make_marker(debug, "debug", "debug-marker")
+    with (debug / "Dockerfile").open("a") as dockerfile:
+        dockerfile.write("USER root\nRUN apt-get update && apt-get install -y --no-install-recommends "
+                         "zsh screen && rm -rf /var/lib/apt/lists/*\nUSER dev\n")
+    (debug / "mount").mkdir()
+    (debug / "mount/marker").write_text("debug-mount\n")
+    for name in ("keep", "edit", "mode"):
+        (debug / "dotfiles" / name).write_text("PRIVATE-DOTFILE-" + name + "\n")
+    (debug / "compose.yaml").write_text(yaml.safe_dump({
+        "services": {"debug-http": {"image": "python:3.12-slim-bookworm", "ports": ["8080"],
+                                   "command": ["python", "-m", "http.server", "8080", "--directory", "/data"],
+                                   "volumes": ["debug-data:/data"]}},
+        "volumes": {"debug-data": {}},
+    }))
+    manifest(debug / "workspace.yaml", parent=parent, shell="/bin/zsh", multiplexer="screen",
+             contributes={"dockerfile": "Dockerfile", "compose": "compose.yaml",
+                          "mounts": {"/debug": "./mount"},
+                          "dotfiles": {".debug-marker": "./dotfiles/marker",
+                                       **{f".debug-{name}": f"./dotfiles/{name}"
+                                          for name in ("keep", "edit", "mode")}}})
+    for profile in (laptop, debug):
+        selected(app, profile)
+        make(app, "update", "SCOPE=local")
+    (app / ".local/workspace-path").unlink()
+    nested_commit = commit(developer, "Laptop and Debug at the same Git revision")
+    roots = f"{app}\n{organization}"
+    customer = fixture.generate("customer-a", profile=f"{developer}#debug/workspace.yaml", roots=roots)
+    laptop_child = fixture.generate("laptop-child", profile=f"{developer}#laptop/workspace.yaml", roots=roots)
+    pins = [read_profile(profile / "workspace.lock")["parent"] for profile in (customer, laptop_child)]
+    check(pins[0]["commit"] == pins[1]["commit"] == nested_commit and pins[0]["manifest"] != pins[1]["manifest"],
+          "Zwei Profile desselben Commits wurden nicht unterschieden")
+    return organization, app, app_commit, developer, laptop, debug, customer
+
+
+def private_updates(fixture, app, anna, developer, laptop, debug, customer):
+    old = (customer / "workspace.lock").read_bytes()
+    old_laptop = (laptop / "workspace.lock").read_bytes()
+    old_team = (app / "workspace.lock").read_bytes()
+    layer = fixture.root / "private layer source"
+    layer.mkdir()
+    git(layer, "init", "-q", "-b", "main")
+    make_marker(layer, "private-a", "private-marker")
+    manifest(layer / "layer.yaml", contributes={"dockerfile": "Dockerfile"})
+    first = commit(layer, "Private A")
+    doc = read_profile(debug / "workspace.yaml")
+    doc["layers"] = [{"id": "private-tools", "source": str(layer), "branch": "main"}]
+    (debug / "workspace.yaml").write_text(yaml.safe_dump(doc))
+    selected(anna, debug)
+    make(anna, "update", "SCOPE=local")
+    debug_commit = commit(developer, "Debug enables independently pinned layer")
+    check((customer / "workspace.lock").read_bytes() == old, "Update hat Kindeslock verändert")
+    selected(anna, customer)
+    make(anna, "up")
+    check(dev(anna, "sh", "-ec", "test ! -f /usr/local/share/devenv/private-marker && echo pinned") == "pinned",
+          "Kunde-A hat Debug ohne eigenes Update übernommen")
+    make(customer, "update")
+    check(read_profile(customer / "workspace.lock")["parent"]["commit"] == debug_commit,
+          "Kunde-A hat Debug nach eigenem Update nicht übernommen")
+    make_marker(layer, "private-b", "private-marker")
+    second = commit(layer, "Private B")
+    selected(anna, debug)
+    make(anna, "update", "SCOPE=local", "LAYER=private-tools")
+    check(read_profile(debug / "workspace.lock")["layers"]["private-tools"]["commit"] == second,
+          "Gezieltes privates Update hat den Layer nicht verschoben")
+    private_commit = commit(developer, "Update private toolchain lock")
+    second_profile = fixture.clone(developer, "anna-private-second")
+    second_app = fixture.clone(app, "app-anna-second")
+    selected(second_app, second_profile / "debug")
+    check(read_profile(second_profile / "debug/workspace.lock")["layers"]["private-tools"]["commit"] == second,
+          "Zweiter privater Checkout hat nicht dieselbe Revision")
+    make(second_app, "build")
+    second_image = read_profile(second_app / ".local/compose.json")["services"]["dev"]["image"]
+    check_image(second_image, "private-marker", "private-b")
+    check(git(second_profile, "rev-parse", "HEAD") == private_commit, "Falscher privater Git-Stand")
+    selected(anna, customer)
+    make(anna, "up")
+    check(dev(anna, "cat", "/usr/local/share/devenv/private-marker") == "private-a",
+          "Gezieltes Debug-Update hat Kunde-A vorzeitig verändert")
+    check(read_profile(customer / "workspace.lock")["parent"]["commit"] == debug_commit,
+          "Kunde-A-Lock wurde ohne Update geändert")
+    check(read_profile(second_profile / "debug/workspace.lock")["layers"]["private-tools"]["commit"] != first,
+          "Private Fixture-Commits müssen verschieden sein")
+    check((app / "workspace.lock").read_bytes() == old_team and (laptop / "workspace.lock").read_bytes() == old_laptop,
+          "Update hat fremde Locks verändert")
+    note("Zeitversetztes Elternupdate, gezieltes privates Update und zweiter Profilcheckout geprüft")
+    return layer
+
+
+def lifecycle(fixture, host, agent_env, fingerprint):
+    organization, app, revision, developer, laptop, debug, customer = profile_family(fixture)
+    anna = fixture.clone(app, "app-anna")
+    ben = fixture.clone(app, "app-ben")
+    ben_profile = fixture.generate("ben", profile=app, roots=organization)
+    make_marker(ben_profile, "ben-private", "private-marker")
+    commit(ben_profile, "Ben's own workspace tools")
+    ben_lock = (ben_profile / "workspace.lock").read_bytes()
+    ci = fixture.clone(app, "app-ci")
+    branches = {path: git(path, "branch", "--show-current") for path in (anna, ben, ci)}
+    selected(anna, laptop, default=True)
+    (ben / ".local").mkdir()
+    (ben / ".local/workspace-path").write_text("relative/path\n")
+    check("absoluten Pfad" in make(ben, "up", failure=True), "Ungültiger Profilverweis wurde akzeptiert")
+    (ben / ".local/workspace-path").unlink()
+    selected(ben, ben_profile)
+    make(anna, "up")
+    make(ben, "up")
+    models = [read_profile(path / ".local/compose.json") for path in (anna, ben)]
+    check(models[0]["name"] != models[1]["name"], "Checkouts teilen Compose-Projektnamen")
+    ben_id = compose(ben, "ps", "-q", "dev")
+    ben_started = command("docker", "inspect", "--format", "{{.State.StartedAt}}", ben_id)
+    for path, home in ((anna, "anna-home"), (ben, "ben-home")):
+        check(dev(path, "cat", "/organization/marker") == "organization-mount", "Organisationsmount fehlt")
+        check(dev(path, "cat", "/usr/local/share/devenv/org-marker") == "org", "Organisationsbuild fehlt")
+        check(dev(path, "cat", "/usr/local/share/devenv/team-marker") == "team-head", "Teamtoolchain fehlt")
+        dev(path, "sh", "-ec", f"echo {home} > ~/.acceptance-home")
+    check(dev(anna, "cat", "/laptop/marker") == "laptop-mount", "Laptop-Mount fehlt")
+    check(dev(anna, "cat", "/usr/local/share/devenv/laptop-marker") == "laptop", "Laptop-Toolchain fehlt")
+    ports = [dynamic_port(path, "team-http") for path in (anna, ben)]
+    check(ports[0] != ports[1], "Dynamische Hostports sind nicht checkoutbezogen")
+    for port in ports:
+        expect_service(host, port, "team-service")
+    note("Organisation, Mounts und zwei parallele veröffentlichte Teamdienste gestartet")
+    sessions(anna, "tmux", "/bin/bash")
+    note("Organisation, Teamdienst, parallele Checkouts, getrennte Homes und Bash/tmux geprüft")
+
+    selected(anna, customer)
+    make(anna, "editor")
+    check(dev(anna, "cat", "/debug/marker") == "debug-mount", "Debug-Mount fehlt")
+    check(dev(anna, "cat", "/usr/local/share/devenv/debug-marker") == "debug", "Debug-Toolchain fehlt")
+    debug_image = read_profile(anna / ".local/compose.json")["services"]["dev"]["image"]
+    check(command("docker", "run", "--rm", debug_image, "cat", "/home/dev/.debug-marker") ==
+          "PRIVATE-DOTFILE-DEBUG", "Debug-Dotfile im Image stammt vom falschen Manifestort")
+    check(dev(anna, "cat", "/home/dev/.debug-marker") == "PRIVATE-DOTFILE-DEBUG",
+          "Debug-Dotfile im bestehenden Home fehlt")
+    check(dev(anna, "/usr/local/libexec/devenv/editor-shell", "-c", "echo $ZSH_VERSION"),
+          "Editor nutzt die falsche Shell")
+    dev(anna, "sh", "-ec", "test ! -e /laptop && test ! -e /usr/local/share/devenv/laptop-marker")
+    sessions(anna, "screen", "/bin/zsh")
+    with x11(fixture.root, agent_env) as env:
+        make(anna, "up", env=env)
+        check(fingerprint in dev(anna, "ssh-add", "-l"), "SSH-Testschlüssel fehlt im Agent des Containers")
+        check("dimensions:" in dev(anna, "xdpyinfo"), "Xvfb/Xauthority im Container nicht erreichbar")
+    make(anna, "up")
+    dev(anna, "sh", "-ec", 'test -z "${DISPLAY:-}" && test -z "${SSH_AUTH_SOCK:-}"')
+    dev(anna, "sh", "-ec", 'test -f .agents/skills/template-update/SKILL.md && '
+        'python3 .agents/skills/template-update/scripts/check-update.py --help >/dev/null && '
+        'test -f .agents/skills/provision-vm/SKILL.md && '
+        'python3 .agents/skills/provision-vm/scripts/provision-vm.py ubuntu --dry-run >/dev/null')
+    compose(anna, "exec", "-T", "--user", "root", "debug-http",
+            "sh", "-ec", "echo debug-persistent > /data/index.html")
+    debug_port = dynamic_port(anna, "debug-http")
+    expect_service(host, debug_port, "debug-persistent")
+    dev(anna, "sh", "-ec", 'echo edited > ~/.debug-edit; chmod 0600 ~/.debug-mode')
+    selected(anna, laptop)
+    make(anna, "up")
+    old_service = command("docker", "ps", "-aq", "--filter",
+                          f"label=com.docker.compose.project={models[0]['name']}",
+                          "--filter", "label=com.docker.compose.service=debug-http")
+    check(not old_service, "Abgewählter Dienstcontainer wurde nicht entfernt")
+    try:
+        response(host, debug_port)
+    except OSError:
+        pass
+    else:
+        raise RuntimeError("Abgewählter Debug-Dienst hat seinen Port nicht freigegeben")
+    log = compose(anna, "logs", "dev")
+    check(".debug-edit" in log and ".debug-mode" in log, "Konfliktmeldungen für geänderte Dotfiles fehlen")
+    dev(anna, "sh", "-ec", 'test ! -e ~/.debug-keep && test "$(cat ~/.debug-edit)" = edited && '
+        'test "$(stat -c %a ~/.debug-mode)" = 600 && test "$(cat ~/.debug-mode)" = PRIVATE-DOTFILE-mode')
+    selected(anna, customer)
+    make(anna, "up")
+    expect_service(host, dynamic_port(anna, "debug-http"), "debug-persistent")
+    check(compose(ben, "ps", "-q", "dev") == ben_id and command(
+        "docker", "inspect", "--format", "{{.State.StartedAt}}", ben_id) == ben_started,
+        "Bens Container wurde beim Profilwechsel verändert")
+    expect_service(host, ports[1], "team-service")
+    note("Zsh/Screen und Editor, SSH/X11, Headless, Dotfiles und Dienstwechsel geprüft")
+    layer = private_updates(fixture, app, anna, developer, laptop, debug, customer)
+    check((ben_profile / "workspace.lock").read_bytes() == ben_lock and
+          dev(ben, "cat", "/usr/local/share/devenv/private-marker") == "ben-private",
+          "Annas Update hat Bens privaten Stand verändert")
+    lock = (customer / "workspace.lock").read_bytes()
+    make(anna, "rebuild")
+    check((customer / "workspace.lock").read_bytes() == lock, "Rebuild hat Revisionen verschoben")
+    make(anna, "up")
+    check(dev(anna, "cat", "/home/dev/.acceptance-home") == "anna-home" and
+          dev(ben, "cat", "/home/dev/.acceptance-home") == "ben-home", "Home ging bei Build oder Wechsel verloren")
+    for path in (anna, ben, ci):
+        app_clean(path, revision)
+        check(git(path, "branch", "--show-current") == branches[path], "Profilwechsel hat App-Branch verändert")
+
+    moved = fixture.root / "offline private repository"
+    developer.rename(moved)
+    layer.rename(fixture.root / "offline private layer")
+    check((anna / ".local/workspace-path").is_file(), "Lokaler Verweis für Teamabnahme fehlt")
+    common_build(ci, "team-head", revision, "team-marker")
+    project_release(ci, fixture.root / "ci-release", revision, "team-head")
+    (anna / "marker").write_text("UNCOMMITTED-TEAM-MARKER\n")
+    common_build(anna, "team-head", revision, "team-marker")
+    project_release(anna, fixture.root / "anna-release", revision, "team-head")
+    (anna / "marker").write_text("team-head\n")
+    app_clean(anna, revision)
+    fixture.down(anna)
+    fixture.down(ben)
+    note("Rebuild, VM-Dry-Run sowie Team-Build und Release bei unerreichbaren privaten Quellen geprüft")
+    return app
+
+
+def fixed_binding(fixture, app, host):
+    first, second = [fixture.clone(app, f"fixed-{name}") for name in ("first", "second")]
+    reserve = command("docker", "run", "-d", "--rm", "-p", "8080", "alpine:3.22", "sleep", "60")
+    try:
+        port = int(command("docker", "port", reserve, "8080").splitlines()[0].rsplit(":", 1)[1])
+    finally:
+        command("docker", "stop", reserve)
+    for path in (first, second):
+        service = team_service()
+        service["ports"] = [f"0.0.0.0:{port}:8080"]
+        (path / "compose.yaml").write_text(yaml.safe_dump({"services": {"team-http": service}}))
+    make(first, "up")
+    expect_service(host, port, "team-service")
+    log = make(second, "up", failure=True)
+    check(str(port) in log and ("allocated" in log or "address already in use" in log), "Fester Portkonflikt fehlt")
+    expect_service(host, port, "team-service")
+    note("Feste Hostport-Kollision bei weiterlaufendem erstem Dienst geprüft")
+
+
+def adjacent_sources(fixture):
+    directory = fixture.root / "adjacent sources"
+    directory.mkdir()
+    layer = directory / "org-layer"
+    layer.mkdir()
+    git(layer, "init", "-q", "-b", "main")
+    manifest(layer / "layer.yaml", contributes={"dockerfile": "Dockerfile"})
+    make_marker(layer, "org-a", "adjacent-marker")
+    first = commit(layer, "Adjacent Git revision A")
+    app = fixture.generate("adjacent-app", directory=directory)
+    doc = read_profile(app / "workspace.yaml")
+    doc["layers"] = [{"id": "adjacent", "source": "../org-layer", "branch": "main"}]
+    (app / "workspace.yaml").write_text(yaml.safe_dump(doc))
+    make(app, "update")
+    revision = commit(app, "Pin adjacent A from HEAD")
+    make_marker(layer, "org-b", "adjacent-marker")
+    second = commit(layer, "Adjacent Git revision B")
+    (layer / "marker").write_text("org-dirty\n")
+    image = common_build(app, "org-a", revision, "adjacent-marker")
+    provenance = project_release(app, fixture.root / "adjacent-release", revision)
+    check(any(item["commit"] == first for item in provenance["layers"]), "Herkunft des Nachbarlayers fehlt")
+
+    backup = fixture.root / "offline-org"
+    layer.rename(backup)
+    command("docker", "image", "rm", image)
+    output = fixture.root / "failed-adjacent-release"
+    builds = make(app, "build", "SCOPE=team", failure=True)
+    releases = make(app, "release", f"OUT={output}", failure=True)
+    for log in (builds, releases):
+        check(str(layer) in log and first in log, "Diagnose nennt Nachbarquelle und A nicht")
+    check(not output.exists(), "Release einer unerreichbaren Quelle hat Artefakte ausgegeben")
+    command("docker", "image", "inspect", image, failure=True)
+    git(directory, "clone", "-q", "--depth", "1", backup.as_uri(), str(layer))
+    check(git(layer, "rev-parse", "HEAD") == second, "Shallow-Klon enthält B nicht")
+    git(layer, "cat-file", "-e", first, failure=True)
+    backup.rename(fixture.root / "disconnected-org")
+    output = fixture.root / "failed-shallow-release"
+    log = make(app, "release", f"OUT={output}", failure=True)
+    check(str(layer) in log and first in log and not output.exists(),
+          "Release mit fehlendem A meldet keinen eindeutigen Fehler oder hat Artefakte ausgegeben")
+    note("Commit A aus benachbarter Quelle, Ausfall und fehlendes Git-Objekt im flachen Klon geprüft")
+
+
+def main():
+    require()
+    base = Path(os.environ.get("ACCEPTANCE_TMPDIR", ROOT.parent)).resolve()
+    if base.is_relative_to(ROOT):
+        raise RuntimeError("ACCEPTANCE_TMPDIR muss außerhalb des Template-Checkouts liegen")
+    host = os.environ.get("ACCEPTANCE_DOCKER_HOST", "127.0.0.1")
+    with tempfile.TemporaryDirectory(prefix="wa-", dir=base) as temporary, ExitStack() as cleanup:
+        fixture = Fixtures(Path(temporary), cleanup)
+        with ssh_fixture(fixture) as (parent, env, fingerprint):
+            ssh_generation(fixture, parent, env)
+            app = lifecycle(fixture, host, env, fingerprint)
+        fixed_binding(fixture, app, host)
+        adjacent_sources(fixture)
+    note("Workspace-Abnahme erfolgreich")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        raise SystemExit(f"Abnahme fehlgeschlagen: {error}") from None

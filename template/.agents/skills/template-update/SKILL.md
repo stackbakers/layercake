@@ -5,7 +5,7 @@ description: Aktualisiere ein abgeleitetes Projekt anhand seiner Copier-Metadate
 
 # Template aktualisieren
 
-Lies die Projektregeln und [Projektanleitung](../../../README.md#eigene-git-historie-und-vorlagenupdates).
+Lies die Projektregeln und [Projektanleitung](../../../README.md#updates-und-gemeinsames-release).
 Copier-Metadaten sind die Updatebasis; ein Remote `template` oder gemeinsame
 Git-Abstammung ersetzen sie nicht. Kein Git-Merge des Entwicklungsrepositorys,
 kein `--allow-unrelated-histories` und kein automatischer Legacy-Fallback.
@@ -22,7 +22,7 @@ keine pauschale `ours`-/`theirs`-Auflösung.
 
 1. Prüfe zuerst, ob bereits ein Update unterbrochen wurde. Dann ausschließlich
    [Wiederaufnahme](#wiederaufnahme) verwenden. Ohne belegbare Zuordnung anhalten.
-2. Verwende Python >=3.10, Git >=2.27 und **Copier exakt 9.19.1**, auch bei Updates.
+2. Verwende Python >=3.11, Git >=2.27 und **Copier exakt 9.19.1**, auch bei Updates.
    Installation gemäß Projektanleitung; weder `--trust` noch automatische
    Tasks/Migrationen/Jinja-Erweiterungen freigeben. Keine Installation mit sudo.
    `COPIER_PYTHON` bezeichnet den Interpreter mit Copier und dessen Abhängigkeiten.
@@ -84,7 +84,10 @@ Freigaben übertragen; keine Zustandsdatei ins Projekt committen.
 
    Verwende den aufgelösten vollständigen Zielcommit, keinen beweglichen Branch.
    Copier übernimmt die tatsächliche Generierung und Zusammenführung; keinen
-   eigenen Kopieralgorithmus und kein `copier recopy` verwenden. Exitcode allein
+   eigenen Kopieralgorithmus und kein `copier recopy` verwenden. Bei Profilen
+   ruft der Updater nach dem Render denselben Team-Resolver wie `make update`
+   auf und aktualisiert ausschließlich den gemeinsamen `workspace.lock`.
+   Exitcode allein
    beweist keinen Erfolg. Auch bei Fehlern Branch und Teiländerungen erhalten,
    Phase/Exitcode protokollieren, niemals blind erneut rendern.
 4. `inspect --state /externer/pfad/update.json` ordnet den Zustand zu. Prüfe
@@ -181,6 +184,7 @@ protokollierter Phase/HEAD/Pfaden abgleichen. Fremde Änderungen nicht vereinnah
 | Konflikt, HEAD noch Ausgangscommit | Auf belegtem Updatebranch Lösungen erhalten, übrige Konflikte klären; dann Abschnitt 3. |
 | Prüfung fehlgeschlagen, Änderungen noch uncommitted | Dieselben Änderungen reparieren und betroffene Checks wiederholen; nicht neu rendern. |
 | Updatecommit vorhanden | Abstammung vom Ausgangscommit, sämtliche Zwischencommits/Diffs und sauberen Status prüfen; Checks an diesen Stand binden, dann Integrationsprüfung. |
+| Copier erfolgreich, nur Profilauflösung fehlgeschlagen | Auf dem belegten Updatebranch Zielmetadaten, Exitcode und Ausgabe prüfen. Nach Wiederherstellung der gemeinsamen Quellen `make update` ausführen, dann Review und Projektchecks fortsetzen. |
 | Copier fehlgeschlagen, Metadaten noch Basis oder partieller Render | Zustand und Fehlermeldung prüfen. `review` sperrt fehlende Zielmetadaten. Nur belegbar vollständige Änderungen weiterprüfen; bei Unklarheit stoppen. |
 | Hauptbranch inzwischen verändert | Anhalten, Updatebranch/Lösungen behalten. Beide Stände berichten; Integration an den neuen Hauptbranch benötigt einen neu abgestimmten Plan und erneute Checks, keinen automatischen Rebase/Reset oder zweiten Render. |
 | Fast-forward bereits gelungen, Abschluss unterbrochen | Derselbe `inspect`-/`review`-Einstieg unterstützt den Zielbranch und den bereits wiederhergestellten Originalbranch. Voraussetzung: zuvor gespeicherter `integration_commit`, Hauptbranch genau auf diesem Commit, Abstammung von `base_commit`, Zielmetadaten, sauberer Status und unveränderter separater Originalbranch. Geprüft wird der integrierte Baum, auch wenn der Originalbranch noch alte Metadaten hat. Ein noch vorhandener Updatebranch muss auf denselben Commit zeigen; ein bereits gelöschter Branch ist zulässig. Bei `phase: integrated` nur noch eigenen Updatebranch auf dem Hauptbranch löschen, sofern vorhanden, Originalbranch wiederherstellen und berichten. Fehlender Beleg, weitere Commits oder Mehrdeutigkeit: stoppen, kein Render und keine neue Branchanlage. |
@@ -199,8 +203,11 @@ Ein Updateauftrag allein autorisiert weder Migration noch erfundene Metadaten.
 
 ## Projektdateien und Vertragswechsel
 
-`infra/template-update.py` schützt Compose, Dockerfile und eigene/importierte
-Dateien mit Copier-Excludes. Copier aktualisiert unter anderem `.devenv/`,
+`infra/template-update.py` schützt Compose, Dockerfile, Profilmanifest und
+Lock sowie eigene/importierte Dateien mit Copier-Excludes. Der Updater löst
+Profilreferenzen nach erfolgreichem Copier-Render aus dem Teammanifest auf.
+Für reine Profilupdates gelten `make update` und `make update SCOPE=local`.
+Schnittstelle 3 setzt ein damit erzeugtes Projekt voraus. Copier aktualisiert unter anderem `.devenv/`,
 Makefile, VS-Code-Adapter und die Template-Skills.
 
 Beim Wechsel von Schnittstelle 1 auf 2 nach dem Copier-Render auf dem

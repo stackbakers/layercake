@@ -61,7 +61,7 @@ def project_runtime_directory(parent, prefix, uid):
 
 
 def desktop_directory(uid):
-    return project_runtime_directory("/tmp", "devenv-x11", uid)
+    return project_runtime_directory(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "devenv-x11", uid)
 
 
 def legacy_editor_directory(uid):
@@ -123,7 +123,7 @@ def running_bind_mounts(compose):
             for mount in json.loads(line) if mount["Type"] == "bind"]
 
 
-def prepare(local):
+def host_settings():
     uid, gid = os.getuid(), os.getgid()
     args = {"DEV_UID": str(uid), "DEV_GID": str(gid)}
     env = {}
@@ -157,6 +157,12 @@ def prepare(local):
         dev["group_add"] = [str(path.stat().st_gid)]
         env["DEVENV_PROVISION_VM"] = "1"
 
+    return dev
+
+
+def prepare(local):
+    dev = host_settings()
+    args = dev["build"]["args"]
     override = {"services": {"base": {"build": {"args": args}}, "dev": dev}}
     atomic_write(local / "compose.json", (json.dumps(override, indent=2) + "\n").encode())
 
@@ -244,7 +250,7 @@ def editor_shell(args):
     os.execv(shell, [shell, *args])
 
 
-def session(action, compose):
+def session(action, compose, mux="tmux"):
     options = []
     display = os.environ.get("DISPLAY", "")
     remote = ssh_display(display)
@@ -254,8 +260,12 @@ def session(action, compose):
         authority = SESSION_X11 / f"Xauthority-{os.getuid()}-{number}"
         upload_cookie(compose, authority, cookie)
         options = ["-e", f"DISPLAY={display}", "-e", f"XAUTHORITY={authority}"]
-    command = (["tmux", "new-session", "-A", "-s", "dev"] if action == "tmux"
-               else ["sh", "-c", 'exec "$SHELL" -i'])
+    if action == "shell":
+        command = ["sh", "-c", 'exec "$SHELL" -i']
+    elif mux == "screen":
+        command = ["screen", "-D", "-RR", "-S", "dev"]
+    else:
+        command = ["tmux", "new-session", "-A", "-s", "dev"]
     os.execvp(compose[0], [*compose, "exec", *options, "dev", *command])
 
 
@@ -295,7 +305,16 @@ if __name__ == "__main__":
             editor_shell(sys.argv[1:])
         else:
             action = sys.argv[1] if len(sys.argv) > 1 else "prepare"
-            run(action, sys.argv[2:])
+            if Path(".copier-answers.yml").is_file() or Path("workspace.yaml").is_file():
+                try:
+                    from workspace_runtime import run as run_workspace
+                except ModuleNotFoundError as error:
+                    if error.name == "yaml":
+                        raise ValueError("PyYAML fehlt im Host-Python (Paket python3-yaml)") from None
+                    raise
+                run_workspace(action, sys.argv[2:])
+            else:
+                run(action, sys.argv[2:])
     except subprocess.CalledProcessError as error:
         raise SystemExit(error.returncode if error.returncode > 0 else 128 - error.returncode) from None
     except (OSError, ValueError) as error:
