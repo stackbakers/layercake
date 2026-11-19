@@ -188,10 +188,19 @@ protokollierter Phase/HEAD/Pfaden abgleichen. Fremde Änderungen nicht vereinnah
 | Konflikt, HEAD noch Ausgangscommit | Auf belegtem Updatebranch Lösungen erhalten, übrige Konflikte klären; dann Abschnitt 3. |
 | Prüfung fehlgeschlagen, Änderungen noch uncommitted | Dieselben Änderungen reparieren und betroffene Checks wiederholen; nicht neu rendern. |
 | Updatecommit vorhanden | Abstammung vom Ausgangscommit, sämtliche Zwischencommits/Diffs und sauberen Status prüfen; Checks an diesen Stand binden, dann Integrationsprüfung. |
-| Copier erfolgreich, nur Profilauflösung fehlgeschlagen | Auf dem belegten Updatebranch Zielmetadaten, Exitcode und Ausgabe prüfen. Nach Wiederherstellung der gemeinsamen Quellen `make update` ausführen, dann Review und Projektchecks fortsetzen. |
+| Copier erfolgreich, nur Profilauflösung fehlgeschlagen | Auf dem belegten Updatebranch Zielmetadaten, Exitcode und Ausgabe prüfen. Nach Wiederherstellung der gemeinsamen Quellen `refresh-profile-lock --state …` mit der vor dem Render gesicherten Kopie von `check-update.py` ausführen. Danach Review und Projektchecks fortsetzen. |
 | Copier fehlgeschlagen, Metadaten noch Basis oder partieller Render | Zustand und Fehlermeldung prüfen. `review` sperrt fehlende Zielmetadaten. Nur belegbar vollständige Änderungen weiterprüfen; bei Unklarheit stoppen. |
 | Hauptbranch inzwischen verändert | Anhalten, Updatebranch/Lösungen behalten. Beide Stände berichten; Integration an den neuen Hauptbranch benötigt einen neu abgestimmten Plan und erneute Checks, keinen automatischen Rebase/Reset oder zweiten Render. |
 | Fast-forward bereits gelungen, Abschluss unterbrochen | Derselbe `inspect`-/`review`-Einstieg unterstützt den Zielbranch und den bereits wiederhergestellten Originalbranch. Voraussetzung: zuvor gespeicherter `integration_commit`, Hauptbranch genau auf diesem Commit, Abstammung von `base_commit`, Zielmetadaten, sauberer Status und unveränderter separater Originalbranch. Geprüft wird der integrierte Baum, auch wenn der Originalbranch noch alte Metadaten hat. Ein noch vorhandener Updatebranch muss auf denselben Commit zeigen; ein bereits gelöschter Branch ist zulässig. Bei `phase: integrated` nur noch eigenen Updatebranch auf dem Hauptbranch löschen, sofern vorhanden, Originalbranch wiederherstellen und berichten. Fehlender Beleg, weitere Commits oder Mehrdeutigkeit: stoppen, kein Render und keine neue Branchanlage. |
+
+Der Befehl zur Lock-Wiederaufnahme verwendet den Resolver aus dem
+protokollierten Ausgangscommit. Er prüft Updatebranch, Zielmetadaten und
+den unveränderten Lock vor dem Schreiben.
+
+```sh
+"$COPIER_PYTHON" /pfad/zur/gesicherten/check-update.py refresh-profile-lock \
+  --state /pfad/zum/update.json
+```
 
 Bei **jeder** Unterbrechung nennen: Updatebranch, Zielbranch, Originalbranch,
 Projekt-Ausgangscommit, Quelladresse, ursprünglicher Quellcommit, Zielref und

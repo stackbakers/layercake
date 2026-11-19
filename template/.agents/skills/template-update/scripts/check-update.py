@@ -295,7 +295,7 @@ def plan(project, target_branch=None, ref=None):
 
 
 
-def verify_profile_lock(root, base_commit, revision=None):
+def run_profile_resolver(root, base_commit, *, revision=None, refresh=False):
     # BASE is the already checked project commit saved by plan. The candidate
     # Worktree and integration commit supply only the data under inspection.
     with tempfile.TemporaryDirectory(prefix='template-update-validator-') as temporary:
@@ -305,17 +305,25 @@ def verify_profile_lock(root, base_commit, revision=None):
         script = (
             "from pathlib import Path; import sys; "
             "sys.path.insert(0, sys.argv[1]); "
-            "from workspace_runtime import verify_team_lock; "
-            "verify_team_lock(Path(sys.argv[2]), sys.argv[3] or None)"
+            "from workspace_runtime import update_workspace, verify_team_lock; "
+            "app = Path(sys.argv[2]); "
+            "update_workspace(app) if sys.argv[4] == 'refresh' "
+            "else verify_team_lock(app, sys.argv[3] or None)"
         )
         python = os.environ.get('COPIER_PYTHON') or sys.executable
-        result = subprocess.run([python, '-I', '-c', script, str(trusted), str(root), revision or ''],
+        result = subprocess.run([python, '-I', '-c', script, str(trusted), str(root), revision or '',
+                                 'refresh' if refresh else 'verify'],
                                 cwd=trusted, text=True, capture_output=True)
         if result.returncode:
-            raise ValueError(result.stderr.strip() or 'Team-Lock konnte nicht geprüft werden')
+            raise ValueError(result.stderr.strip() or 'Team-Lock konnte nicht verarbeitet werden')
+        return result.stdout.strip()
 
 
-def inspect(state, ready=False):
+def verify_profile_lock(root, base_commit, revision=None):
+    run_profile_resolver(root, base_commit, revision=revision)
+
+
+def inspect(state, ready=False, *, verify_lock=True):
     tools()
     root, branch = repository(state['project'])
     check_imports(root)
@@ -468,7 +476,7 @@ def inspect(state, ready=False):
             raise ValueError('Ungelöste Konflikte: ' + ', '.join(sorted(paths)))
         if pair != target:
             raise ValueError('Zielmetadaten fehlen; partiellen Render prüfen, nicht erneut starten.')
-        if state.get('target_interface') == 3:
+        if verify_lock and state.get('target_interface') == 3:
             verify_profile_lock(root, state['base_commit'], target_head if integrated else None)
         diff_check(root)
         diff_check(root, '--cached')
@@ -481,6 +489,21 @@ def inspect(state, ready=False):
                 status=git(root, 'status', '--porcelain=v1', '--untracked-files=all'))
 
 
+def refresh_profile_lock(state):
+    """Resume only the profile refresh on the recorded, unintegrated update."""
+    report = inspect(state, ready=True, verify_lock=False)
+    if (state.get('target_interface') != 3 or report['phase'] != 'updating'
+            or report['head'] != state['base_commit']):
+        raise ValueError('Lock-Wiederaufnahme benötigt den unveränderten, belegten Updatebranch.')
+    root = Path(state['project'])
+    if git(root, 'status', '--porcelain=v1', '--untracked-files=all', '--', 'workspace.lock'):
+        raise ValueError('workspace.lock wurde seit dem Ausgangscommit geändert; Stand erhalten.')
+    changes = run_profile_resolver(root, state['base_commit'], refresh=True)
+    report = inspect(state, ready=True)
+    report['profile_lock_changes'] = changes.splitlines()
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -491,7 +514,7 @@ def main():
     legacy = commands.add_parser('legacy-base')
     legacy.add_argument('--project', required=True, type=Path)
     legacy.add_argument('--old-commit', required=True)
-    for name in ('inspect', 'review'):
+    for name in ('inspect', 'review', 'refresh-profile-lock'):
         command = commands.add_parser(name)
         command.add_argument('--state', required=True, type=Path)
     args = parser.parse_args()
@@ -501,7 +524,11 @@ def main():
         elif args.command == 'legacy-base':
             result = legacy_basis(args.project, args.old_commit)
         else:
-            result = inspect(json.loads(args.state.read_text()), ready=args.command == 'review')
+            state = json.loads(args.state.read_text())
+            if args.command == 'refresh-profile-lock':
+                result = refresh_profile_lock(state)
+            else:
+                result = inspect(state, ready=args.command == 'review')
         print(json.dumps(result, indent=2, sort_keys=True))
     except (ValueError, OSError, KeyError) as exc:
         parser.exit(1, f'template-update: {exc}\n')

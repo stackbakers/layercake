@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 
@@ -22,6 +23,7 @@ MANAGED = "io.devenv.managed"
 BUILD_PROFILE = "devenv-build"
 OBJECTS = "workspace-objects"
 EXPORTS = "workspace-sources"
+CONTEXTS = "workspace-contexts"
 COMPOSE_PROJECT = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 
@@ -65,6 +67,26 @@ def source_model(item, project):
     return model
 
 
+def context_matches(context, files):
+    try:
+        if context.is_symlink() or not context.is_dir():
+            return False
+        contents = context / "files"
+        if contents.is_symlink() or not contents.is_dir():
+            return False
+        if {entry.relative_to(context) for entry in context.rglob("*")} != {Path("files"), *files}:
+            return False
+        for name, content in files.items():
+            path = context / name
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o644
+                    or info.st_nlink != 1 or path.read_bytes() != content):
+                return False
+    except (FileNotFoundError, PermissionError):
+        return False
+    return True
+
+
 def dotfile_context(stack, contexts):
     manifest, contents = {}, {}
     for target, source in sorted(stack.outputs("dotfiles").items()):
@@ -73,28 +95,31 @@ def dotfile_context(stack, contexts):
         mode = source.stat().st_mode & 0o777
         key = hashlib.sha256(target.encode()).hexdigest()
         manifest[target] = {"sha256": digest, "mode": mode, "file": key}
-        contents[key] = data
+        contents[Path("files", key)] = data
+    contents[Path("files/manifest.json")] = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode()
+    shell = json.dumps(stack.shell, ensure_ascii=False).replace("$", "\\$")
+    contents[Path("Dockerfile")] = (
+        "FROM base\nUSER root\n"
+        "COPY files/ /usr/local/share/devenv/dotfiles/\n"
+        f"ENV SHELL={shell} DEVENV_MULTIPLEXER={stack.multiplexer}\n"
+        "USER dev\n"
+    ).encode()
     settings = (stack.shell, stack.multiplexer, manifest)
     stamp = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+    if contexts.is_symlink():
+        raise ValueError(f"Symlink für Buildkontexte unzulässig: {contexts}")
     context = contexts / f"dotfiles-{stamp}"
-    if not context.exists():
+    if not context_matches(context, contents):
         contexts.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=contexts) as temporary:
             root = Path(temporary) / "dotfiles"
-            root.mkdir()
-            files = root / "files"
-            files.mkdir()
-            for key, data in contents.items():
-                (files / key).write_bytes(data)
-                (files / key).chmod(0o644)
-            write_json(files / "manifest.json", manifest)
-            (files / "manifest.json").chmod(0o644)
-            shell = json.dumps(stack.shell, ensure_ascii=False).replace("$", "\\$")
-            (root / "Dockerfile").write_text(
-                "FROM base\nUSER root\n"
-                "COPY files/ /usr/local/share/devenv/dotfiles/\n"
-                f"ENV SHELL={shell} DEVENV_MULTIPLEXER={stack.multiplexer}\n"
-                "USER dev\n")
+            (root / "files").mkdir(parents=True)
+            for name, content in contents.items():
+                path = root / name
+                path.write_bytes(content)
+                path.chmod(0o644)
+            if context.exists() or context.is_symlink():
+                context.rename(Path(temporary) / "stale")
             root.rename(context)
     return context
 
@@ -184,11 +209,6 @@ def compose_contributions(stack, name, defaults):
     mounts = effective_mounts(stack, ((item, model) for item, model, _ in fragments), defaults)
     return fragments, mounts
 
-
-def validate_profile_compose(stack, app):
-    compose_contributions(stack, "workspace-check", dev_defaults(app)["volumes"])
-
-
 def writable_copy(source, state):
     if state.is_symlink():
         raise ValueError(f"Symlink für schreibbare Layerdaten unzulässig: {state}")
@@ -215,7 +235,7 @@ def literal_mount_value(value):
 
 
 def protect_git_mounts(model, expanded, state):
-    protected_roots = [state / name for name in (OBJECTS, EXPORTS)]
+    protected_roots = [state / name for name in (OBJECTS, EXPORTS, CONTEXTS)]
     for name, settings in model["services"].items():
         volumes = expanded["services"][name].get("volumes", [])
         if len(settings.get("volumes", [])) != len(volumes):
@@ -236,7 +256,7 @@ def protect_git_mounts(model, expanded, state):
                 if protected.is_relative_to(source):
                     mask = target / protected.relative_to(source)
                     if any(Path(other["target"]).is_relative_to(mask) for other in volumes):
-                        raise ValueError(f"{name}: Mountziel liegt im Workspace-Git-Cache: {mask}")
+                        raise ValueError(f"{name}: Mountziel liegt im internen Workspace-Cache: {mask}")
                     masks.append({"type": "tmpfs", "target": path_value(mask), "read_only": True})
         settings["volumes"].extend(masks)
 
@@ -251,14 +271,7 @@ def paths_and_metadata(app):
     return project, variant
 
 
-def compose_model(app, stack, contexts, command, *, team_commit=None):
-    project, variant = paths_and_metadata(app)
-    checkout = hashlib.sha256(os.fsencode(app)).hexdigest()[:16]
-    name = f"{project}-team" if team_commit else f"{project}-{checkout}"
-    profile = hashlib.sha256(repr(stack.profiles[-1].identity).encode()).hexdigest()[:16]
-    image = f"{name}:{team_commit}" if team_commit else f"{name}-dev:{profile}"
-    settings = ({"build": {"args": {"DEV_UID": "1000", "DEV_GID": "1000"}}}
-                if team_commit else prepare.host_settings())
+def compose_inputs(app, stack, contexts, name, variant, settings, image):
     uid_args = settings["build"]["args"]
     defaults = dev_defaults(app)
     root = {"name": name, "services": {"dev": defaults}, "volumes": {"home": {}}}
@@ -283,14 +296,45 @@ def compose_model(app, stack, contexts, command, *, team_commit=None):
     for service in {"dev", *(key for _, model, _ in fragments for key in model.get("services", {}))}:
         services.setdefault(service, {}).setdefault("labels", {})[MANAGED] = "true"
 
-    # Let Compose apply its native merge rules after each fragment's paths were
-    # resolved at that fragment's location. Paths in all fragments are absolute.
+    return [root, *(model for _, model, _ in fragments), {"services": services}]
+
+
+@contextmanager
+def compose_files(command, app, name, contexts, models):
+    # Compose merges fragments after their paths have been resolved at source.
     with tempfile.TemporaryDirectory(dir=contexts) as temporary:
         args = [*command[:2], "--project-directory", str(app), "--project-name", name, "--profile", "*"]
-        for index, model in enumerate([root, *(model for _, model, _ in fragments), {"services": services}]):
+        for index, model in enumerate(models):
             path = Path(temporary) / f"{index}.json"
             write_json(path, model)
             args += ["-f", str(path)]
+        yield args
+
+
+def team_settings():
+    return {"build": {"args": {"DEV_UID": "1000", "DEV_GID": "1000"}}}
+
+
+def validate_profile_compose(stack, app):
+    name, variant = ("workspace-check", "debian")
+    if (app / ".copier-answers.yml").is_file():
+        name, variant = paths_and_metadata(app)
+    with tempfile.TemporaryDirectory(prefix="devenv-compose-check-") as temporary:
+        contexts = Path(temporary)
+        models = compose_inputs(app, stack, contexts, name, variant, team_settings(), "workspace-check:validation")
+        with compose_files(["docker", "compose"], app, name, contexts, models) as args:
+            compose_json(args, "--no-env-resolution")
+
+
+def compose_model(app, stack, contexts, command, *, team_commit=None):
+    project, variant = paths_and_metadata(app)
+    checkout = hashlib.sha256(os.fsencode(app)).hexdigest()[:16]
+    name = f"{project}-team" if team_commit else f"{project}-{checkout}"
+    profile = hashlib.sha256(repr(stack.profiles[-1].identity).encode()).hexdigest()[:16]
+    image = f"{name}:{team_commit}" if team_commit else f"{name}-dev:{profile}"
+    settings = team_settings() if team_commit else prepare.host_settings()
+    models = compose_inputs(app, stack, contexts, name, variant, settings, image)
+    with compose_files(command, app, name, contexts, models) as args:
         result = compose_json(args, "--no-interpolate", "--no-env-resolution")
         if not team_commit:
             expanded = compose_json(args, "--no-env-resolution")
@@ -480,7 +524,7 @@ def run(action, compose):
             stack = resolve(profile, sources)
             if selected:
                 verify_team_ancestry(stack, app)
-            model, name, _ = compose_model(app, stack, local / "workspace-contexts", compose)
+            model, name, _ = compose_model(app, stack, local / CONTEXTS, compose)
             write_json(path, model)
 
         os.environ["COMPOSE_PROJECT_NAME"] = name

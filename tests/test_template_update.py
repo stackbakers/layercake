@@ -134,6 +134,66 @@ class TemplateUpdateTests(unittest.TestCase):
             check.verify_profile_lock(self.project, state['base_commit'], bad_commit)
         self.assertFalse(sentinel.exists())
 
+    def test_resume_refreshes_only_lock_using_saved_checker_and_basis(self):
+        source = self.case / 'resume-source'
+        git(self.case, 'clone', '--quiet', str(self.source), str(source))
+        git(source, 'switch', '-c', 'candidate', 'v1.1.0')
+        sentinel = self.case / 'unreviewed-resume-code'
+        code = f"from pathlib import Path\nPath({str(sentinel)!r}).touch()\n"
+        (source / 'template/.devenv/workspace_runtime.py').write_text(code)
+        (source / 'template/Makefile').write_text(f"$(shell touch {sentinel})\n")
+        commit(source, 'Candidate with unreviewed entry points')
+        git(source, 'tag', 'v1.3.0')
+
+        self.project = self.case / 'resume-project'
+        release.create_output('generate', str(source), 'v1.0.0', 'sample', self.project)
+        layer = self.case / 'shared-layer'
+        layer.mkdir()
+        git(layer, 'init', '-q', '-b', 'main')
+        (layer / 'layer.yaml').write_text('version: 1\n')
+        commit(layer, 'Initial layer')
+        profile = self.project / 'workspace.yaml'
+        data = yaml.safe_load(profile.read_text())
+        data['layers'] = [{'id': 'team', 'source': str(layer), 'branch': 'main'}]
+        profile.write_text(yaml.safe_dump(data))
+        subprocess.run([sys.executable, '.devenv/prepare.py', 'update-team'], cwd=self.project,
+                       check=True, capture_output=True)
+        lock = self.project / 'workspace.lock'
+        before = lock.read_bytes()
+        commit(self.project, 'App team lock')
+        (layer / 'marker').write_text('new lock')
+        commit(layer, 'Next layer')
+        expected = git(layer, 'rev-parse', 'HEAD')
+        state = self.plan('v1.3.0')
+        state_file = self.case / 'update.json'
+        state_file.write_text(json.dumps(state))
+        checker = self.case / 'trusted-check-update.py'
+        shutil.copyfile(self.project / CHECK, checker)
+
+        unreachable = layer.with_name('unreachable')
+        layer.rename(unreachable)
+        git(self.project, 'switch', '-c', state['update_branch'], state['base_commit'])
+        result = subprocess.run([sys.executable, 'infra/template-update.py', '--ref', state['target_commit']],
+                                cwd=self.project, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(layer), result.stderr)
+        self.assertEqual(check.inspect(state)['metadata_state'], 'target')
+        self.assertEqual(lock.read_bytes(), before)
+        self.assertFalse(sentinel.exists())
+
+        unreachable.rename(layer)
+        pending = [sys.executable, str(checker), 'refresh-profile-lock', '--state', str(state_file)]
+        result = subprocess.run(pending, cwd=self.project, check=True, capture_output=True, text=True)
+        self.assertIn(expected, ' '.join(json.loads(result.stdout)['profile_lock_changes']))
+        self.assertEqual(json.loads(lock.read_bytes())['layers']['team']['commit'], expected)
+        self.assertEqual(git(self.project, 'rev-parse', 'HEAD'), state['base_commit'])
+        self.assertFalse(sentinel.exists())
+        self.assertEqual(check.inspect(state, ready=True)['phase'], 'updating')
+        refusal = subprocess.run(pending, cwd=self.project, capture_output=True, text=True)
+        self.assertNotEqual(refusal.returncode, 0)
+        self.assertIn('Stand erhalten', refusal.stderr)
+        self.assertFalse(sentinel.exists())
+
     def test_legacy_mapping_guard_preserves_security_image_home_and_secret_sources(self):
         with tempfile.TemporaryDirectory() as directory:
             legacy=Path(directory)/'legacy';legacy.mkdir();git(legacy,'init','-q','-b','main')

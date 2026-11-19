@@ -1,7 +1,9 @@
 """Resolve and update real local Git graphs with portable profile locks."""
 
+import errno
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -66,7 +68,57 @@ class WorkspaceHomeTests(unittest.TestCase):
             self.assertEqual((home / ".mode").stat().st_mode & 0o777, 0o600)
             self.assertEqual((home / ".foreign").read_text(), "unmanaged")
             self.assertEqual(unreadable.stat().st_mode & 0o777, 0)
-            self.assertEqual(json.loads((home / ".devenv-dotfiles.json").read_text()), {})
+            state = json.loads((home / ".devenv-dotfiles.json").read_text())
+            self.assertEqual(state["files"], {})
+
+
+    def test_switching_between_file_and_directory_keeps_unmanaged_data(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, home = root / "source", root / "home"
+            source.mkdir()
+            home.mkdir()
+            (source / "payload").write_text("new")
+            declared = {"sha256": hashlib.sha256(b"new").hexdigest(), "mode": 0o644, "file": "payload"}
+            with patch.object(activate_home, "DOTFILES", source):
+                activate_home.activate(home, {".tool": declared})
+                activate_home.activate(home, {".tool/nested/config": declared})
+                self.assertEqual((home / ".tool/nested/config").read_text(), "new")
+                activate_home.activate(home, {".tool": declared})
+                self.assertEqual((home / ".tool").read_text(), "new")
+                activate_home.activate(home, {".tool/config": declared})
+                (home / ".tool/personal").write_text("keep")
+                logs = io.StringIO()
+                with patch("sys.stderr", logs):
+                    activate_home.activate(home, {".tool": declared})
+                self.assertEqual((home / ".tool/personal").read_text(), "keep")
+                self.assertFalse((home / ".tool/config").exists())
+                self.assertIn(str(home / ".tool"), logs.getvalue())
+
+    def test_permission_conflict_during_lstat_does_not_block_other_targets(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, home = root / "source", root / "home"
+            source.mkdir()
+            home.mkdir()
+            (source / "payload").write_text("payload")
+            declared = {"sha256": hashlib.sha256(b"payload").hexdigest(), "mode": 0o644, "file": "payload"}
+            blocked = home / ".blocked/config"
+            lstat = Path.lstat
+
+            def no_search(path):
+                if path == blocked:
+                    raise PermissionError(errno.EACCES, "test directory")
+                return lstat(path)
+
+            with patch.object(activate_home, "DOTFILES", source):
+                activate_home.activate(home, {".blocked/config": declared})
+                logs = io.StringIO()
+                with patch.object(Path, "lstat", no_search), patch("sys.stderr", logs):
+                    activate_home.activate(home, {".independent": declared})
+                self.assertIn(str(blocked), logs.getvalue())
+                self.assertEqual(blocked.read_text(), "payload")
+                self.assertEqual((home / ".independent").read_text(), "payload")
 
 
 class WorkspaceProfileTests(unittest.TestCase):
@@ -148,6 +200,55 @@ class WorkspaceProfileTests(unittest.TestCase):
         runtime.update_workspace(app)
         self.assertEqual(self.lock(app)["layers"]["compose"]["commit"], pin)
 
+    def test_update_and_release_reject_removed_compose_dependency(self):
+        app, layer = self.repo("app-with-services"), self.repo("services-layer")
+        (app / ".copier-answers.yml").write_text("project_name: chained\nvariant: debian\n")
+        (app / "compose.yaml").write_text("services:\n  dev:\n    depends_on: [support]\n")
+        manifest(app / "workspace.yaml",
+                 layers=[{"id": "services", "source": str(layer), "branch": "main"}],
+                 contributes={"compose": "compose.yaml"})
+        manifest(layer / "layer.yaml", contributes={"compose": "compose.yaml"})
+        extension = layer / "compose.yaml"
+        extension.write_text("services:\n  support:\n    image: alpine\n")
+        commit(layer, "Support service")
+        runtime.update_workspace(app)
+        lock = app / "workspace.lock"
+        original = lock.read_bytes()
+        commit(app, "App requiring the support service")
+        runtime.project_release(app, str(self.root / "valid-release"))
+        extension.write_text("services:\n  replacement:\n    image: alpine\n")
+        missing = commit(layer, "Remove the support service")
+        with self.assertRaisesRegex(ValueError, "undefined service .*support"):
+            runtime.update_workspace(app)
+        self.assertEqual(lock.read_bytes(), original)
+
+        invalid = self.lock(app)
+        invalid["layers"]["services"]["commit"] = missing
+        lock.write_text(json.dumps(invalid))
+        commit(app, "Fixture with an invalid composed dependency")
+        failed = self.root / "rejected-release"
+        with self.assertRaisesRegex(ValueError, "undefined service .*support"):
+            runtime.project_release(app, str(failed))
+        self.assertFalse(failed.exists())
+
+    def test_dotfile_context_replaces_stale_or_injected_files(self):
+        source = self.root / "versioned-content"
+        source.write_text("pinned")
+        stack = profiles.Stack()
+        stack.add(profiles.Contribution("dotfiles", profiles.Origin(str(self.root)),
+                                        self.root, None, None, None, {}, {".tool": source}))
+        contexts = self.root / "contexts"
+        compiled = runtime.dotfile_context(stack, contexts)
+        known = (compiled / "Dockerfile").read_bytes()
+        (compiled / "Dockerfile").write_text("FROM stale")
+        (compiled / "files/extra").write_text("injected")
+        target = compiled / "files" / hashlib.sha256(b".tool").hexdigest()
+        target.write_text("different")
+        self.assertEqual(runtime.dotfile_context(stack, contexts), compiled)
+        self.assertEqual((compiled / "Dockerfile").read_bytes(), known)
+        self.assertEqual(target.read_text(), "pinned")
+        self.assertFalse((compiled / "files/extra").exists())
+
     def test_compose_build_args_allow_list_and_key_only_entries(self):
         options = {"args": ["EXPLICIT=value", "HOST_VALUE", "DEV_UID=1"],
                    "additional_contexts": ["assets=/some/path"]}
@@ -182,7 +283,7 @@ class WorkspaceProfileTests(unittest.TestCase):
             runtime.writable_copy(export, state / "workspace-writable")
         self.assertEqual(mounts[2]["source"], str(export))
         hidden = {mount["target"] for mount in mounts if mount["type"] == "tmpfs"}
-        self.assertEqual(hidden, {f"/workspace/.local/{name}" for name in (runtime.EXPORTS, runtime.OBJECTS)})
+        self.assertEqual(hidden, {f"/workspace/.local/{name}" for name in (runtime.EXPORTS, runtime.OBJECTS, runtime.CONTEXTS)})
 
     def test_forks_with_two_manifests_at_the_same_commit_use_the_right_directory(self):
         parent = self.repo("private configurations")

@@ -454,6 +454,9 @@ def profile_family(fixture):
     commit(organization, "Organizational build and mount")
     app = fixture.generate("team-app", profile=organization)
     make_marker(app, "team-head", "team-marker")
+    profile = read_profile(app / "workspace.yaml")
+    profile["contributes"]["dotfiles"] = {".team-proof": "./marker"}
+    (app / "workspace.yaml").write_text(yaml.safe_dump(profile))
     with (app / "Dockerfile").open("a") as dockerfile:
         dockerfile.write("USER root\nRUN apt-get update && apt-get install -y --no-install-recommends "
                          "x11-utils && rm -rf /var/lib/apt/lists/*\nUSER dev\n")
@@ -473,7 +476,8 @@ def profile_family(fixture):
     (laptop / "mount/marker").write_text("laptop-mount\n")
     parent = {"source": "..", "branch": "main"}
     manifest(laptop / "workspace.yaml", parent=parent,
-             contributes={"dockerfile": "Dockerfile", "mounts": {"/laptop": "./mount"}})
+             contributes={"dockerfile": "Dockerfile", "mounts": {"/laptop": "./mount"},
+                          "dotfiles": {".topology": "./marker"}})
     debug = developer / "debug"
     make_marker(debug, "debug", "debug-marker")
     with (debug / "Dockerfile").open("a") as dockerfile:
@@ -493,6 +497,8 @@ def profile_family(fixture):
              contributes={"dockerfile": "Dockerfile", "compose": "compose.yaml",
                           "mounts": {"/debug": "./mount"},
                           "dotfiles": {".debug-marker": "./dotfiles/marker",
+                                       ".topology/config": "./dotfiles/marker",
+                                       ".debug-protected/config": "./dotfiles/marker",
                                        **{f".debug-{name}": f"./dotfiles/{name}"
                                           for name in ("keep", "edit", "mode", "unreadable")}}})
     for profile in (laptop, debug):
@@ -597,6 +603,7 @@ def lifecycle(fixture, host, agent_env, fingerprint):
           "Schreibbarer Mount wurde checkoutübergreifend geteilt")
     check(dev(anna, "cat", "/laptop/marker") == "laptop-mount", "Laptop-Mount fehlt")
     check(dev(anna, "cat", "/usr/local/share/devenv/laptop-marker") == "laptop", "Laptop-Toolchain fehlt")
+    check(dev(anna, "cat", "/home/dev/.topology") == "laptop", "Datei vor Profilwechsel fehlt")
     ports = [dynamic_port(path, "team-http") for path in (anna, ben)]
     check(ports[0] != ports[1], "Dynamische Hostports sind nicht checkoutbezogen")
     for port in ports:
@@ -609,11 +616,19 @@ def lifecycle(fixture, host, agent_env, fingerprint):
     make(anna, "editor")
     check(dev(anna, "cat", "/debug/marker") == "debug-mount", "Debug-Mount fehlt")
     check(dev(anna, "cat", "/usr/local/share/devenv/debug-marker") == "debug", "Debug-Toolchain fehlt")
-    debug_image = read_profile(anna / ".local/compose.json")["services"]["dev"]["image"]
+    debug_service = read_profile(anna / ".local/compose.json")["services"]["dev"]
+    debug_image = debug_service["image"]
+    cache = Path(debug_service["build"]["context"]) / "files"
+    debug_payload = cache / hashlib.sha256(b".debug-marker").hexdigest()
+    debug_payload.write_text("STALE-CONTEXT\n")
+    make(anna, "build")
+    dev(anna, "sh", "-ec", "test ! -w /workspace/.local/workspace-contexts")
     check(command("docker", "run", "--rm", debug_image, "cat", "/home/dev/.debug-marker") ==
           "PRIVATE-DOTFILE-DEBUG", "Debug-Dotfile im Image stammt vom falschen Manifestort")
     check(dev(anna, "cat", "/home/dev/.debug-marker") == "PRIVATE-DOTFILE-DEBUG",
           "Debug-Dotfile im bestehenden Home fehlt")
+    check(dev(anna, "cat", "/home/dev/.topology/config") == "PRIVATE-DOTFILE-DEBUG",
+          "Profilwechsel konnte Datei nicht durch Verzeichnis ersetzen")
     check(dev(anna, "/usr/local/libexec/devenv/editor-shell", "-c", "echo $ZSH_VERSION"),
           "Editor nutzt die falsche Shell")
     dev(anna, "sh", "-ec", "test ! -e /laptop && test ! -e /usr/local/share/devenv/laptop-marker")
@@ -634,7 +649,8 @@ def lifecycle(fixture, host, agent_env, fingerprint):
           "Schreibbarer Compose-Mount hat gesperrten Debug-Stand verändert")
     debug_port = dynamic_port(anna, "debug-http")
     expect_service(host, debug_port, "debug-persistent")
-    dev(anna, "sh", "-ec", 'echo edited > ~/.debug-edit; chmod 0600 ~/.debug-mode; chmod 000 ~/.debug-unreadable')
+    dev(anna, "sh", "-ec", 'echo edited > ~/.debug-edit; chmod 0600 ~/.debug-mode; '
+        'chmod 000 ~/.debug-unreadable ~/.debug-protected')
     selected(anna, laptop)
     make(anna, "up")
     old_service = command("docker", "ps", "-aq", "--filter",
@@ -648,11 +664,15 @@ def lifecycle(fixture, host, agent_env, fingerprint):
     else:
         raise RuntimeError("Abgewählter Debug-Dienst hat seinen Port nicht freigegeben")
     log = compose(anna, "logs", "dev")
-    check(all(name in log for name in (".debug-edit", ".debug-mode", ".debug-unreadable")),
+    check(all(name in log for name in (".debug-edit", ".debug-mode", ".debug-unreadable",
+                                      ".debug-protected/config")),
           "Konfliktmeldungen für geänderte Dotfiles fehlen")
     dev(anna, "sh", "-ec", 'test ! -e ~/.debug-keep && test "$(cat ~/.debug-edit)" = edited && '
         'test "$(stat -c %a ~/.debug-mode)" = 600 && test "$(cat ~/.debug-mode)" = PRIVATE-DOTFILE-mode && '
-        'test "$(stat -c %a ~/.debug-unreadable)" = 0')
+        'test "$(stat -c %a ~/.debug-unreadable)" = 0 && '
+        'test "$(stat -c %a ~/.debug-protected)" = 0')
+    check(dev(anna, "cat", "/home/dev/.topology") == "laptop",
+          "Profilwechsel konnte verwaltetes Verzeichnis nicht durch Datei ersetzen")
     selected(anna, customer)
     make(anna, "up")
     expect_service(host, dynamic_port(anna, "debug-http"), "debug-persistent")
@@ -682,7 +702,11 @@ def lifecycle(fixture, host, agent_env, fingerprint):
     common_build(ci, "team-head", revision, "team-marker")
     project_release(ci, fixture.root / "ci-release", revision, "team-head")
     (anna / "marker").write_text("UNCOMMITTED-TEAM-MARKER\n")
-    common_build(anna, "team-head", revision, "team-marker")
+    active_context = Path(read_profile(anna / ".local/compose.json")["services"]["dev"]["build"]["context"])
+    (active_context / "files" / hashlib.sha256(b".team-proof").hexdigest()).write_text("STALE-CONTEXT\n")
+    team_image = common_build(anna, "team-head", revision, "team-marker")
+    check(command("docker", "run", "--rm", team_image, "cat", "/home/dev/.team-proof") == "team-head",
+          "Teamimage verwendet lokalen Buildkontext statt gepinntes Dotfile")
     project_release(anna, fixture.root / "anna-release", revision, "team-head")
     (anna / "marker").write_text("team-head\n")
     app_clean(anna, revision)
