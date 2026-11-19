@@ -420,6 +420,88 @@ class WorkspaceProfileTests(unittest.TestCase):
                                         app, None, None, consumer, {}, {}))
         runtime.validate_profile_compose(stack, app)
 
+    def test_nested_include_keeps_native_scope_and_command_merge(self):
+        app, layer = self.repo("app"), self.repo("layer")
+        nested = layer / "outer/deep"
+        nested.mkdir(parents=True)
+        scoped = 'right $TOKEN "with quotes"'
+        app_value = "application-overrides-include"
+        implicit_app_value = "implicit-application-value"
+        (app / ".copier-answers.yml").write_text("project_name: scopes\nvariant: debian\n")
+        (app / ".env").write_text(
+            f"WORKSPACE_OVERRIDE={app_value}\nWORKSPACE_IMPLICIT_APP={implicit_app_value}\n")
+        (nested / "scope.env").write_text(
+            f"WORKSPACE_INCLUDED='{scoped}'\nWORKSPACE_OVERRIDE=include\nWORKSPACE_REQUIRED=required-value\n"
+            "WORKSPACE_IMPLICIT_INCLUDE=implicit-include-value\nWORKSPACE_IMPLICIT_EMPTY=\n")
+        fields = {
+            "image": "alpine",
+            "environment": {
+                "INCLUDED": "${WORKSPACE_INCLUDED:-wrong}",
+                "OVERRIDE": "${WORKSPACE_OVERRIDE:-wrong}",
+                "REQUIRED": "${WORKSPACE_REQUIRED:?private sentinel}",
+                "WORKSPACE_IMPLICIT_APP": None,
+                "WORKSPACE_IMPLICIT_INCLUDE": None,
+                "WORKSPACE_IMPLICIT_EMPTY": None,
+            },
+            "build": {"args": {"VALUE": "${WORKSPACE_INCLUDED:-wrong}",
+                               "OVERRIDE": "${WORKSPACE_OVERRIDE:-wrong}"}},
+            "command": ["echo", "${WORKSPACE_INCLUDED:-wrong}"],
+            "entrypoint": ["${WORKSPACE_INCLUDED:-wrong}"],
+        }
+        (nested / "compose.yaml").write_text(yaml.safe_dump({"services": {"aux": fields, "reset": fields}}))
+        (nested.parent / "compose.yaml").write_text(yaml.safe_dump({
+            "include": [{"path": "./deep/compose.yaml", "env_file": "./deep/scope.env"}],
+        }))
+        (nested / "direct.yaml").write_text(yaml.safe_dump({"services": {"direct": {
+            "image": "alpine", "environment": ["WORKSPACE_IMPLICIT_INCLUDE", "WORKSPACE_IMPLICIT_EMPTY"],
+        }}}))
+        entry = layer / "compose.yaml"
+        entry.write_text(yaml.safe_dump({"include": [
+            "./outer/compose.yaml",
+            {"path": "./outer/deep/direct.yaml", "env_file": "./outer/deep/scope.env"},
+        ]}))
+        override = app / "compose.yaml"
+        override.write_text(yaml.safe_dump({"services": {
+            "aux": {"labels": {"merge-canary": "active"}},
+            "reset": {"command": None, "entrypoint": []},
+        }}))
+        stack = profiles.Stack()
+        origin = profiles.Origin(str(app))
+        stack.profiles.append(origin)
+        stack.add(profiles.Contribution("included", profiles.Origin(str(layer)), layer, None, None, entry, {}, {}))
+        stack.add(profiles.Contribution("override", origin, app, None, None, override, {}, {}))
+        contexts = app / ".local" / runtime.CONTEXTS
+        contexts.parent.mkdir()
+        error_output = io.StringIO()
+        with patch("sys.stderr", error_output):
+            model, name, _ = runtime.compose_model(app, stack, contexts, ["docker", "compose"])
+        self.assertNotIn("private sentinel", error_output.getvalue())
+        ready = app / ".local/compose.json"
+        profiles.write_json(ready, model)
+        self.assertNotIn(app_value, ready.read_text())
+        self.assertNotIn(implicit_app_value, ready.read_text())
+
+        command = ["docker", "compose", "--project-directory", str(app), "--project-name", name]
+        native_command = ["docker", "compose", "--project-directory", str(layer), "--project-name", name,
+                          "--env-file", str(app / ".env"), "-f", str(entry)]
+        native = runtime.compose_json(native_command, "--no-env-resolution", app=app,
+                                      workdir=layer)["services"]["aux"]
+        effective = runtime.compose_json([*command, "-f", str(ready)], "--no-env-resolution", app=app)["services"]
+        actual = effective["aux"]
+        for field in ("environment", "command", "entrypoint"):
+            self.assertEqual(actual[field], native[field])
+        self.assertEqual(actual["build"]["args"], native["build"]["args"])
+        self.assertEqual(actual["environment"]["INCLUDED"].replace("$$", "$"), scoped)
+        self.assertEqual(actual["environment"]["OVERRIDE"], app_value)
+        self.assertEqual(actual["environment"]["REQUIRED"], "required-value")
+        self.assertEqual(actual["environment"]["WORKSPACE_IMPLICIT_APP"], implicit_app_value)
+        direct = effective["direct"]["environment"]
+        self.assertEqual(direct["WORKSPACE_IMPLICIT_INCLUDE"], "implicit-include-value")
+        self.assertEqual(direct["WORKSPACE_IMPLICIT_EMPTY"], "")
+        self.assertEqual(actual["labels"]["merge-canary"], "active")
+        self.assertIsNone(effective["reset"]["command"])
+        self.assertEqual(effective["reset"]["entrypoint"], [])
+
     def test_dotfile_context_replaces_stale_or_injected_files(self):
         source = self.root / "versioned-content"
         source.write_text("pinned")

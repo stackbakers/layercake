@@ -464,17 +464,37 @@ def profile_family(fixture):
     (app / "service/index.html").write_text("team-service")
     context = app / "aux-context"
     context.mkdir()
-    (context / "Dockerfile").write_text("FROM alpine:3.22\nCOPY marker /built-from\n")
+    auxiliary_dockerfile = (
+        "FROM alpine:3.22\nCOPY marker /built-from\n"
+        "ARG INCLUDE_SCOPE\nRUN printf '%s\\n' \"$INCLUDE_SCOPE\" > /build-scoped\n"
+    )
+    (context / "Dockerfile").write_text(auxiliary_dockerfile)
     (context / "marker").write_text("aux-fallback\n")
-    (app / "compose.yaml").write_text(yaml.safe_dump({"services": {
-        "team-http": team_service(),
-        "aux": {
-            "build": {"context": "${DEVENV_ACCEPTANCE_AUX_CONTEXT:-./aux-context}"},
-            "command": ["sleep", "infinity"],
-            "volumes": ["${DEVENV_ACCEPTANCE_DATA_DIR:-./service}:/live:ro"],
+    nested = app / "auxiliary/nested"
+    nested.mkdir(parents=True)
+    (nested / "scope.env").write_text(
+        "DEVENV_ACCEPTANCE_INCLUDE_ONLY='include $TOKEN \"quoted\"'\n"
+        "DEVENV_ACCEPTANCE_INCLUDE_OVERRIDE=include-override\n"
+        "DEVENV_ACCEPTANCE_INCLUDE_SHELL=/bin/sh\n")
+    (nested / "compose.yaml").write_text(yaml.safe_dump({"services": {"aux": {
+        "build": {"context": "${DEVENV_ACCEPTANCE_AUX_CONTEXT:-../../aux-context}",
+                  "args": {"INCLUDE_SCOPE": "${DEVENV_ACCEPTANCE_INCLUDE_ONLY:-wrong}"}},
+        "entrypoint": ["${DEVENV_ACCEPTANCE_INCLUDE_SHELL:-/invalid-shell}", "-ec",
+                       "printf '%s\\n' \"$$0\" > /command-scoped; exec sleep infinity"],
+        "command": ["${DEVENV_ACCEPTANCE_INCLUDE_ONLY:-wrong}"],
+        "environment": {
+            "INCLUDE_SCOPE": "${DEVENV_ACCEPTANCE_INCLUDE_ONLY:-wrong}",
+            "INCLUDE_OVERRIDE": "${DEVENV_ACCEPTANCE_INCLUDE_OVERRIDE:-wrong}",
         },
-        "dev": {"volumes": ["${PWD}:/app-bind:ro"], "environment": {
-            "ACCEPTANCE_LITERAL": "${DEVENV_ACCEPTANCE_LITERAL:-$$DEFAULT}"}}}
+        "volumes": ["${DEVENV_ACCEPTANCE_DATA_DIR:-../../service}:/live:ro"],
+    }}}))
+    (nested.parent / "compose.yaml").write_text(yaml.safe_dump(
+        {"include": [{"path": "./nested/compose.yaml", "env_file": "./nested/scope.env"}]}))
+    (app / "compose.yaml").write_text(yaml.safe_dump({
+        "include": ["./auxiliary/compose.yaml"],
+        "services": {"team-http": team_service(),
+                     "dev": {"volumes": ["${PWD}:/app-bind:ro"], "environment": {
+                         "ACCEPTANCE_LITERAL": "${DEVENV_ACCEPTANCE_LITERAL:-$$DEFAULT}"}}},
     }))
     app_commit = commit(app, "Team toolchain and HTTP service")
     developer = fixture.generate("anna", profile=app, roots=organization)
@@ -603,13 +623,14 @@ def lifecycle(fixture, host, agent_env, fingerprint):
     (alternate / "index.html").write_text("anna-dynamic-service")
     auxiliary_context = anna / ".local" / 'aux $build "context"'
     auxiliary_context.mkdir()
-    (auxiliary_context / "Dockerfile").write_text("FROM alpine:3.22\nCOPY marker /built-from\n")
+    shutil.copyfile(app / "aux-context/Dockerfile", auxiliary_context / "Dockerfile")
     (auxiliary_context / "marker").write_text("aux-absolute\n")
     literal = 'literal $TOKEN with "quotes"'
     (anna / ".env").write_text(
         f"DEVENV_ACCEPTANCE_DATA_DIR='{alternate}'\n"
         f"DEVENV_ACCEPTANCE_AUX_CONTEXT='{auxiliary_context}'\n"
-        f"DEVENV_ACCEPTANCE_LITERAL='{literal}'\n")
+        f"DEVENV_ACCEPTANCE_LITERAL='{literal}'\n"
+        "DEVENV_ACCEPTANCE_INCLUDE_OVERRIDE=app-override\n")
     make(anna, "config")
     make(anna, "up")
     check(dev(anna, "cat", "/app-bind/marker") == "team-head", "Dynamischer PWD-Bind fehlt")
@@ -619,6 +640,18 @@ def lifecycle(fixture, host, agent_env, fingerprint):
           "aux-absolute\nanna-dynamic-service", "Absoluter Buildkontext oder Bind des Zusatzdiensts fehlt")
     check(compose(ben, "exec", "-T", "aux", "cat", "/built-from", "/live/index.html") ==
           "aux-fallback\nteam-service", "Relativer Buildkontext oder Bind des Zusatzdiensts fehlt")
+    scoped = 'include $TOKEN "quoted"'
+    for path, override in ((anna, "app-override"), (ben, "include-override")):
+        variables = compose(path, "exec", "-T", "aux", "printenv", "INCLUDE_SCOPE", "INCLUDE_OVERRIDE")
+        check(variables == f"{scoped}\n{override}", "Include- und App-Interpolationsumgebung wurden vermischt")
+        values = compose(path, "exec", "-T", "aux", "cat", "/build-scoped", "/command-scoped")
+        check(values == f"{scoped}\n{scoped}", "Build-Argument oder Startkommando verlor Include-Umgebung")
+        config = path / ".local/compose.json"
+        check(config.stat().st_mode & 0o777 == 0o600, "Erzeugte Compose-Konfiguration ist nicht privat")
+        check(git(path, "check-ignore", ".local/compose.json") == ".local/compose.json",
+              "Erzeugte Compose-Konfiguration wird von Git berücksichtigt")
+        check(".local" in (path / ".dockerignore").read_text().splitlines(),
+              "Build-Kontext schließt die lokale Compose-Konfiguration nicht aus")
     models = [read_profile(path / ".local/compose.json") for path in (anna, ben)]
     check(models[0]["name"] != models[1]["name"], "Checkouts teilen Compose-Projektnamen")
     ben_id = compose(ben, "ps", "-q", "dev")

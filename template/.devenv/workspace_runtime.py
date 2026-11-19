@@ -27,10 +27,10 @@ CONTEXTS = "workspace-contexts"
 COMPOSE_PROJECT = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 
-def compose_config(command, *options, app):
+def compose_config(command, *options, app, workdir=None):
     environment = git_environment()
     environment["PWD"] = str(app)
-    result = subprocess.run([*command, "config", *options], cwd=app, env=environment,
+    result = subprocess.run([*command, "config", *options], cwd=workdir or app, env=environment,
                             text=True, capture_output=True)
     if result.returncode:
         error = result.stderr.strip()
@@ -44,15 +44,15 @@ def compose_config(command, *options, app):
     return result.stdout
 
 
-def compose_json(command, *options, app):
-    return json.loads(compose_config(command, "--format", "json", *options, app=app))
+def compose_json(command, *options, app, workdir=None):
+    return json.loads(compose_config(command, "--format", "json", *options, app=app, workdir=workdir))
 
 
 def path_value(path):
     return str(path).replace("$", "$$")
 
 
-def resolved_fragment(command, options, declared, app):
+def resolved_fragment(command, options, declared, app, workdir):
     # The Compose serializer drops unused resources. Reference them during
     # this fragment's parse, since a later fragment may be their actual user.
     references = {}
@@ -63,7 +63,7 @@ def resolved_fragment(command, options, declared, app):
             references[kind] = [{"source": key, "target": f"/{kind}/{index}"}
                                 for index, key in enumerate(declared[kind])]
     if not references:
-        return compose_json(command, *options, app=app)
+        return compose_json(command, *options, app=app, workdir=workdir)
     for volume in references.get("volumes", []):
         volume["type"] = "volume"
     service = "devenv-resource-references"
@@ -72,9 +72,79 @@ def resolved_fragment(command, options, declared, app):
     with tempfile.TemporaryDirectory(prefix="devenv-compose-resources-") as temporary:
         path = Path(temporary) / "references.json"
         write_json(path, {"services": {service: {"image": "scratch", **references}}})
-        model = compose_json([*command, "-f", str(path)], *options, app=app)
+        model = compose_json([*command, "-f", str(path)], *options, app=app, workdir=workdir)
     del model["services"][service]
     return model
+
+
+def interpolation_candidates(native, declared, *, implicit_keys=False):
+    if isinstance(native, dict) and isinstance(declared, dict):
+        entries = ((key, value) for key, value in declared.items() if key in native)
+    elif isinstance(native, list) and isinstance(declared, list) and len(native) == len(declared):
+        entries = enumerate(declared)
+    else:
+        return
+    for key, original in entries:
+        resolved = native[key]
+        if isinstance(original, str) and "$" in original and isinstance(resolved, str):
+            yield native, key, original, original
+        elif (implicit_keys and original is None and isinstance(resolved, str)
+              and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key)):
+            # Compose distinguishes an absent environment key from an
+            # explicitly set empty value. Require the key, without treating
+            # the empty string as missing, when proving equivalence.
+            yield native, key, None, f"${{{key}?}}"
+        else:
+            yield from interpolation_candidates(resolved, original)
+
+
+def application_interpolation(expressions, project, app):
+    if not expressions:
+        return {}
+    with tempfile.TemporaryDirectory(prefix="devenv-compose-interpolation-") as temporary:
+        path = Path(temporary) / "expressions.json"
+        command = ["docker", "compose", "--project-directory", str(app), "--project-name", project, "-f", str(path)]
+
+        def evaluate(entries):
+            labels = {str(index): expression for index, expression in enumerate(entries)}
+            write_json(path, {"services": {"probe": {"image": "scratch", "labels": labels}}})
+            try:
+                model = compose_json(command, "--no-env-resolution", "--no-normalize", app=app)
+            except ValueError:
+                # An expression required only in the include can fail in
+                # the app scope. Preserve the native value and let other
+                # expressions still qualify for deferral.
+                if len(entries) == 1:
+                    return {}
+                middle = len(entries) // 2
+                return {**evaluate(entries[:middle]), **evaluate(entries[middle:])}
+            return {expression: model["services"]["probe"]["labels"][key] for key, expression in labels.items()}
+
+        return evaluate(expressions)
+
+
+def retain_scoped_values(model, declared, project, app):
+    candidates = []
+    for name, service in model.get("services", {}).items():
+        original = declared["services"][name]
+        # An implicit null from the serializer must not override an earlier
+        # command. An explicit null or empty command is part of the fragment.
+        for key in ("command", "entrypoint"):
+            if service.get(key) is None and key not in original:
+                service.pop(key, None)
+        for key in ("environment", "command", "entrypoint"):
+            candidates.extend(interpolation_candidates(service.get(key), original.get(key),
+                                                       implicit_keys=key == "environment"))
+        native_args = (service.get("build") or {}).get("args")
+        original_args = (original.get("build") or {}).get("args")
+        candidates.extend(interpolation_candidates(native_args, original_args))
+    expressions = list(dict.fromkeys(expression for _, _, _, expression in candidates))
+    application_values = application_interpolation(expressions, project, app)
+    # Native Compose has already resolved the include's scope and escaped
+    # literals for re-parsing. Defer again only if the app would agree.
+    for values, key, original, expression in candidates:
+        if application_values.get(expression) == values[key]:
+            values[key] = original
 
 
 def source_model(item, project, app):
@@ -83,32 +153,23 @@ def source_model(item, project, app):
                str(path.parent), "--profile", "*", "-f", str(path)]
     # Resolve paths at their fragment, with the same interpolation inputs
     # as the merged application. A layer's own .env is not the app .env.
-    if not os.environ.get("COMPOSE_ENV_FILES"):
+    configured_env = os.environ.get("COMPOSE_ENV_FILES")
+    if configured_env:
+        for filename in configured_env.split(","):
+            command += ["--env-file", str(app / filename)]
+    else:
         dotenv = app / ".env"
         disabled = os.environ.get("COMPOSE_DISABLE_ENV_FILE", "").lower() in ("1", "t", "true")
         command += ["--env-file", str(dotenv) if dotenv.is_file() and not disabled else os.devnull]
     options = ("--no-consistency", "--no-env-resolution", "--no-normalize")
     try:
-        declared = compose_json(command, *options, "--no-interpolate", "--no-path-resolution", app=app)
-        model = resolved_fragment(command, options, declared, app)
+        declared = compose_json(command, *options, "--no-interpolate", "--no-path-resolution",
+                                app=app, workdir=path.parent)
+        model = resolved_fragment(command, options, declared, app, path.parent)
     except ValueError as error:
         raise ValueError(f"{item.origin}: {path}: {error}") from None
     model.pop("name", None)
-    # Native Compose resolves every path in the fragment after interpolation
-    # and escapes literal dollars for re-parsing. Keep runtime environment
-    # and build arguments deferred rather than writing their values to disk.
-    for name, service in model.get("services", {}).items():
-        original = declared["services"][name]
-        # Compose emits implicit null commands. Preserve their absence so that
-        # a fragment without a command cannot reset an earlier entry point.
-        for key in ("environment", "command", "entrypoint"):
-            if key in original:
-                service[key] = original[key]
-            else:
-                service.pop(key, None)
-        build = original.get("build") or {}
-        if "args" in build:
-            service["build"]["args"] = build["args"]
+    retain_scoped_values(model, declared, project, app)
     return model
 
 
@@ -566,6 +627,7 @@ def run(action, compose):
                 verify_team_ancestry(stack, app)
             model, name, _ = compose_model(app, stack, local / CONTEXTS, compose)
             write_json(path, model)
+            path.chmod(0o600)
 
         os.environ["COMPOSE_PROJECT_NAME"] = name
         actions = {
