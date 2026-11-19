@@ -25,18 +25,24 @@ Identitäten zu. Für Builds mit privatem Git-Checkout gibst du in Compose
 ausdrücklich `build.ssh: [default]` an und nutzt im Dockerfile einen
 BuildKit-SSH-Mount.
 
-Für X11 oder XWayland müssen der lokale Display-Socket und ein für den Nutzer
-lesbares Xauthority-Cookie verfügbar sein. Installiere dafür `xauth` auf dem
-Host. Der Helfer speichert die Cookie-Kopie in einem privaten Verzeichnis
+Für grafische Anwendungen unter X11 oder XWayland müssen der lokale
+Display-Socket und ein für den Nutzer lesbares Xauthority-Cookie verfügbar
+sein. Installiere dafür `xauth` auf dem Host. Der Helfer speichert die
+Cookie-Kopie in einem privaten Verzeichnis
 unter `/tmp` auf dem Host. Ein leeres temporäres Dateisystem verdeckt den
 alten Ablageort unter `/workspace/.local/desktop` ab dem Containerstart.
 Pro Projekt führt der Helfer Vorbereitung, Start und Cookie-Bereinigung
 nacheinander aus. Nach einem erfolgreichen `make up` entfernt er Cookie-Kopien,
 deren Verzeichnisse der laufende Dienst nicht mehr einbindet.
-Im tmux-Kopiermodus kopiert `y` zu PRIMARY und `Ctrl-c` zu CLIPBOARD.
-Nach dem Präfix fügt `P` aus PRIMARY ein und `Ctrl-v` aus CLIPBOARD.
-Ziehen mit der Maus kopiert in beide Zwischenablagen. Die mittlere
-Maustaste fügt aus PRIMARY ein, Strg + rechte Maustaste aus CLIPBOARD.
+
+tmux kopiert mit `y`, `Ctrl-c` oder beim Loslassen der Mausauswahl per OSC 52
+in die Zwischenablage des lokalen Terminals. Erlaube dafür in den
+Terminaleinstellungen das Schreiben per OSC 52. Wähle zum Einfügen das
+Ziel-Pane und nutze die Einfügetaste des Terminals, in Ghostty etwa
+`Ctrl+Shift+V`. Das funktioniert
+auch über SSH und mit `DEVENV_X11=off make tmux`. Über `Ctrl-b ]` fügst du den
+letzten tmux-Puffer ein. Für `TERM=xterm-ghostty` braucht der Container den
+[Ghostty-Terminfo-Eintrag](https://ghostty.org/docs/help/terminfo).
 
 Fehlt eine persönliche tmux-Konfiguration im Home oder unter
 `XDG_CONFIG_HOME`, legt der Container `~/.tmux.conf` mit dieser Zeile an.

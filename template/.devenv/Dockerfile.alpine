@@ -2,7 +2,7 @@ FROM docker:29-cli AS docker-cli
 FROM node:lts-alpine
 ARG DEV_UID=1000
 ARG DEV_GID=1000
-RUN apk add --no-cache bash ca-certificates git openssh-client python3 sudo tmux xclip \
+RUN apk add --no-cache bash ca-certificates git openssh-client python3 sudo tmux \
     && deluser node \
     && if getent group node >/dev/null; then delgroup node; fi \
     && if ! getent group "$DEV_GID" >/dev/null; then addgroup -g "$DEV_GID" dev; fi \

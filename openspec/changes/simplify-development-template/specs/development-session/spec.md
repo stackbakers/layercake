@@ -16,9 +16,16 @@ Beide Basisvarianten müssen eine konfigurierbare Shell, Git, sudo und tmux bere
 ### Requirement: Host-Anbindung
 Die Sitzung muss den Host-SSH-Agenten und bei aktivierter Desktop-Anbindung X11 verwenden können (MUST).
 
-#### Scenario: Arbeiten in tmux
-- **WHEN** ein Benutzer auf einem Linux-Desktop eine Sitzung neu verbindet
-- **THEN** liefert `ssh-add -l` die Identitäten des angebundenen Agenten. PRIMARY und CLIPBOARD lassen sich jeweils vom Host nach tmux und von tmux zum Host übertragen.
+#### Scenario: Angebundenen SSH-Agenten verwenden
+- **WHEN** ein Benutzer mit angebundenem Host-SSH-Agenten eine Sitzung neu verbindet
+- **THEN** liefert `ssh-add -l` die Identitäten des angebundenen Agenten.
+
+### Requirement: Zwischenablage im Terminal
+tmux muss kopierten Text per OSC 52 für kompatible Terminalclients bereitstellen (MUST).
+
+#### Scenario: Lokal oder über SSH kopieren und einfügen
+- **WHEN** ein Benutzer mit einem OSC-52-fähigen Terminal eine tmux-Sitzung verwendet
+- **THEN** kopiert die Textauswahl des Panes in die lokale Zwischenablage. Die Einfügefunktion des Terminals sendet Clipboard-Text an das aktive Pane. X11 darf dabei deaktiviert sein.
 
 ### Requirement: Headless-Betrieb
 Die Umgebung muss ohne aktivierte X11-Anbindung verwendbar sein (MUST).
