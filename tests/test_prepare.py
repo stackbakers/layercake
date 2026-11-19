@@ -90,24 +90,39 @@ class DesktopPreparationTests(unittest.TestCase):
                 "\t@printf 'generated\\n' > $@\n"
                 "up: generated.mount\n"
                 "generated.mount:\n"
-                "\t@printf 'generated\\n' > $@\n"
+                "\t@printf 'services: {dev: {network_mode: host}}\\n' > $@\n"
             )
             docker = project / "docker"
             docker.write_text(
                 '#!/bin/sh\n'
                 'test -s generated.conf || exit 1\n'
                 'case " $* " in\n'
+                '  *" -f generated.mount "*) test -s generated.mount || exit 1 ;;\n'
+                'esac\n'
+                'case " $* " in\n'
+                '  *" config --no-env-resolution "*) echo \'{"services":{"dev":{"network_mode":"host"}}}\' ;;\n'
                 '  *" config --images "*) test -s generated.mount || exit 1; echo dev-image ;;\n'
                 'esac\n'
             )
             docker.chmod(0o700)
             env = dict(os.environ, DISPLAY="", SSH_AUTH_SOCK="",
                        DEVENV_DOCKER_SOCKET="", PATH=f"{project}:{os.environ['PATH']}")
+            staging = self.track_editor_staging(project)
+            local = project / ".local"
+            local.mkdir()
             for target in ("up", "editor", "build", "rebuild", "config"):
                 with self.subTest(target=target):
                     (project / "generated.conf").unlink(missing_ok=True)
                     (project / "generated.mount").unlink(missing_ok=True)
-                    result = subprocess.run(["make", target], cwd=project, env=env,
+                    command = ["make", target]
+                    if target in ("up", "editor"):
+                        mount = prepare.bind(staging, str(prepare.EDITOR_COOKIE_STAGE))
+                        prepare.write_override(local, {"services": {"dev": {"volumes": [mount]}}})
+                        command.append(
+                            "COMPOSE=docker compose -f compose.yaml -f .local/compose.json "
+                            "-f generated.mount"
+                        )
+                    result = subprocess.run(command, cwd=project, env=env,
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

@@ -170,7 +170,11 @@ def prepare(local, compose=(), action="prepare"):
         candidate = previous_stage
         if starting and candidate is None and has_staged_ssh_cookies(stage):
             candidate = stage
-        if remote or candidate:
+        if action == "prepare":
+            # Project prerequisites can generate Compose files after this step.
+            if previous_stage:
+                volumes.append(bind(previous_stage, str(EDITOR_COOKIE_STAGE)))
+        elif remote or candidate:
             # Compose needs the generated override to read the network mode.
             if not previous_stage:
                 write_override(local, override)
