@@ -231,6 +231,103 @@ class WorkspaceProfileTests(unittest.TestCase):
             runtime.project_release(app, str(failed))
         self.assertFalse(failed.exists())
 
+    def test_required_env_file_blocks_lock_swap_and_release(self):
+        app, layer = self.repo("app-with-env-file"), self.repo("env-layer")
+        (app / ".copier-answers.yml").write_text("project_name: dotenv\nvariant: debian\n")
+        manifest(app / "workspace.yaml",
+                 layers=[{"id": "service", "source": str(layer), "branch": "main"}])
+        manifest(layer / "layer.yaml", contributes={"compose": "compose.yaml"})
+        service = layer / "compose.yaml"
+        settings = {
+            "services": {"aux": {"image": "alpine", "env_file": [
+                "required.env", {"path": "optional.env", "required": False},
+            ]}},
+        }
+        service.write_text(yaml.safe_dump(settings))
+        required = layer / "required.env"
+        required.write_text("FIXTURE_ENV=synthetic_valid\n")
+        commit(layer, "Required and optional env files")
+        runtime.update_workspace(app)
+        lock = app / "workspace.lock"
+        baseline = lock.read_bytes()
+        commit(app, "App with a versioned required env file")
+        runtime.project_release(app, str(self.root / "valid"))
+
+        canary = "DOTENV-CANARY-NOT-FOR-OUTPUT"
+        required.write_text(f'FIXTURE_ENV="{canary}: line 99: fake diagnostic\nnot-for-output\n')
+        commit(layer, "Invalid quoted env value")
+        with self.assertRaisesRegex(ValueError, "required.env.*ungültige") as caught:
+            runtime.update_workspace(app)
+        self.assertNotIn(canary, str(caught.exception))
+        self.assertNotIn("not-for-output", str(caught.exception))
+        self.assertEqual(lock.read_bytes(), baseline)
+        required.unlink()
+        missing = commit(layer, "Remove the required env file")
+        with self.assertRaisesRegex(ValueError, "required.env"):
+            runtime.update_workspace(app)
+        self.assertEqual(lock.read_bytes(), baseline)
+
+        invalid = self.lock(app)
+        invalid["layers"]["service"]["commit"] = missing
+        lock.write_text(json.dumps(invalid))
+        commit(app, "Fixture pinned to missing required file")
+        output = self.root / "rejected"
+        with self.assertRaisesRegex(ValueError, "required.env"):
+            runtime.project_release(app, str(output))
+        self.assertFalse(output.exists())
+
+        settings["services"]["aux"]["env_file"].pop(0)
+        service.write_text(yaml.safe_dump(settings))
+        commit(layer, "Leave the optional file absent")
+        runtime.update_workspace(app)
+        commit(app, "App accepts optional absence")
+        runtime.project_release(app, str(self.root / "optional-only"))
+
+    def test_dynamic_short_binds_are_anchored_and_dollars_survive_one_pass(self):
+        app = self.repo("workspace app")
+        layer = self.repo("layer with $dollar")
+        owner = layer / "nested"
+        owner.mkdir()
+        custom = owner / 'data $literal "quote"'
+        custom.mkdir()
+        raw_env = 'value $SECOND "quotes"'
+        (app / ".copier-answers.yml").write_text("project_name: interpolation\nvariant: debian\n")
+        (app / ".env").write_text(f"WORKSPACE_MOUNT='{custom}'\nWORKSPACE_VALUE='{raw_env}'\n")
+        (owner / ".env").write_text("WORKSPACE_MOUNT=unexpected-layer-override\n")
+        compose_file = owner / "compose.yaml"
+        compose_file.write_text(yaml.safe_dump({
+            "services": {"dev": {
+                "volumes": [
+                    "${WORKSPACE_DATA_DIR:-./data}:/owner-data",
+                    "${PWD}:/application:ro",
+                    "${WORKSPACE_MOUNT}:/quoted:ro",
+                ],
+                "environment": {"CANARY": "${WORKSPACE_VALUE}", "LITERAL": "$$DOLLAR"},
+            }},
+        }))
+        stack = profiles.Stack()
+        origin = profiles.Origin(str(layer))
+        stack.profiles.append(origin)
+        stack.add(profiles.Contribution("compose", origin, layer, None, None, compose_file, {}, {}))
+        contexts = app / ".local" / runtime.CONTEXTS
+        contexts.parent.mkdir()
+        model, name, _ = runtime.compose_model(app, stack, contexts, ["docker", "compose"])
+        self.assertEqual(model["services"]["dev"]["environment"]["CANARY"], "${WORKSPACE_VALUE}")
+        output = app / ".local/compose.json"
+        profiles.write_json(output, model)
+        self.assertNotIn(raw_env, output.read_text())
+        command = ["docker", "compose", "--project-directory", str(app), "--project-name", name, "-f", str(output)]
+        self.assertEqual(runtime.compose_config(command, "--quiet", app=app), "")
+        normalized = runtime.compose_json(command, "--no-env-resolution", app=app)
+        dev = normalized["services"]["dev"]
+        mounts = {mount["target"]: mount for mount in dev["volumes"]}
+        expected = {"/owner-data": owner / "data", "/application": app, "/quoted": custom}
+        for target, source in expected.items():
+            self.assertEqual(mounts[target]["type"], "bind")
+            self.assertEqual(mounts[target]["source"].replace("$$", "$"), str(source))
+        self.assertEqual(dev["environment"]["CANARY"].replace("$$", "$"), raw_env)
+        self.assertEqual(dev["environment"]["LITERAL"].replace("$$", "$"), "$DOLLAR")
+
     def test_dotfile_context_replaces_stale_or_injected_files(self):
         source = self.root / "versioned-content"
         source.write_text("pinned")

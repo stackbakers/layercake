@@ -437,7 +437,7 @@ def ssh_generation(fixture, url, env):
 
 def team_service():
     return {"image": "python:3.12-slim-bookworm", "command": ["python", "-m", "http.server", "8080", "--directory", "/srv"],
-            "ports": ["8080"], "volumes": ["./service:/srv:ro"]}
+            "ports": ["8080"], "volumes": ["${DEVENV_ACCEPTANCE_DATA_DIR:-./service}:/srv:ro"]}
 
 
 def profile_family(fixture):
@@ -462,7 +462,11 @@ def profile_family(fixture):
                          "x11-utils && rm -rf /var/lib/apt/lists/*\nUSER dev\n")
     (app / "service").mkdir()
     (app / "service/index.html").write_text("team-service")
-    (app / "compose.yaml").write_text(yaml.safe_dump({"services": {"team-http": team_service()}}))
+    (app / "compose.yaml").write_text(yaml.safe_dump({"services": {
+        "team-http": team_service(),
+        "dev": {"volumes": ["${PWD}:/app-bind:ro"], "environment": {
+            "ACCEPTANCE_LITERAL": "${DEVENV_ACCEPTANCE_LITERAL:-$$DEFAULT}"}}}
+    }))
     app_commit = commit(app, "Team toolchain and HTTP service")
     developer = fixture.generate("anna", profile=app, roots=organization)
     for path, marker in ((developer / "dotfiles", "WRONG-REPOSITORY-ROOT"),
@@ -585,7 +589,16 @@ def lifecycle(fixture, host, agent_env, fingerprint):
     check("absoluten Pfad" in make(ben, "up", failure=True), "Ungültiger Profilverweis wurde akzeptiert")
     (ben / ".local/workspace-path").unlink()
     selected(ben, ben_profile)
+    alternate = anna / ".local" / 'data $with "quotes"'
+    alternate.mkdir()
+    (alternate / "index.html").write_text("anna-dynamic-service")
+    literal = 'literal $TOKEN with "quotes"'
+    (anna / ".env").write_text(
+        f"DEVENV_ACCEPTANCE_DATA_DIR='{alternate}'\nDEVENV_ACCEPTANCE_LITERAL='{literal}'\n")
+    make(anna, "config")
     make(anna, "up")
+    check(dev(anna, "cat", "/app-bind/marker") == "team-head", "Dynamischer PWD-Bind fehlt")
+    check(dev(anna, "printenv", "ACCEPTANCE_LITERAL") == literal, "Compose hat den Wert erneut interpoliert")
     make(ben, "up")
     models = [read_profile(path / ".local/compose.json") for path in (anna, ben)]
     check(models[0]["name"] != models[1]["name"], "Checkouts teilen Compose-Projektnamen")
@@ -606,8 +619,8 @@ def lifecycle(fixture, host, agent_env, fingerprint):
     check(dev(anna, "cat", "/home/dev/.topology") == "laptop", "Datei vor Profilwechsel fehlt")
     ports = [dynamic_port(path, "team-http") for path in (anna, ben)]
     check(ports[0] != ports[1], "Dynamische Hostports sind nicht checkoutbezogen")
-    for port in ports:
-        expect_service(host, port, "team-service")
+    expect_service(host, ports[0], "anna-dynamic-service")
+    expect_service(host, ports[1], "team-service")
     note("Organisation, Mounts und zwei parallele veröffentlichte Teamdienste gestartet")
     sessions(anna, "tmux", "/bin/bash")
     note("Organisation, Teamdienst, parallele Checkouts, getrennte Homes und Bash/tmux geprüft")

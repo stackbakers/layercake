@@ -27,25 +27,49 @@ CONTEXTS = "workspace-contexts"
 COMPOSE_PROJECT = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 
-def compose_json(command, *options):
-    result = subprocess.run([*command, "config", "--format", "json", *options],
-                            text=True, capture_output=True, env=git_environment())
+def compose_config(command, *options, app):
+    environment = git_environment()
+    environment["PWD"] = str(app)
+    result = subprocess.run([*command, "config", *options], cwd=app, env=environment,
+                            text=True, capture_output=True)
     if result.returncode:
-        raise ValueError(result.stderr.strip() or "Compose-Konfiguration fehlgeschlagen")
-    return json.loads(result.stdout)
+        error = result.stderr.strip()
+        # Some dotenv parser errors append the malformed value, possibly
+        # over multiple lines. A location suffices to diagnose the file.
+        location = re.search(r"(?m)^failed to read ([^\r\n]+?): line (\d+):", error)
+        if location:
+            path, line = location.groups()
+            error = f"{path}: Zeile {line}: ungültige Compose-Umgebungszuweisung"
+        raise ValueError(error or "Compose-Konfiguration fehlgeschlagen")
+    return result.stdout
+
+
+def compose_json(command, *options, app):
+    return json.loads(compose_config(command, "--format", "json", *options, app=app))
 
 
 def path_value(path):
     return str(path).replace("$", "$$")
 
 
-def source_model(item, project):
+def source_model(item, project, app):
     path = item.compose
     command = ["docker", "compose", "--project-name", project, "--project-directory",
                str(path.parent), "--profile", "*", "-f", str(path)]
+    # Resolve paths at their fragment, with the same interpolation inputs
+    # as the merged application. A layer's own .env is not the app .env.
+    if not os.environ.get("COMPOSE_ENV_FILES"):
+        dotenv = app / ".env"
+        disabled = os.environ.get("COMPOSE_DISABLE_ENV_FILE", "").lower() in ("1", "t", "true")
+        command += ["--env-file", str(dotenv) if dotenv.is_file() and not disabled else os.devnull]
+    options = ("--no-consistency", "--no-env-resolution", "--no-normalize")
     try:
-        model = compose_json(command, "--no-consistency", "--no-env-resolution",
-                             "--no-interpolate", "--no-normalize")
+        model = compose_json(command, *options, "--no-interpolate", app=app)
+        if any("volumes" in service or "env_file" in service
+               for service in model.get("services", {}).values()):
+            resolved = compose_json(command, *options, app=app)
+        else:
+            resolved = None
     except ValueError as error:
         raise ValueError(f"{item.origin}: {path}: {error}") from None
     model.pop("name", None)
@@ -64,6 +88,15 @@ def source_model(item, project):
             return value
 
         model = escape(model)
+    if resolved is not None:
+        for name, service in model.get("services", {}).items():
+            native = resolved["services"][name]
+            for key in ("volumes", "env_file"):
+                if key in native:
+                    # Compose has classified the source type and anchored
+                    # its path after interpolation. Its config serializer
+                    # has already escaped literal dollars for the next parse.
+                    service[key] = native[key]
     return model
 
 
@@ -195,10 +228,10 @@ def effective_mounts(stack, fragments, defaults):
 
 
 
-def compose_contributions(stack, name, defaults):
+def compose_contributions(stack, name, defaults, app):
     fragments = []
     for item in stack.contributions.values():
-        model = source_model(item, name) if item.compose else {}
+        model = source_model(item, name, app) if item.compose else {}
         services = model.get("services", {})
         if any(key == "base" or key.startswith("devenv-layer-") for key in services):
             raise ValueError(f"{item.origin}: Compose-Dienstname ist für Baustufen reserviert")
@@ -228,12 +261,6 @@ def writable_copy(source, state):
     return target
 
 
-def literal_mount_value(value):
-    if isinstance(value, dict):
-        return {key: literal_mount_value(item) for key, item in value.items()}
-    return path_value(value) if isinstance(value, str) else value
-
-
 def protect_git_mounts(model, expanded, state):
     protected_roots = [state / name for name in (OBJECTS, EXPORTS, CONTEXTS)]
     for name, settings in model["services"].items():
@@ -242,20 +269,20 @@ def protect_git_mounts(model, expanded, state):
             raise ValueError(f"{name}: Mountziele nach Variablenauflösung nicht eindeutig")
         if not volumes:
             continue
-        settings["volumes"] = [literal_mount_value(entry) for entry in volumes]
+        settings["volumes"] = [dict(entry) for entry in volumes]
         masks = []
         for mount, entry in zip(settings["volumes"], volumes, strict=True):
             if entry["type"] != "bind" or entry.get("read_only"):
                 continue
-            source = Path(entry["source"]).resolve()
-            target = Path(entry["target"])
+            source = Path(entry["source"].replace("$$", "$")).resolve()
+            target = Path(entry["target"].replace("$$", "$"))
             for protected in protected_roots:
                 if source.is_relative_to(protected):
                     mount["source"] = path_value(writable_copy(source, state / "workspace-writable"))
                     break
                 if protected.is_relative_to(source):
                     mask = target / protected.relative_to(source)
-                    if any(Path(other["target"]).is_relative_to(mask) for other in volumes):
+                    if any(Path(other["target"].replace("$$", "$")).is_relative_to(mask) for other in volumes):
                         raise ValueError(f"{name}: Mountziel liegt im internen Workspace-Cache: {mask}")
                     masks.append({"type": "tmpfs", "target": path_value(mask), "read_only": True})
         settings["volumes"].extend(masks)
@@ -275,7 +302,7 @@ def compose_inputs(app, stack, contexts, name, variant, settings, image):
     uid_args = settings["build"]["args"]
     defaults = dev_defaults(app)
     root = {"name": name, "services": {"dev": defaults}, "volumes": {"home": {}}}
-    fragments, mounts = compose_contributions(stack, name, defaults["volumes"])
+    fragments, mounts = compose_contributions(stack, name, defaults["volumes"], app)
     services = {}
     system = app / ".devenv"
     services["base"] = {"build": stage(system, system / f"Dockerfile.{variant}", uid_args),
@@ -323,7 +350,7 @@ def validate_profile_compose(stack, app):
         contexts = Path(temporary)
         models = compose_inputs(app, stack, contexts, name, variant, team_settings(), "workspace-check:validation")
         with compose_files(["docker", "compose"], app, name, contexts, models) as args:
-            compose_json(args, "--no-env-resolution")
+            compose_config(args, "--quiet", app=app)
 
 
 def compose_model(app, stack, contexts, command, *, team_commit=None):
@@ -335,9 +362,9 @@ def compose_model(app, stack, contexts, command, *, team_commit=None):
     settings = team_settings() if team_commit else prepare.host_settings()
     models = compose_inputs(app, stack, contexts, name, variant, settings, image)
     with compose_files(command, app, name, contexts, models) as args:
-        result = compose_json(args, "--no-interpolate", "--no-env-resolution")
+        result = compose_json(args, "--no-interpolate", "--no-env-resolution", app=app)
         if not team_commit:
-            expanded = compose_json(args, "--no-env-resolution")
+            expanded = compose_json(args, "--no-env-resolution", app=app)
             protect_git_mounts(result, expanded, contexts.parent)
     # Compose can serialize environment values as either a mapping or a list
     # when variable interpolation is deferred to the actual runtime.
@@ -403,7 +430,8 @@ def team_build(app, compose):
         path = root / "compose.json"
         write_json(path, config)
         command = [*compose[:2], "--project-directory", str(source), "-f", str(path)]
-        subprocess.run([*command, "build", "dev"], check=True)
+        subprocess.run([*command, "build", "dev"], cwd=source,
+                       env={**git_environment(), "PWD": str(source)}, check=True)
         print(f"Teamimage {image} ({commit})")
 
 
@@ -470,7 +498,7 @@ def start(compose, name, config):
     if legacy.is_symlink():
         raise ValueError("Der bisherige X11-Pfad darf kein Symlink sein")
     legacy.mkdir(exist_ok=True)
-    active = subprocess.check_output([*compose, "config", "--services"], text=True).splitlines()
+    active = compose_config(compose, "--services", app=Path.cwd()).splitlines()
     services = [service for service in active if BUILD_PROFILE not in config["services"].get(
         service, {}).get("profiles", [])]
     remove_inactive(name, services)
@@ -531,7 +559,6 @@ def run(action, compose):
         actions = {
             "build": ["build", "dev"],
             "rebuild": ["build", "--pull", "--no-cache", "dev"],
-            "config": ["config", "--quiet"],
             "stop": ["stop"],
             "down": ["down"],
             "openspec-init": ["exec", "-T", "dev", "sh", "-ec",
@@ -543,6 +570,8 @@ def run(action, compose):
         }
         if action == "up":
             start(compose, name, model)
+        elif action == "config":
+            compose_config(compose, "--quiet", app=app)
         elif action in actions:
             subprocess.run([*compose, *actions[action]], check=True)
     if action in ("shell", "mux", "tmux"):
