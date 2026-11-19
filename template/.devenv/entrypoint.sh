@@ -7,12 +7,12 @@ if [ ! -x "$SHELL" ]; then
 fi
 
 # VS Code recognizes shells by the name of the executable it starts.
-editor_shells=/usr/local/libexec/devenv/shell
+custom_shells=/usr/local/libexec/devenv/shell-custom
 case "$SHELL" in
     */../*|*/..) ;;  # Keep the alias inside the private directory.
     /*)
-        if [ -w "$editor_shells" ]; then
-            launcher="$editor_shells$SHELL"
+        if [ ! -x "/usr/local/libexec/devenv/shell$SHELL" ] && [ -w "$custom_shells" ]; then
+            launcher="$custom_shells$SHELL"
             mkdir -p "${launcher%/*}"
             ln -sfnT /usr/local/libexec/devenv/editor-shell "$launcher"
         fi

@@ -164,24 +164,26 @@ def prepare(local, compose=(), action="prepare"):
     override = {"services": {"base": {"build": {"args": args}}, "dev": dev}}
     if compose:
         stage = editor_directory(uid)
+        starting = action in ("up", "editor")
+        remote = ssh_display(display) if action == "editor" else None
         previous_stage = configured_editor_stage(local, stage)
-        if action in ("up", "editor"):
-            remote = ssh_display(display) if action == "editor" else None
-            candidate = previous_stage
-            if candidate is None and has_staged_ssh_cookies(stage):
-                candidate = stage
-            if remote or candidate:
-                # Compose needs the generated override to read the network mode.
-                if not previous_stage:
-                    write_override(local, override)
-                if uses_host_network(compose):
-                    if remote and update_editor_cookie(stage, display, remote):
-                        volumes.append(bind(stage, str(EDITOR_COOKIE_STAGE)))
-                    elif candidate:
-                        retain_running_editor_mount(compose, candidate, volumes)
-        elif previous_stage:
-            # The next start reconciles this mount with the running service.
-            volumes.append(bind(previous_stage, str(EDITOR_COOKIE_STAGE)))
+        candidate = previous_stage
+        if starting and candidate is None and has_staged_ssh_cookies(stage):
+            candidate = stage
+        if remote or candidate:
+            # Compose needs the generated override to read the network mode.
+            if not previous_stage:
+                write_override(local, override)
+            if uses_host_network(compose):
+                if remote and update_editor_cookie(stage, display, remote):
+                    volumes.append(bind(stage, str(EDITOR_COOKIE_STAGE)))
+                elif candidate:
+                    # The source may be visible only to the Docker host.
+                    if candidate.exists() or candidate.is_symlink():
+                        owner = int(candidate.name.rsplit("-", 2)[1])
+                        private_directory(candidate, owner)
+                    if not starting or has_running_editor_mount(compose, candidate):
+                        volumes.append(bind(candidate, str(EDITOR_COOKIE_STAGE)))
     write_override(local, override)
 
 
@@ -276,13 +278,11 @@ def configured_editor_stage(local, stage):
     return None
 
 
-def retain_running_editor_mount(compose, stage, volumes):
+def has_running_editor_mount(compose, stage):
     mounts = running_bind_mounts(compose)
-    if mounts is None:
-        return
-    if any(mount.get("Destination") == str(EDITOR_COOKIE_STAGE) and
-           mount["Source"] == str(stage) and mount.get("RW") is False for mount in mounts):
-        volumes.append(bind(stage, str(EDITOR_COOKIE_STAGE)))
+    return any(mount.get("Destination") == str(EDITOR_COOKIE_STAGE) and
+               mount["Source"] == str(stage) and mount.get("RW") is False
+               for mount in mounts or ())
 
 
 def restore_cookie(source, authority):

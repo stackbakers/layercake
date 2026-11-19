@@ -23,6 +23,7 @@
           "Development": {
             "path": [
               "/usr/local/libexec/devenv/shell${containerEnv:SHELL}",
+              "/usr/local/libexec/devenv/shell-custom${containerEnv:SHELL}",
               "/usr/local/libexec/devenv/editor-shell",
               "${containerEnv:SHELL}"
             ]

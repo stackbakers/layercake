@@ -144,6 +144,8 @@ class DesktopPreparationTests(unittest.TestCase):
                 " 'Destination': '/run/devenv-editor-cookies'}] if source else []))\n"
                 "if 'up' in args:\n"
                 "    running.write_text(str(stage) if stage else '')\n"
+                "    with Path('starts').open('a') as log:\n"
+                "        print('up', file=log)\n"
                 "if 'down' in args:\n"
                 "    running.unlink()\n"
                 "if 'exec' in args and '-T' in args:\n"
@@ -205,6 +207,15 @@ class DesktopPreparationTests(unittest.TestCase):
                 with self.subTest(target=target):
                     run(compose, target, DISPLAY="")
                     self.assertEqual(override.read_bytes(), with_stage)
+            starts = project / "starts"
+            starts_before = starts.read_bytes()
+            staging.chmod(0o755)
+            try:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    run(compose, "up", DISPLAY="")
+                self.assertEqual(starts.read_bytes(), starts_before)
+            finally:
+                staging.chmod(0o700)
             # A maintainer container sees the same Compose project, but its
             # own /dev/shm cannot see the Docker host's cookie directory.
             moved = staging.with_name(staging.name + "-host")
@@ -246,8 +257,12 @@ class DesktopPreparationTests(unittest.TestCase):
             self.assertFalse((staging / "editor-localhost:13.0").exists())
 
             # Upgrade from v4.0.3 and start headless from the same project.
+            run(compose, "editor", DISPLAY="localhost:13.0")
+            self.assertEqual(override.read_bytes(), with_stage)
             desktop_cookie = staging / "editor-:0"
             desktop_cookie.write_bytes(b"old desktop cookie")
+            run("config", DISPLAY="", DOCKER_OFFLINE="1")
+            self.assertEqual(override.read_bytes(), before)
             run("up", DISPLAY="")
             self.assertEqual(override.read_bytes(), before)
             self.assertFalse(desktop_cookie.exists())
@@ -261,7 +276,7 @@ class DesktopPreparationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             libexec = root / "libexec"
-            (libexec / "shell").mkdir(parents=True, mode=0o700)
+            (libexec / "shell-custom").mkdir(parents=True, mode=0o700)
             installed = libexec / "editor-shell"
             installed.write_text((runtime / "prepare.py").read_text()
                                  .replace("/usr/local/libexec/devenv", str(libexec)))
@@ -274,23 +289,50 @@ class DesktopPreparationTests(unittest.TestCase):
             )
             env = dict(os.environ, HOME=str(root), SHELL=str(shell), DEVENV_EDITOR_SHELL=str(shell))
             subprocess.run(["sh", "-c", entrypoint, "entrypoint", "true"], env=env, check=True)
-            profile_path = profile["Development"]["path"][0]
-            launcher = Path(profile_path.replace("/usr/local/libexec/devenv", str(libexec))
-                            .replace("${containerEnv:SHELL}", str(shell)))
+            paths = [Path(path.replace("/usr/local/libexec/devenv", str(libexec))
+                          .replace("${containerEnv:SHELL}", str(shell)))
+                     for path in profile["Development"]["path"]]
+            launcher = next(path for path in paths if os.access(path, os.X_OK))
             self.assertEqual(launcher.name, "bash")
             self.assertEqual(launcher.resolve(), installed)
             result = subprocess.run([launcher, "-c", "exit 23"], env=env)
             self.assertEqual(result.returncode, 23)
+
+    def test_standard_shell_launchers_are_executable_before_container_start(self):
+        adapter = json.loads((runtime.parent / ".devcontainer/devcontainer.json").read_text())
+        profile = adapter["customizations"]["vscode"]["settings"]["terminal.integrated.profiles.linux"]
+        for variant in ("debian", "alpine"):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as temporary:
+                libexec = Path(temporary) / "libexec"
+                libexec.mkdir()
+                installed = libexec / "editor-shell"
+                installed.write_text((runtime / "prepare.py").read_text()
+                                     .replace("/usr/local/libexec/devenv", str(libexec)))
+                installed.chmod(0o755)
+                dockerfile = (runtime / f"Dockerfile.{variant}").read_text()
+                setup = dockerfile.split("RUN set -eu; \\\n", 1)[1].split("\nCOPY", 1)[0]
+                setup = setup.replace("/usr/local/libexec/devenv", str(libexec))
+                setup = setup.replace("install -d -o dev", "install -d")
+                subprocess.run(["sh", "-ec", setup], check=True)
+                profile_path = profile["Development"]["path"][0]
+                launcher = Path(profile_path.replace("/usr/local/libexec/devenv", str(libexec))
+                                .replace("${containerEnv:SHELL}", "/bin/bash"))
+                self.assertEqual(launcher.name, "bash")
+                self.assertEqual(launcher.resolve(), installed)
+                env = dict(os.environ, DEVENV_EDITOR_DISPLAY="", DEVENV_EDITOR_SHELL="/bin/bash")
+                result = subprocess.run([launcher, "-c", "exit 23"], env=env)
+                self.assertEqual(result.returncode, 23)
 
     def test_editor_restores_only_its_display_and_keeps_shell_arguments(self):
         adapter = json.loads((runtime.parent / ".devcontainer/devcontainer.json").read_text())
         self.assertNotIn("DISPLAY", adapter["remoteEnv"])
         self.assertNotIn("XAUTHORITY", adapter["remoteEnv"])
         profile = adapter["customizations"]["vscode"]["settings"]["terminal.integrated.profiles.linux"]
-        executable, generic, fallback = [p.replace("${containerEnv:SHELL}", "/bin/bash")
-                                          for p in profile["Development"]["path"]]
+        executable, custom, generic, fallback = [p.replace("${containerEnv:SHELL}", "/bin/bash")
+                                                  for p in profile["Development"]["path"]]
         self.assertEqual(fallback, "/bin/bash")
         self.assertEqual(Path(executable).name, "bash")
+        self.assertEqual(Path(custom).name, "bash")
         for variant in ("debian", "alpine"):
             dockerfile = (runtime / f"Dockerfile.{variant}").read_text()
             self.assertIn(f"COPY --chmod=0755 prepare.py {generic}", dockerfile)
