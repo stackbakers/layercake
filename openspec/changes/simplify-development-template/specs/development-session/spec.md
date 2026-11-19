@@ -14,24 +14,28 @@ Beide Basisvarianten müssen eine konfigurierbare Shell, Git, sudo und tmux bere
 - **THEN** öffnet sich die vorhandene Sitzung. `make shell` startet die gewählte Shell direkt.
 
 ### Requirement: Host-Anbindung
-Die Sitzung muss den Host-SSH-Agenten und bei aktivierter Desktop-Anbindung X11 verwenden können (MUST).
+Der Container muss einen verfügbaren SSH-Agenten und ein verfügbares lokales X11-Display automatisch anbinden (MUST).
 
 #### Scenario: Angebundenen SSH-Agenten verwenden
-- **WHEN** ein Benutzer mit angebundenem Host-SSH-Agenten eine Sitzung neu verbindet
+- **WHEN** ein Benutzer mit gültigem `SSH_AUTH_SOCK` eine Sitzung öffnet
 - **THEN** liefert `ssh-add -l` die Identitäten des angebundenen Agenten.
+
+#### Scenario: X11-Anwendung starten
+- **WHEN** ein Benutzer eine Sitzung mit lokalem X11-Display, Socket und lesbarem Xauthority-Cookie öffnet
+- **THEN** können Anwendungen im Container das Host-Display verwenden.
 
 ### Requirement: Zwischenablage im Terminal
 tmux muss kopierten Text per OSC 52 für kompatible Terminalclients bereitstellen (MUST).
 
 #### Scenario: Lokal oder über SSH kopieren und einfügen
 - **WHEN** ein Benutzer mit einem OSC-52-fähigen Terminal eine tmux-Sitzung verwendet
-- **THEN** kopiert die Textauswahl des Panes in die lokale Zwischenablage. Die Einfügefunktion des Terminals sendet Clipboard-Text an das aktive Pane. X11 darf dabei deaktiviert sein.
+- **THEN** kopiert die Textauswahl des Panes in die lokale Zwischenablage. Die Einfügefunktion des Terminals sendet Clipboard-Text an das aktive Pane. Das funktioniert auch ohne verfügbares X11-Display.
 
 ### Requirement: Headless-Betrieb
-Die Umgebung muss ohne aktivierte X11-Anbindung verwendbar sein (MUST).
+Die Umgebung muss ohne lokalen X11-Socket und ohne SSH-Agenten startbar sein (MUST).
 
 #### Scenario: Host ohne Display
-- **WHEN** das Projekt auf einem Host ohne X11 mit deaktivierter Desktop-Anbindung startet
+- **WHEN** das Projekt auf einem Host ohne X11 oder mit einem per SSH weitergeleiteten Display startet
 - **THEN** sind Terminal und tmux nutzbar.
 
 ### Requirement: Persistentes Home

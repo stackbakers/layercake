@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -30,6 +31,24 @@ class DesktopPreparationTests(unittest.TestCase):
         self.assertIn({"type": "tmpfs", "target": "/workspace/.local/desktop",
                        "read_only": True}, volumes)
 
+    def test_prepare_mounts_available_ssh_agent_automatically(self):
+        with tempfile.TemporaryDirectory() as temporary, socket.socket(socket.AF_UNIX) as agent:
+            local = Path(temporary)
+            agent_path = local / "agent.sock"
+            agent.bind(str(agent_path))
+            agent.listen()
+            with patch.dict(os.environ, {"SSH_AUTH_SOCK": str(agent_path)}, clear=True):
+                prepare.prepare(local)
+                dev = json.loads((local / "compose.json").read_text())["services"]["dev"]
+                self.assertEqual(dev["environment"], {"SSH_AUTH_SOCK": "/run/host-ssh-agent"})
+                self.assertEqual(dev["volumes"], [prepare.bind(agent_path, "/run/host-ssh-agent")])
+
+            with patch.dict(os.environ, {"SSH_AUTH_SOCK": str(local / "missing.sock")}, clear=True):
+                prepare.prepare(local)
+                dev = json.loads((local / "compose.json").read_text())["services"]["dev"]
+                self.assertEqual(dev["environment"], {})
+                self.assertEqual(dev["volumes"], [])
+
     def test_compose_targets_run_project_prepare_prerequisites(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)
@@ -49,7 +68,7 @@ class DesktopPreparationTests(unittest.TestCase):
                 'esac\n'
             )
             docker.chmod(0o700)
-            env = dict(os.environ, DEVENV_X11="off", DEVENV_SSH="off",
+            env = dict(os.environ, DISPLAY="", SSH_AUTH_SOCK="",
                        DEVENV_DOCKER_SOCKET="", PATH=f"{project}:{os.environ['PATH']}")
             for target in ("up", "build", "rebuild", "config"):
                 with self.subTest(target=target):
@@ -77,8 +96,7 @@ class DesktopPreparationTests(unittest.TestCase):
 
             override = project / ".local/compose.json"
             with (
-                patch.dict(os.environ, {"DISPLAY": ":99", "DEVENV_SSH": "off",
-                                        "DEVENV_X11": "on"}, clear=True),
+                patch.dict(os.environ, {"DISPLAY": ":99"}, clear=True),
                 patch.object(prepare.Path, "is_socket", return_value=True),
                 patch.object(prepare.subprocess, "run", side_effect=xauth),
             ):
@@ -96,12 +114,12 @@ class DesktopPreparationTests(unittest.TestCase):
                 self.assertTrue(legacy_cookie.is_file())
                 self.assertTrue(desktop_mount["read_only"])
 
-                for mode, display in (("off", ":99"), ("auto", "")):
-                    with self.subTest(mode=mode):
+                for display in ("", "localhost:10.0"):
+                    with self.subTest(display=display):
                         prepare.run("prepare", [])
                         self.assertTrue(cookie.is_file())
                         legacy_cookie.write_bytes(b"old-cookie")
-                        with patch.dict(os.environ, {"DEVENV_X11": mode, "DISPLAY": display}):
+                        with patch.dict(os.environ, {"DISPLAY": display}):
                             prepare.run("prepare", [])
                         self.assertTrue(legacy_cookie.is_file())
                         self.assertTrue(cookie.is_file())
@@ -142,7 +160,7 @@ class DesktopPreparationTests(unittest.TestCase):
                 'esac\n'
             )
             docker.chmod(0o700)
-            env = dict(os.environ, DEVENV_X11="off", DEVENV_SSH="off",
+            env = dict(os.environ, DISPLAY="", SSH_AUTH_SOCK="",
                        DEVENV_DOCKER_SOCKET="", UP_STATUS="0", UP_ID="",
                        PATH=f"{project}:{os.environ['PATH']}")
             make = ["make", "-f", ".devenv/devenv.mk"]

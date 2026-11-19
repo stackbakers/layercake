@@ -20,17 +20,18 @@ im eigenen Dockerfile verwenden.
 
 ## SSH, Zwischenablage und VS Code
 
-Mit einem lokalen SSH-Agenten greift `ssh-add -l` im Container auf dessen
-Identitäten zu. Für Builds mit privatem Git-Checkout gibst du in Compose
+Der Helfer bindet den SSH-Agenten automatisch ein, wenn `SSH_AUTH_SOCK`
+auf einen lokalen Socket zeigt. Im Container zeigt `ssh-add -l` dessen
+Identitäten. Für Builds mit privatem Git-Checkout gibst du in Compose
 ausdrücklich `build.ssh: [default]` an und nutzt im Dockerfile einen
 BuildKit-SSH-Mount.
 
-Für grafische Anwendungen unter X11 oder XWayland müssen der lokale
-Display-Socket und ein für den Nutzer lesbares Xauthority-Cookie verfügbar
-sein. Installiere dafür `xauth` auf dem Host. Der Helfer speichert die
-Cookie-Kopie in einem privaten Verzeichnis
-unter `/tmp` auf dem Host. Ein leeres temporäres Dateisystem verdeckt den
-alten Ablageort unter `/workspace/.local/desktop` ab dem Containerstart.
+Für grafische Anwendungen bindet der Helfer X11 oder XWayland automatisch
+an, wenn `DISPLAY` auf einen lokalen X11-Socket zeigt und `xauth` auf dem
+Host ein lesbares Xauthority-Cookie findet. Die Cookie-Kopie liegt in einem
+privaten Verzeichnis unter `/tmp` auf dem Host. Ein leeres temporäres
+Dateisystem verdeckt den alten Ablageort unter `/workspace/.local/desktop`
+ab dem Containerstart.
 Pro Projekt führt der Helfer Vorbereitung, Start und Cookie-Bereinigung
 nacheinander aus. Nach einem erfolgreichen `make up` entfernt er Cookie-Kopien,
 deren Verzeichnisse der laufende Dienst nicht mehr einbindet.
@@ -39,9 +40,9 @@ tmux kopiert mit `y`, `Ctrl-c` oder beim Loslassen der Mausauswahl per OSC 52
 in die Zwischenablage des lokalen Terminals. Erlaube dafür in den
 Terminaleinstellungen das Schreiben per OSC 52. Wähle zum Einfügen das
 Ziel-Pane und nutze die Einfügetaste des Terminals, in Ghostty etwa
-`Ctrl+Shift+V`. Das funktioniert
-auch über SSH und mit `DEVENV_X11=off make tmux`. Über `Ctrl-b ]` fügst du den
-letzten tmux-Puffer ein. Für `TERM=xterm-ghostty` braucht der Container den
+`Ctrl+Shift+V`. Das funktioniert auch über SSH zu einem Host ohne grafische
+Sitzung. Über `Ctrl-b ]` fügst du den letzten tmux-Puffer ein. Für
+`TERM=xterm-ghostty` braucht der Container den
 [Ghostty-Terminfo-Eintrag](https://ghostty.org/docs/help/terminfo).
 
 Fehlt eine persönliche tmux-Konfiguration im Home oder unter
@@ -56,11 +57,6 @@ Die Vorgabe liegt im Image außerhalb des Home-Volumes. Eigene Dateien
 bleiben beim Containerstart erhalten. Nach einem Neubau wird die Vorgabe
 beim nächsten tmux-Start geladen. Wenn sich ein gebundener Socket bei
 gleichem Pfad ersetzt, erstelle den Container mit `make down && make up` neu.
-
-`DEVENV_SSH=on` und `DEVENV_X11=on` verlangen die jeweilige Anbindung
-ausdrücklich. Mit `off` schaltest du sie ab. Ohne Vorgabe wird eine verfügbare
-Anbindung verwendet. Der Modus `DEVENV_X11=off make` funktioniert auch auf
-einem Host ohne grafische Sitzung.
 
 VS Code verwendet über „Reopen in Container“ denselben Dienst, Workspace und
 Home-Speicher. Der Editor startet denselben Dienst über `make up`. Laufzeit-Tokens

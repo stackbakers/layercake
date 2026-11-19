@@ -18,13 +18,6 @@ def bind(source, target, read_only=True):
             "bind": {"create_host_path": False}}
 
 
-def enabled(name):
-    value = os.environ.get(name, "auto")
-    if value not in {"auto", "on", "off"}:
-        raise ValueError(f"{name} erwartet auto, on oder off")
-    return value
-
-
 def socket_path(value):
     return Path(value).resolve() if value and Path(value).is_socket() else None
 
@@ -116,23 +109,17 @@ def prepare(local):
     env = {}
     volumes = []
     dev = {"build": {"args": args}, "environment": env, "volumes": volumes}
-    ssh = enabled("DEVENV_SSH")
     agent = socket_path(os.environ.get("SSH_AUTH_SOCK"))
-    if ssh != "off" and agent:
+    if agent:
         volumes.append(bind(agent, "/run/host-ssh-agent"))
         env["SSH_AUTH_SOCK"] = "/run/host-ssh-agent"
-    elif ssh == "on":
-        raise ValueError("DEVENV_SSH=on benötigt einen gültigen SSH_AUTH_SOCK")
 
-    desktop = enabled("DEVENV_X11")
     credentials = desktop_directory(uid)
-    display = x11(credentials, uid) if desktop != "off" else None
+    display = x11(credentials, uid)
     if display:
         volumes.extend([bind("/tmp/.X11-unix", "/tmp/.X11-unix"),
                         bind(credentials, "/run/devenv-x11")])
         env.update(DISPLAY=display, XAUTHORITY="/run/devenv-x11/Xauthority")
-    elif desktop == "on":
-        raise ValueError("DEVENV_X11=on benötigt ein lokales DISPLAY, den X11-Socket und ein lesbares xauth-Cookie")
 
     docker = os.environ.get("DEVENV_DOCKER_SOCKET", "")
     if docker:
