@@ -11,8 +11,6 @@ import subprocess
 import sys
 import tempfile
 
-import x11_forward
-
 
 def bind(source, target, read_only=True):
     return {"type": "bind", "source": str(source).replace("$", "$$"),
@@ -64,11 +62,6 @@ def cleanup_x11(compose):
         private_directory(credentials, uid)
     candidates = [directory for directory in (legacy, credentials)
                   if (directory / "Xauthority").is_file()]
-    forwarded = credentials / "ssh"
-    if forwarded.exists() or forwarded.is_symlink():
-        private_directory(forwarded, uid)
-        if (forwarded / "X0").is_socket() or (forwarded / "Xauthority").is_file():
-            candidates.append(forwarded)
     if not candidates:
         return
 
@@ -81,76 +74,34 @@ def cleanup_x11(compose):
                for mount in json.loads(line) if mount["Type"] == "bind"}
     for directory in candidates:
         if directory.resolve() not in mounted:
-            if directory == forwarded:
-                with x11_forward.lock(forwarded):
-                    x11_forward.stop(forwarded)
-            else:
-                (directory / "Xauthority").unlink(missing_ok=True)
+            (directory / "Xauthority").unlink(missing_ok=True)
 
 
-def relay_cookies(cookies):
-    # Xauthority records are big-endian length-prefixed fields. Remap the
-    # display number to 0 and use FamilyWild for the container hostname.
-    records = []
-    for line in cookies.splitlines():
-        if not line.strip():
-            continue
-        record = bytes.fromhex(line.decode())
-        number = 4 + int.from_bytes(record[2:4], "big")
-        end = number + 2 + int.from_bytes(record[number:number + 2], "big")
-        if end + 4 > len(record):
-            raise ValueError("Ungültiger Xauthority-Eintrag")
-        records.append(b"\xff\xff" + record[2:number] + b"\x00\x010" + record[end:])
-    return b"".join(records)
-
-
-def x11(credentials, uid, start_relay):
+def x11(credentials, uid):
     display = os.environ.get("DISPLAY", "")
-    match = re.fullmatch(r"(unix|localhost|127\.0\.0\.1|\[::1\])?:([0-9]{1,5})(\.[0-9]+)?",
-                         display)
+    match = re.fullmatch(r"(unix|localhost|127\.0\.0\.1|\[::1\])?:(\d+)(\.\d+)?", display)
     if not match:
         return None
     host, number, screen = match.groups()
-    local_display = f":{number}{screen or ''}"
-    sockets = Path("/tmp/.X11-unix")
-    relay = None
+    local = host in (None, "unix")
     auth_display = display
-    if host in (None, "unix"):
-        if not (sockets / f"X{number}").is_socket():
+    if local:
+        if not Path("/tmp/.X11-unix", "X" + number).is_socket():
             return None
+        display = f":{number}{screen or ''}"
     else:
-        port = 6000 + int(number)
-        if port > 65535:
+        # Read the project's network mode before generating the machine override.
+        config = subprocess.check_output(["docker", "compose", "-f", "compose.yaml", "config",
+                                          "--no-env-resolution", "--format", "json", "dev"])
+        if json.loads(config)["services"]["dev"].get("network_mode") != "host":
             return None
-        addresses = ("127.0.0.1", "::1") if host == "localhost" else (host.strip("[]"),)
-        for address in addresses:
-            inode = x11_forward.listener_inode(address, port)
-            if inode is not None:
-                relay = (address, port, inode)
-                break
-        if relay is None:
-            return None
-        # OpenSSH stores its loopback display cookie under the Unix display name.
-        auth_display = "unix" + local_display
-
+        auth_display = f"unix:{number}{screen or ''}"
     try:
         cookies = subprocess.run(["xauth", "nlist", auth_display], capture_output=True, check=True).stdout
     except (FileNotFoundError, subprocess.CalledProcessError):
         return None
     if not cookies.strip():
         return None
-    if relay:
-        sockets = credentials / "ssh"
-        if start_relay:
-            credentials.mkdir(mode=0o700, exist_ok=True)
-            private_directory(credentials, uid)
-            sockets.mkdir(mode=0o700, exist_ok=True)
-            private_directory(sockets, uid)
-            records = relay_cookies(cookies)
-            with x11_forward.lock(sockets):
-                x11_forward.start(sockets, *relay)
-                atomic_write(sockets / "Xauthority", records)
-        return f":0{screen or '.0'}", sockets, sockets
     # Allow the selected display cookie to match the container hostname.
     records = b"".join(b"ffff" + line[4:] + b"\n" for line in cookies.splitlines() if line)
     credentials.mkdir(mode=0o700, exist_ok=True)
@@ -163,10 +114,10 @@ def x11(credentials, uid, start_relay):
         except (FileNotFoundError, subprocess.CalledProcessError):
             return None
         atomic_write(credentials / "Xauthority", cookie.read_bytes())
-    return local_display, sockets, credentials
+    return display
 
 
-def prepare(local, start_relay=False):
+def prepare(local):
     uid, gid = os.getuid(), os.getgid()
     args = {"DEV_UID": str(uid), "DEV_GID": str(gid)}
     env = {}
@@ -177,11 +128,12 @@ def prepare(local, start_relay=False):
         volumes.append(bind(agent, "/run/host-ssh-agent"))
         env["SSH_AUTH_SOCK"] = "/run/host-ssh-agent"
 
-    desktop = x11(desktop_directory(uid), uid, start_relay)
-    if desktop:
-        display, sockets, credentials = desktop
-        volumes.extend([bind(sockets, "/tmp/.X11-unix"),
-                        bind(credentials, "/run/devenv-x11")])
+    credentials = desktop_directory(uid)
+    display = x11(credentials, uid)
+    if display:
+        if display.startswith(":"):
+            volumes.append(bind("/tmp/.X11-unix", "/tmp/.X11-unix"))
+        volumes.append(bind(credentials, "/run/devenv-x11"))
         env.update(DISPLAY=display, XAUTHORITY="/run/devenv-x11/Xauthority")
 
     docker = os.environ.get("DEVENV_DOCKER_SOCKET", "")
@@ -231,7 +183,7 @@ def run(action, compose):
     flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
     with os.fdopen(os.open(local / "compose.lock", flags, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        prepare(local, start_relay=action == "up")
+        prepare(local)
         if action == "up":
             start(compose)
         elif action != "prepare":

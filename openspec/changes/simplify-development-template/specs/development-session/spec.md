@@ -24,13 +24,9 @@ Der Container muss einen verfügbaren SSH-Agenten und ein verfügbares X11-Displ
 - **WHEN** ein Benutzer eine Sitzung mit lokalem X11-Display, Socket und lesbarem Xauthority-Cookie öffnet
 - **THEN** können Anwendungen im Container das Host-Display verwenden.
 
-#### Scenario: X11-Anwendung über SSH starten
-- **WHEN** ein Benutzer `make up` aus einer SSH-Sitzung mit einem verfügbaren OpenSSH-X11-Proxy und passendem Xauthority-Cookie aufruft
-- **THEN** können Anwendungen im Container über einen privaten Unix-Socket das weitergeleitete Display verwenden.
-
-#### Scenario: X11-Weiterleitung bei neuer SSH-Verbindung wiederherstellen
-- **WHEN** ein Benutzer mit einem neuen OpenSSH-X11-Proxy für denselben Screen erneut `make tmux` aufruft
-- **THEN** wechselt das Relay zum neuen Proxy und beendet die abgelöste Weiterleitung. Mount und Display bleiben gleich, sodass die X11-Weiterleitung allein keine Neuerstellung des Containers auslöst.
+#### Scenario: X11-Anwendung über SSH mit Hostnetz starten
+- **WHEN** der Dienst `dev` das Linux-Hostnetz nutzt und die SSH-Sitzung ein Loopback-Display mit passendem Cookie bereitstellt
+- **THEN** erhält der Container den ursprünglichen DISPLAY-Wert und das Cookie für den direkten Zugriff auf den SSH-Listener.
 
 ### Requirement: Zwischenablage im Terminal
 tmux muss kopierten Text per OSC 52 für kompatible Terminalclients bereitstellen (MUST).

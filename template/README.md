@@ -36,15 +36,13 @@ Pro Projekt führt der Helfer Vorbereitung, Start und Cookie-Bereinigung
 nacheinander aus. Nach einem erfolgreichen `make up` entfernt er Cookie-Kopien,
 deren Verzeichnisse der laufende Dienst nicht mehr einbindet.
 
-Über `ssh -X` kann `make up` oder `make tmux` auch das von OpenSSH
-weitergeleitete Display anbinden. Der Helfer verbindet den Loopback-Proxy
-auf dem Docker-Host über einen privaten Unix-Socket mit dem Container.
-Im Container hat das weitergeleitete Display eine feste Nummer, etwa
-`:0.0` für Screen 0. Endet die SSH-Verbindung, beendet der Helfer die
-Weiterleitung. Mit `make tmux` oder `make up` kannst du sie aus einer neuen
-SSH-Sitzung wiederherstellen. Der X11-Mount bleibt dabei am selben Ort.
-Bei einem Wechsel des Relays müssen grafische Anwendungen ihre
-X11-Verbindung neu öffnen.
+Für grafische Programme über `ssh -X` kannst du bei lokalem Docker Engine
+auf Linux in der Projektdatei `compose.yaml` unter `services.dev` die Zeile
+`network_mode: host` ergänzen. Dann übernimmt das Template beispielsweise
+`DISPLAY=localhost:10.0` und das zugehörige Xauthority-Cookie. Der Client
+erreicht den SSH-Listener auf dem Loopback-Interface des Docker-Hosts direkt.
+Dieser Modus teilt das gesamte Hostnetz. Das Standard-Bridge-Netz bleibt
+für Projekte geeignet, die nur Terminal, Zwischenablage oder lokales X11 brauchen.
 
 tmux kopiert mit `y`, `Ctrl-c` oder beim Loslassen der Mausauswahl per OSC 52
 in die Zwischenablage des lokalen Terminals. Erlaube dafür in den
