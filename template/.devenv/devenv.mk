@@ -8,6 +8,16 @@ editor: START_ACTION = editor
 editor: up
 up build rebuild config: PREPARE_ACTION = prepare-host
 up build rebuild config: prepare
+
+# An explicit prepare goal can run before it inherits PREPARE_ACTION. Defer
+# the Compose check when the other goals are built-in actions that repeat it.
+DEVENV_COMPOSE_GOALS := up build rebuild config tmux shell editor openspec-init openspec-update
+ifneq ($(filter $(DEVENV_COMPOSE_GOALS),$(MAKECMDGOALS)),)
+ifeq ($(filter-out prepare $(DEVENV_COMPOSE_GOALS),$(MAKECMDGOALS)),)
+prepare: PREPARE_ACTION = prepare-host
+endif
+endif
+
 prepare:
 	python3 .devenv/prepare.py $(or $(PREPARE_ACTION),prepare) $(COMPOSE)
 build rebuild config:

@@ -88,7 +88,7 @@ class DesktopPreparationTests(unittest.TestCase):
                 "prepare: generated.conf\n"
                 "generated.conf:\n"
                 "\t@printf 'generated\\n' > $@\n"
-                "up: generated.mount\n"
+                "up config: generated.mount\n"
                 "generated.mount:\n"
                 "\t@printf 'services: {dev: {network_mode: host}}\\n' > $@\n"
             )
@@ -110,12 +110,13 @@ class DesktopPreparationTests(unittest.TestCase):
             staging = self.track_editor_staging(project)
             local = project / ".local"
             local.mkdir()
-            for target in ("up", "editor", "build", "rebuild", "config"):
-                with self.subTest(target=target):
+            for goals in (["up"], ["editor"], ["build"], ["rebuild"], ["config"],
+                          ["prepare", "config"], ["-j2", "prepare", "config"]):
+                with self.subTest(goals=goals):
                     (project / "generated.conf").unlink(missing_ok=True)
                     (project / "generated.mount").unlink(missing_ok=True)
-                    command = ["make", target]
-                    if target in ("up", "editor"):
+                    command = ["make", *goals]
+                    if goals[-1] in ("up", "editor", "config"):
                         mount = prepare.bind(staging, str(prepare.EDITOR_COOKIE_STAGE))
                         prepare.write_override(local, {"services": {"dev": {"volumes": [mount]}}})
                         command.append(
