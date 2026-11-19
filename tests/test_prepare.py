@@ -90,8 +90,9 @@ class DesktopPreparationTests(unittest.TestCase):
                 "\t@printf 'generated\\n' > $@\n"
                 "up config: generated.mount\n"
                 ".PHONY: generated.mount\n"
+                "GENERATED_NETWORK ?= host\n"
                 "generated.mount:\n"
-                "\t@printf 'services: {dev: {network_mode: host}}\\n' > $@\n"
+                "\t@printf 'services: {dev: {network_mode: %s}}\\n' $(GENERATED_NETWORK) > $@\n"
             )
             docker = project / "docker"
             docker.write_text(
@@ -141,7 +142,45 @@ class DesktopPreparationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             dev = json.loads((local / "compose.json").read_text())["services"]["dev"]
             self.assertEqual(dev["volumes"], [mount])
-            self.assertFalse((local / "editor-stage").exists())
+            self.assertFalse((local / "devenv-editor-stage").exists())
+
+            legacy = local / "editor-stage"
+            legacy.write_text(str(staging))
+            legacy.chmod(0o600)
+            (local / "compose.json").unlink()
+            subprocess.run(["make", "config", compose], cwd=project, env=env, check=True,
+                           stdout=subprocess.DEVNULL)
+            dev = json.loads((local / "compose.json").read_text())["services"]["dev"]
+            self.assertEqual(dev["volumes"], [mount])
+            self.assertFalse(legacy.exists())
+
+            with (project / "project.mk").open("a") as rules:
+                rules.write("config: export\nexport: prepare generated.mount\n"
+                            "\tcp .local/compose.json .local/export.json\n")
+            legacy.write_text("project marker\n")
+            legacy.chmod(0o600)
+            for goals in (["prepare", "config"], ["-j2", "prepare", "config"]):
+                with self.subTest(export=goals):
+                    (project / "generated.mount").unlink(missing_ok=True)
+                    prepare.write_override(local, cached)
+                    subprocess.run(["make", *goals, compose], cwd=project, env=env, check=True,
+                                   stdout=subprocess.DEVNULL)
+                    self.assertEqual(json.loads((local / "export.json").read_text())
+                                     ["services"]["dev"]["volumes"], [mount])
+                    self.assertEqual(legacy.read_text(), "project marker\n")
+
+            with (project / "project.mk").open("a") as rules:
+                rules.write("prepare: generated.mount\n")
+            for mode, expected in (("host", [mount]), ("bridge", [])):
+                with self.subTest(generated_network=mode):
+                    (project / "generated.mount").unlink(missing_ok=True)
+                    prepare.write_override(local, cached)
+                    subprocess.run(["make", "-j2", "prepare", "config", compose,
+                                    f"GENERATED_NETWORK={mode}"], cwd=project, env=env, check=True,
+                                   stdout=subprocess.DEVNULL)
+                    self.assertEqual(json.loads((local / "export.json").read_text())
+                                     ["services"]["dev"]["volumes"], expected)
+                    self.assertEqual(legacy.read_text(), "project marker\n")
 
     def test_ssh_x11_is_set_per_exec_and_uses_the_effective_compose_config(self):
         with tempfile.TemporaryDirectory() as temporary:

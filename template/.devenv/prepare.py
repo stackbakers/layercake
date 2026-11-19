@@ -162,7 +162,9 @@ def prepare(local, compose=(), action="prepare"):
         env["DEVENV_PROVISION_VM"] = "1"
 
     override = {"services": {"base": {"build": {"args": args}}, "dev": dev}}
-    pending_stage = local / "editor-stage"
+    pending_stage = local / "devenv-editor-stage"
+    legacy_stage = local / "editor-stage"
+    pending_source = legacy_source = None
     keep_pending_stage = False
     if compose:
         stage = editor_directory(uid)
@@ -170,14 +172,16 @@ def prepare(local, compose=(), action="prepare"):
         before_compose = action == "prepare-before-compose"
         remote = ssh_display(display) if action == "editor" else None
         previous_stage = configured_editor_stage(local, stage)
-        candidate = previous_stage
+        pending_source = read_editor_stage(pending_stage, stage, uid)
+        legacy_source = read_editor_stage(legacy_stage, stage, uid)
+        candidate = previous_stage or pending_source or legacy_source
         if starting and (stage.exists() or stage.is_symlink()):
             private_directory(stage, uid)
             if candidate is None and has_staged_ssh_cookies(stage):
                 candidate = stage
         if remote or candidate:
             # Compose needs the generated override to read the network mode.
-            if not previous_stage or not (local / "compose.json").is_file():
+            if not previous_stage:
                 write_override(local, override)
             host_network = uses_host_network(compose, defer_errors=before_compose)
             if host_network:
@@ -190,14 +194,22 @@ def prepare(local, compose=(), action="prepare"):
                         private_directory(candidate, owner)
                     if not starting or has_running_editor_mount(compose, candidate):
                         volumes.append(bind(candidate, str(EDITOR_COOKIE_STAGE)))
+            elif host_network is None and previous_stage:
+                # An input is still pending. Preserve the current mount until
+                # Compose can resolve the effective network mode.
+                volumes.append(bind(previous_stage, str(EDITOR_COOKIE_STAGE)))
             elif before_compose and candidate:
                 # Later prerequisites can still replace a Compose input. Keep
                 # the source available for the next check without mounting it.
+                if not pending_source and os.path.lexists(pending_stage):
+                    raise ValueError(f"Unerwarteter lokaler Pfad: {pending_stage}")
                 atomic_write(pending_stage, os.fsencode(candidate))
                 keep_pending_stage = True
     write_override(local, override)
-    if compose and not keep_pending_stage:
+    if pending_source and not keep_pending_stage:
         pending_stage.unlink(missing_ok=True)
+    if legacy_source:
+        legacy_stage.unlink(missing_ok=True)
 
 
 def write_override(local, override):
@@ -280,17 +292,32 @@ def configured_editor_stage(local, stage):
     try:
         config = json.loads((local / "compose.json").read_bytes())
     except (FileNotFoundError, json.JSONDecodeError):
-        config = {}
+        return None
     volumes = config.get("services", {}).get("dev", {}).get("volumes", [])
-    sources = [mount["source"] for mount in volumes if mount.get("target") == str(EDITOR_COOKIE_STAGE)]
-    pending = local / "editor-stage"
-    if not pending.is_symlink() and pending.is_file():
-        sources.append(os.fsdecode(pending.read_bytes()))
-    for source in map(Path, sources):
-        if source.parent == stage.parent and re.fullmatch(
-            r"devenv-editor-x11-[0-9]+-[0-9a-f]{64}", source.name
-        ):
-            return source
+    for mount in volumes:
+        if mount.get("target") == str(EDITOR_COOKIE_STAGE):
+            source = editor_stage_source(mount["source"], stage)
+            if source:
+                return source
+    return None
+
+
+def read_editor_stage(path, stage, uid):
+    try:
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_uid == uid and stat.S_IMODE(info.st_mode) == 0o600:
+            return editor_stage_source(os.fsdecode(path.read_bytes()), stage)
+    except FileNotFoundError:
+        pass
+    return None
+
+
+def editor_stage_source(value, stage):
+    source = Path(value)
+    if source.parent == stage.parent and re.fullmatch(
+        r"devenv-editor-x11-[0-9]+-[0-9a-f]{64}", source.name
+    ):
+        return source
     return None
 
 

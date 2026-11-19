@@ -18,6 +18,11 @@ führt Installationen neu aus. Danach startet `make up` die neue Image-Version.
 Für Agenten mit Paketmanager-Installationen kannst du dessen `latest`-Kanal
 im eigenen Dockerfile verwenden.
 
+Wenn ein Ziel in `project.mk` die fertige Compose-Konfiguration exportiert
+oder prüft, hänge generierte Compose-Eingaben an `prepare`. Mit
+`prepare: generated.yaml` erzeugt Make die Datei vor der X11-Prüfung,
+auch bei paralleler Ausführung. Das Exportziel hängt von `prepare` ab.
+
 ## SSH, Zwischenablage und VS Code
 
 Der Helfer bindet den SSH-Agenten automatisch ein, wenn `SSH_AUTH_SOCK`
