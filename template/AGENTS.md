@@ -115,15 +115,13 @@ Die folgenden Profile definieren die gewünschte lokale Aufgabenverteilung. Sie 
 
 | Modell | Vorgesehenes Einsatzprofil und Auswahlkriterium |
 | --- | --- |
-| `DeepSeek-V4.1-Flash` | Klar spezifizierte Routineänderungen, einfache Transformationen und kurze Entwürfe mit unmittelbar prüfbarem Ergebnis. |
-| `GPT-6 Astra Low` | Eng begrenzte Analyse- und Reviewaufgaben mit klarem Kontext. |
-| `GPT-6 Astra Medium` | Planung und Analyse mehrstufiger Aufgaben mit überschaubaren Abhängigkeiten. |
-| `GPT-6 Astra High` | Architekturentscheidungen, anspruchsvolle Fehlersuche und Abwägungen unter erheblicher Unsicherheit. |
-| `GPT-6 Astra Extra High` | Besonders schwierige Systemanalysen und folgenreiche Entscheidungen mit vielen Wechselwirkungen. |
-| `GPT-6.1 Sol Low` | Kleine Implementierungen und lokale Fehlerkorrekturen mit klarer Ursache. |
-| `GPT-6.1 Sol Medium` | Umsetzung über mehrere Dateien, Integration und zugehörige Tests bei etabliertem Lösungsweg. |
-| `GPT-6.1 Sol High` | Komplexe Implementierungen, Migrationen und Fehlerbehebung über Komponentengrenzen hinweg. |
-| `GPT-6.1 Sol Extra High` | Tiefgreifende technische Änderungen mit schwierigen Kompatibilitäts- und Korrektheitsfragen. |
+| `GPT-6.2 Astra Medium` | Planung und Analyse mehrstufiger Aufgaben mit überschaubaren Abhängigkeiten. |
+| `GPT-6.2 Astra High` | Architekturentscheidungen, anspruchsvolle Fehlersuche und Abwägungen unter erheblicher Unsicherheit. |
+| `GPT-6.2 Astra Extra High` | Besonders schwierige Systemanalysen und folgenreiche Entscheidungen mit vielen Wechselwirkungen. |
+| `GPT-6.2 Sol Low` | Kleine Implementierungen und lokale Fehlerkorrekturen mit klarer Ursache. |
+| `GPT-6.2 Sol Medium` | Umsetzung über mehrere Dateien, Integration und zugehörige Tests bei etabliertem Lösungsweg. |
+| `GPT-6.2 Sol High` | Komplexe Implementierungen, Migrationen und Fehlerbehebung über Komponentengrenzen hinweg. |
+| `GPT-6.2 Sol Extra High` | Tiefgreifende technische Änderungen mit schwierigen Kompatibilitäts- und Korrektheitsfragen. |
 | `GPT-6.1 Terra Low` | Klar begrenzte Codeänderungen und lokale Prüfungen mit eindeutigem Ziel. |
 | `GPT-6.1 Terra Medium` | Zusammenhängende Implementierungen über mehrere Dateien mit Integration und gezielter Verifikation. |
 | `GPT-6.1 Terra High` | Anspruchsvolle Änderungen und Fehlersuche mit komplexen Abhängigkeiten zwischen Komponenten. |
