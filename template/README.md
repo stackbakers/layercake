@@ -18,12 +18,12 @@ führt Installationen neu aus. Danach startet `make up` die neue Image-Version.
 Für Agenten mit Paketmanager-Installationen kannst du dessen `latest`-Kanal
 im eigenen Dockerfile verwenden.
 
-Gib einem Exportziel in `project.mk` die benötigten Compose-Dateien als
-Voraussetzungen und rufe im Rezept `$(COMPOSE) config` auf. Der Aufruf prüft
-den Netzwerkmodus nach der Dateierzeugung, bevor Compose die Konfiguration
-ausgibt. Compose-Optionen wie `-f` für weitere Dateien kannst du in
-`project.mk` mit `COMPOSE += -f generated.yaml` ergänzen. Generatoren, die
-`.local/compose.json` brauchen, können von `prepare` abhängen.
+Eigene Make-Ziele stehen in `project.mk`. Dort ist `$(COMPOSE)` der
+Compose-Befehl des Projekts. Ein Exportziel kann von `prepare` abhängen
+und im Rezept `$(COMPOSE) config` aufrufen. Für eine generierte zusätzliche
+Compose-Datei ergänze sowohl `COMPOSE += -f generated.yaml` als auch die
+Make-Abhängigkeit der Verbraucher, etwa `up build rebuild config: generated.yaml`.
+Der Generator selbst darf von `prepare` abhängen.
 
 ## SSH, Zwischenablage und VS Code
 
@@ -45,15 +45,12 @@ deren Verzeichnisse der laufende Dienst nicht mehr einbindet.
 
 Für grafische Programme über `ssh -X` kannst du bei lokalem Docker Engine
 auf Linux in der Projektdatei `compose.yaml` unter `services.dev` die Zeile
-`network_mode: host` ergänzen. `make tmux`, `make shell` und VS Code
-übernehmen das aktuelle SSH-Display. Das passende Xauthority-Cookie liegt
+`network_mode: host` ergänzen. `make tmux` und `make shell` übernehmen
+das aktuelle SSH-Display beim Einstieg. Das passende Xauthority-Cookie liegt
 pro Display in einer privaten Datei auf einem flüchtigen Dateisystem im
-Container. Der Client erreicht
-den SSH-Listener auf dem Loopback-Interface des Docker-Hosts direkt.
-Wenn VS Code erstmals SSH-X11 nutzt, ergänzt der Helfer den Cookie-Mount.
-Weitere SSH-Displays und parallele Headless-Aufrufe verwenden den Mount des
-laufenden Dienstes. Ein Headless-Start nach `make down` räumt die alte
-Cookie-Kopie auf. `make config` ist auch ohne laufenden Docker-Daemon möglich.
+Container. Der Client erreicht den SSH-Listener direkt über das
+Loopback-Interface des Docker-Hosts. Im VS-Code-Terminal ist die
+X11-Anbindung auf lokale Desktop-Sitzungen beschränkt.
 In tmux übernehmen neu geöffnete Panes die Umgebung des letzten Attach.
 Bereits geöffnete Panes behalten ihre Prozessumgebung. Wenn deren alte
 SSH-Verbindung beendet ist, öffne ein neues Pane für grafische Programme.
@@ -83,14 +80,12 @@ beim nächsten tmux-Start geladen. Wenn sich ein gebundener Socket bei
 gleichem Pfad ersetzt, erstelle den Container mit `make down && make up` neu.
 
 VS Code verwendet über „Reopen in Container“ denselben Dienst, Workspace und
-Home-Speicher. Für SSH-X11 legt `make editor` eine private Cookie-Kopie
-unter `/dev/shm` auf dem Host ab. Der Start-Hook kann sie nach „Rebuild
-Container“ in das flüchtige Dateisystem des neuen Containers übernehmen.
-Das Profil „Development“ startet die konfigurierte Shell über einen Starter
-im Image und reicht die Argumente von VS Code weiter. Für lokales X11 kommen
-die Werte aus der Compose-Umgebung. Bei abweichender Host-UID stellt der
-Start-Hook eine für `dev` lesbare Cookie-Kopie bereit. Nach einem Template-Update
-aktualisiert `make build` den Starter im Image. Laufzeit-Tokens können in
+Home-Speicher. Das Profil „Development“ startet die konfigurierte Shell mit
+den Argumenten von VS Code. Beim lokalen Desktop-Einstieg stammen Display
+und Cookie aus der Compose-Umgebung. Bei abweichender Host-UID übernimmt
+der Shell-Starter das lokale Cookie in eine private Datei im Container.
+Nach einem Template-Update aktualisiert `make build` den Starter im Image.
+Laufzeit-Tokens können in
 der ignorierten `secrets.env` stehen.
 
 ## OpenSpec und weitere Skills

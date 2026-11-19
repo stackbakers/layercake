@@ -9,10 +9,7 @@
   "updateRemoteUserUID": false,
   "overrideCommand": false,
   "shutdownAction": "none",
-  "postStartCommand": ["python3", "/workspace/.devenv/prepare.py", "editor-x11"],
-  "waitFor": "postStartCommand",
   "remoteEnv": {
-    "DEVENV_EDITOR_DISPLAY": "${localEnv:DISPLAY}",
     "DEVENV_EDITOR_SHELL": "${containerEnv:SHELL}"
   },
   "customizations": {

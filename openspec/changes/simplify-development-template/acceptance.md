@@ -5,7 +5,7 @@
 | Generierung, Build und Shell aus frischem Projekt | Debian und Alpine mit Compose 5.0.0 und 5.7.1 |
 | Host-Anbindung | Test-SSH-Agent, lokales X11 mit Xvfb, Reattach und alternatives `/bin/sh`. |
 | Zwischenablage | Text im tmux-Kopiermodus per OSC 52 an ein kompatibles Terminal senden. Über die Einfügefunktion des Terminals in das aktive Pane einfügen. Dieselben Schritte in einer SSH-Sitzung ohne X11 prüfen. |
-| X11 über SSH | Mit Linux-Hostnetz zwei SSH-Sitzungen mit unterschiedlichen Loopback-Displays öffnen. Dieselbe tmux-Pane weiterverwenden und neue X11-Clients mit den Cookies beider Displays starten. Die automatisierte Prüfung verwendet synthetische Displays und Cookies. |
+| X11 über SSH | Mit Linux-Hostnetz zwei SSH-Sitzungen mit unterschiedlichen Loopback-Displays öffnen. Mit `make shell` oder einem neuen tmux-Pane X11-Clients am jeweiligen Display starten. Der VS-Code-Einstieg über SSH verwendet keine SSH-X11-Cookies. Die automatisierte Prüfung verwendet synthetische Displays und Cookies. |
 | Persistenz | Bearbeitete tmux-Konfiguration nach Container-Recreate erhalten. |
 | Editoreinstieg | Dev Containers CLI startet ein frisches Projekt und erreicht denselben Compose-Dienst als `dev` in `/workspace` mit `/home/dev`. |
 | Werkzeuge | Cached Build behält npm-Testpaket 1.0.0, Rebuild übernimmt 2.0.0. Zusätzlicher Dockerfile-Kontext und Personal-Stufe mit zehn vcsh-Quellen geprüft. |
