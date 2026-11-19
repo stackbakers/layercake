@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -77,6 +78,70 @@ class DesktopPreparationTests(unittest.TestCase):
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_ssh_x11_is_set_per_exec_and_uses_the_effective_compose_config(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary)
+            shutil.copytree(runtime, project / ".devenv")
+            (project / "host.yaml").write_text("services:\n  dev:\n    network_mode: host\n")
+            docker = project / "docker"
+            docker.write_text(
+                f"#!{sys.executable}\n"
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "args = sys.argv[1:]\n"
+                "if 'config' in args and '--images' in args:\n"
+                "    print('dev-image')\n"
+                "if 'config' in args and '--format' in args:\n"
+                "    mode = 'host' if 'host.yaml' in args else 'bridge'\n"
+                "    print(json.dumps({'services': {'dev': {'network_mode': mode}}}))\n"
+                "if 'exec' in args and '-T' in args:\n"
+                "    Path(Path(args[-1]).name).write_bytes(sys.stdin.buffer.read())\n"
+                "elif 'exec' in args:\n"
+                "    with open('sessions', 'a') as log:\n"
+                "        log.write(json.dumps(args[args.index('exec') + 1:]) + '\\n')\n"
+            )
+            docker.chmod(0o700)
+            xauth = project / "xauth"
+            xauth.write_text(
+                '#!/bin/sh\n'
+                'case "$1" in\n'
+                '  nlist) printf "0100 %s\\n" "$2" ;;\n'
+                '  -f) cat > "$2" ;;\n'
+                'esac\n'
+            )
+            xauth.chmod(0o700)
+            env = dict(os.environ, DISPLAY="localhost:10.0", SSH_AUTH_SOCK="",
+                       DEVENV_DOCKER_SOCKET="", PATH=f"{project}:{os.environ['PATH']}")
+            make = ["make", "-f", ".devenv/devenv.mk"]
+            compose = "COMPOSE=docker compose -f compose.yaml -f .local/compose.json -f host.yaml"
+
+            def run(*args, **overrides):
+                subprocess.run([*make, *args], cwd=project, env=dict(env, **overrides), check=True,
+                               stdout=subprocess.DEVNULL)
+
+            override = project / ".local/compose.json"
+            run(compose, "tmux")
+            before = override.read_bytes()
+            self.assertEqual(json.loads(before)["services"]["dev"]["environment"], {})
+            paths = [f"/tmp/.devenv-Xauthority-{os.getuid()}-{number}" for number in (10, 11)]
+            first, second = (project / Path(path).name for path in paths)
+            self.assertEqual(first.read_bytes(), b"ffff unix:10.0\n")
+            run(compose, "config", DISPLAY="localhost:11.0")
+            self.assertFalse(second.exists())
+            run(compose, "shell", DISPLAY="localhost:11.0")
+            run("tmux", DISPLAY="localhost:12.0")
+            self.assertEqual(override.read_bytes(), before)
+            self.assertEqual(first.read_bytes(), b"ffff unix:10.0\n")
+            self.assertEqual(second.read_bytes(), b"ffff unix:11.0\n")
+            sessions = [json.loads(line) for line in (project / "sessions").read_text().splitlines()]
+            tmux = ["dev", "tmux", "new-session", "-A", "-s", "dev"]
+            self.assertEqual(sessions, [
+                ["-e", "DISPLAY=localhost:10.0", "-e", f"XAUTHORITY={paths[0]}", *tmux],
+                ["-e", "DISPLAY=localhost:11.0", "-e", f"XAUTHORITY={paths[1]}",
+                 "dev", "sh", "-c", 'exec "$SHELL" -i'],
+                tmux,
+            ])
+
     def test_cleanup_follows_running_mounts_instead_of_the_prepared_override(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary) / "project"
@@ -99,7 +164,6 @@ class DesktopPreparationTests(unittest.TestCase):
                 patch.dict(os.environ, {"DISPLAY": ":99"}, clear=True),
                 patch.object(prepare.Path, "is_socket", return_value=True),
                 patch.object(prepare.subprocess, "run", side_effect=xauth),
-                patch.object(prepare.subprocess, "check_output", return_value=b'{"services":{"dev":{}}}'),
             ):
                 prepare.run("prepare", [])
                 dev = json.loads(override.read_text())["services"]["dev"]
@@ -114,16 +178,6 @@ class DesktopPreparationTests(unittest.TestCase):
                 self.assertEqual(cookie.read_bytes(), b"ffff test-cookie\n")
                 self.assertTrue(legacy_cookie.is_file())
                 self.assertTrue(desktop_mount["read_only"])
-
-                for display in ("localhost:10.0", "127.0.0.1:11", "[::1]:12.1"):
-                    with patch.dict(os.environ, {"DISPLAY": display}), patch.object(
-                        prepare.subprocess, "check_output",
-                        return_value=b'{"services":{"dev":{"network_mode":"host"}}}',
-                    ):
-                        prepare.run("prepare", [])
-                        forwarded = json.loads(override.read_text())["services"]["dev"]
-                        self.assertEqual(forwarded["environment"]["DISPLAY"], display)
-                        self.assertEqual(forwarded["volumes"], [desktop_mount])
 
                 for display in ("", "localhost:10.0"):
                     with self.subTest(display=display):

@@ -3,14 +3,14 @@
 ## 1. Projektstruktur und Basis-Images
 
 - [x] 1.1 Generator auf projektbesessenes Compose und Dockerfile sowie gemeinsame Template-Dateien umstellen. Für Debian und Alpine in getrennten leeren Verzeichnissen erzeugen und Compose validieren.
-- [x] 1.2 Basiswerkzeuge einschließlich Git, sudo, tmux, SSH, xclip und OpenSpec installieren. Beide Varianten mit projektbezogenem Benutzer starten und Werkzeuge als dieser Benutzer prüfen.
+- [x] 1.2 Basiswerkzeuge einschließlich Git, sudo, tmux, SSH und OpenSpec installieren. Beide Varianten mit projektbezogenem Benutzer starten und Werkzeuge als dieser Benutzer prüfen.
 - [x] 1.3 Komponentenmanager, fest installierte Agenten und überholte Standard-Konfiguration aus der Ausgabe entfernen. Generierung ohne benachbarte Repos testen und die beiden zentralen Dateien im Quickstart erläutern.
 
 ## 2. Sitzung und Hostintegration
 
 - [x] 2.1 Kleines Makefile und Host-Vorbereitung für Benutzer, Socket-Pfade und lokale Secrets einführen. Headless-Start, ignorierte lokale Dateien und verständliche Fehler bei explizit angeforderter fehlender Anbindung prüfen.
 - [x] 2.2 Persistentes Home, tmux-Standardziel, direkten Shell-Einstieg und Initialisierung fehlender Vorgaben implementieren. Mit alternativer Shell erneut verbinden und nach Recreate den Erhalt einer geänderten Datei prüfen.
-- [x] 2.3 SSH-Socket, X11-Socket, Xauthority, tmux-Umgebungsaktualisierung und PRIMARY-/CLIPBOARD-Bindings anbinden. Mit Test-Agent und isoliertem X-Server beide Richtungen prüfen. Desktop- und Headless-Betrieb dokumentieren.
+- [x] 2.3 SSH-Socket, lokales X11 und Xauthority anbinden. tmux-Kopieren per OSC 52 und Einfügen über das Terminal dokumentieren.
 - [x] 2.4 VS-Code-Adapter auf denselben Service richten. Service, Workspace, UID und Home gegen den Terminal-Einstieg prüfen.
 
 ## 3. Erweiterungen und Skills
@@ -29,7 +29,7 @@
 ## 5. Integrations- und Operatorabnahme
 
 - [x] 5.1 Frische Debian- und Alpine-Projekte mit Compose 5.0.0 und der regulären Testversion bis zum Terminalstart prüfen. Varianten, Agent-Versionen und Ergebnisse festhalten.
-- [x] 5.2 Auf dem Linux-Desktop SSH-Agent, Copy/Paste beider X-Selektionen in beide Richtungen, tmux-Reattach und VS Code am selben Workspace praktisch abnehmen.
+- [x] 5.2 Auf dem Linux-Desktop SSH-Agent, tmux-Reattach und VS Code am selben Workspace praktisch abnehmen. Aktuelle Zwischenablage-Prüfung in der Abnahmematrix festhalten.
 - [x] 5.3 Die vier dokumentierten Agent-Beispiele bis zur interaktiven Oberfläche oder Anmeldung starten. Abnahme mit frischem Home durchführen und Resultate je unterstützter Plattform festhalten.
 - [x] 5.4 Abnahmeprotokoll und finalen Diff prüfen. Nach bestandenen Prüfungen den lokalen Versionsabschluss für das Template verifizieren.
 

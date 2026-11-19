@@ -77,44 +77,23 @@ def cleanup_x11(compose):
             (directory / "Xauthority").unlink(missing_ok=True)
 
 
-def x11(credentials, uid):
-    display = os.environ.get("DISPLAY", "")
-    match = re.fullmatch(r"(unix|localhost|127\.0\.0\.1|\[::1\])?:(\d+)(\.\d+)?", display)
-    if not match:
-        return None
-    host, number, screen = match.groups()
-    local = host in (None, "unix")
-    auth_display = display
-    if local:
-        if not Path("/tmp/.X11-unix", "X" + number).is_socket():
-            return None
-        display = f":{number}{screen or ''}"
-    else:
-        # Read the project's network mode before generating the machine override.
-        config = subprocess.check_output(["docker", "compose", "-f", "compose.yaml", "config",
-                                          "--no-env-resolution", "--format", "json", "dev"])
-        if json.loads(config)["services"]["dev"].get("network_mode") != "host":
-            return None
-        auth_display = f"unix:{number}{screen or ''}"
+def x11_cookie(display):
     try:
-        cookies = subprocess.run(["xauth", "nlist", auth_display], capture_output=True, check=True).stdout
+        cookies = subprocess.run(["xauth", "nlist", display], capture_output=True, check=True).stdout
     except (FileNotFoundError, subprocess.CalledProcessError):
         return None
     if not cookies.strip():
         return None
     # Allow the selected display cookie to match the container hostname.
     records = b"".join(b"ffff" + line[4:] + b"\n" for line in cookies.splitlines() if line)
-    credentials.mkdir(mode=0o700, exist_ok=True)
-    private_directory(credentials, uid)
-    with tempfile.TemporaryDirectory(dir=credentials) as temp:
+    with tempfile.TemporaryDirectory() as temp:
         cookie = Path(temp) / "Xauthority"
         try:
             subprocess.run(["xauth", "-f", str(cookie), "nmerge", "-"],
                            input=records, capture_output=True, check=True)
         except (FileNotFoundError, subprocess.CalledProcessError):
             return None
-        atomic_write(credentials / "Xauthority", cookie.read_bytes())
-    return display
+        return cookie.read_bytes() if cookie.is_file() else None
 
 
 def prepare(local):
@@ -128,13 +107,19 @@ def prepare(local):
         volumes.append(bind(agent, "/run/host-ssh-agent"))
         env["SSH_AUTH_SOCK"] = "/run/host-ssh-agent"
 
-    credentials = desktop_directory(uid)
-    display = x11(credentials, uid)
-    if display:
-        if display.startswith(":"):
-            volumes.append(bind("/tmp/.X11-unix", "/tmp/.X11-unix"))
-        volumes.append(bind(credentials, "/run/devenv-x11"))
-        env.update(DISPLAY=display, XAUTHORITY="/run/devenv-x11/Xauthority")
+    display = os.environ.get("DISPLAY", "")
+    desktop = re.fullmatch(r"(?:unix)?:(\d+)(\.\d+)?", display)
+    if desktop and Path("/tmp/.X11-unix", "X" + desktop[1]).is_socket():
+        cookie = x11_cookie(display)
+        if cookie:
+            credentials = desktop_directory(uid)
+            credentials.mkdir(mode=0o700, exist_ok=True)
+            private_directory(credentials, uid)
+            atomic_write(credentials / "Xauthority", cookie)
+            volumes.extend([bind("/tmp/.X11-unix", "/tmp/.X11-unix"),
+                            bind(credentials, "/run/devenv-x11")])
+            env.update(DISPLAY=f":{desktop[1]}{desktop[2] or ''}",
+                       XAUTHORITY="/run/devenv-x11/Xauthority")
 
     docker = os.environ.get("DEVENV_DOCKER_SOCKET", "")
     if docker:
@@ -164,10 +149,39 @@ def start(compose):
     cleanup_x11(compose)
 
 
+def session(action, compose):
+    display = os.environ.get("DISPLAY", "")
+    remote = re.fullmatch(r"(?:localhost|127\.0\.0\.1|\[::1\]):([0-9]{1,5})(\.[0-9]+)?", display)
+    options = []
+    if remote and int(remote[1]) <= 65535 - 6000:
+        config = subprocess.check_output([*compose, "config", "--no-env-resolution",
+                                          "--format", "json", "dev"])
+        if json.loads(config)["services"]["dev"].get("network_mode") == "host":
+            # OpenSSH stores loopback display cookies under the Unix display name.
+            cookie = x11_cookie(f"unix:{remote[1]}{remote[2] or ''}")
+            if cookie:
+                # Use a private file per display. The cookie travels on stdin.
+                authority = f"/tmp/.devenv-Xauthority-{os.getuid()}-{int(remote[1])}"
+                subprocess.run(
+                    [*compose, "exec", "-T", "dev", "sh", "-ec",
+                     'umask 077; file=$(mktemp /tmp/.devenv-xauth.XXXXXXXXXX); '
+                     'trap \'rm -f -- "$file"\' EXIT; cat > "$file"; mv -fT -- "$file" "$1"',
+                     "devenv-x11", authority],
+                    input=cookie, check=True,
+                )
+                options = ["-e", f"DISPLAY={display}", "-e", f"XAUTHORITY={authority}"]
+    command = (["tmux", "new-session", "-A", "-s", "dev"] if action == "tmux"
+               else ["sh", "-c", 'exec "$SHELL" -i'])
+    os.execvp(compose[0], [*compose, "exec", *options, "dev", *command])
+
+
 def run(action, compose):
     if os.getuid() == 0:
         raise ValueError("Bitte als normaler Entwicklungsbenutzer ausführen")
     os.umask(0o077)
+    if action in ("tmux", "shell") and compose:
+        session(action, compose)
+        return
     local = Path(".local")
     if local.is_symlink():
         raise ValueError(".local darf kein Symlink sein")

@@ -38,9 +38,14 @@ deren Verzeichnisse der laufende Dienst nicht mehr einbindet.
 
 Für grafische Programme über `ssh -X` kannst du bei lokalem Docker Engine
 auf Linux in der Projektdatei `compose.yaml` unter `services.dev` die Zeile
-`network_mode: host` ergänzen. Dann übernimmt das Template beispielsweise
-`DISPLAY=localhost:10.0` und das zugehörige Xauthority-Cookie. Der Client
-erreicht den SSH-Listener auf dem Loopback-Interface des Docker-Hosts direkt.
+`network_mode: host` ergänzen. `make tmux` und `make shell` übernehmen
+das aktuelle SSH-Display und hinterlegen das passende Xauthority-Cookie
+in einer privaten Datei pro Display im Container. Der Client erreicht
+den SSH-Listener auf dem Loopback-Interface des Docker-Hosts direkt.
+Eine neue Displaynummer allein ändert die Compose-Konfiguration nicht.
+In tmux übernehmen neu geöffnete Panes die Umgebung des letzten Attach.
+Bereits geöffnete Panes behalten ihre Prozessumgebung. Wenn deren alte
+SSH-Verbindung beendet ist, öffne ein neues Pane für grafische Programme.
 Dieser Modus teilt das gesamte Hostnetz. Das Standard-Bridge-Netz bleibt
 für Projekte geeignet, die nur Terminal, Zwischenablage oder lokales X11 brauchen.
 

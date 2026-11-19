@@ -7,10 +7,8 @@ COMPOSE = docker compose -f compose.yaml -f .local/compose.json
 up build rebuild config: prepare
 prepare up build rebuild config:
 	python3 .devenv/prepare.py $@ $(COMPOSE)
-tmux: up
-	$(COMPOSE) exec dev tmux new-session -A -s dev
-shell: up
-	$(COMPOSE) exec dev sh -c 'exec "$$SHELL" -i'
+tmux shell: up
+	python3 .devenv/prepare.py $@ $(COMPOSE)
 stop down:
 	$(COMPOSE) $@
 
