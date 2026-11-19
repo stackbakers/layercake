@@ -1,0 +1,35 @@
+# Spec Delta
+
+## Purpose
+
+Profile ermöglichen Teams und Einzelpersonen, aus derselben Grundumgebung eigenständige Entwicklungsumgebungen abzuleiten.
+
+## ADDED Requirements
+
+### Requirement: Lineare Ableitung
+Ein Profil MUST höchstens ein Elternprofil und eine geordnete Liste wiederverwendbarer Layer unterstützen. Basis und abgeleitete Profile MUST als Generatorquelle verwendbar sein.
+
+#### Scenario: Projekt aus einem Enkelprofil
+- **WHEN** ein Teamprofil ein Organisationsprofil mit Volume erweitert und selbst eine Toolchain ergänzt
+- **THEN** enthält ein daraus erzeugtes eigenständiges Git-Projekt beide Beiträge in Eltern-Kind-Reihenfolge und kann erneut als Profilbasis dienen.
+
+### Requirement: Eindeutige Beiträge
+Das System MUST Docker-Buildstufen, Compose-Dienste und Mounts sowie Dotfile-Zuordnungen unabhängig kombinieren. Zyklen, Mehrfacheltern, widersprüchliche Revisionen und ungeklärte Zielkonflikte MUST vor dem Build mit Herkunft gemeldet werden.
+
+#### Scenario: Konkurrierende Mounts
+- **WHEN** zwei Layer verschiedene Quellen für denselben Zielpfad wählen
+- **THEN** benennt die Prüfung beide Beiträge und verlangt eine ausdrückliche Auswahl im abgeleiteten Profil.
+
+### Requirement: Terminalunabhängiger Einstieg
+Die Basis MUST Git, Containerbetrieb, persistentes Home, die Skills provision-vm und template-update, optionale SSH-Agent- und lokale X11-Anbindung sowie konfigurierbare Shell- und Multiplexer-Einstiege bereitstellen.
+
+#### Scenario: Entwickler wechselt Multiplexer
+- **WHEN** ein Layer Zsh und Screen installiert und auswählt
+- **THEN** öffnet make shell Zsh und make mux verbindet nach Detach erneut dieselbe Screen-Sitzung, auch ohne DISPLAY und SSH-Agent.
+
+### Requirement: Automatische Abnahme
+make acceptance MUST auf einem geeigneten Linux-Runner Generierung, echte Builds und Laufzeit, SSH, lokales X11, Headless-Betrieb, Konflikte und persistente Homes prüfen. Fehlende Pflichtvoraussetzungen MUST einen nicht erfolgreichen Status ergeben.
+
+#### Scenario: Drei unabhängige Checkouts
+- **WHEN** zwei Entwickler unterschiedliche private Einstellungen nutzen und CI ausschließlich das Teamprofil baut
+- **THEN** prüft die Suite Shell, Sitzung und Toolchain im Container, die Erreichbarkeit des Teamdienstes, den Inhalt des Mounts und die Abwesenheit privater Testmarker im gemeinsamen Image und Releasearchiv.
