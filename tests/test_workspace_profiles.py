@@ -328,6 +328,98 @@ class WorkspaceProfileTests(unittest.TestCase):
         self.assertEqual(dev["environment"]["CANARY"].replace("$$", "$"), raw_env)
         self.assertEqual(dev["environment"]["LITERAL"].replace("$$", "$"), "$DOLLAR")
 
+    def test_native_fragment_paths_and_symbolic_values_survive_static_references(self):
+        app = self.repo("application")
+        layer = self.repo("nested layer")
+        root = layer / "definitions"
+        root.mkdir()
+        included = root / "included"
+        included.mkdir()
+        expanded = self.root / 'host files $with "quotes"'
+        expanded.mkdir()
+        context = expanded / "build"
+        context.mkdir()
+        (context / "Fixture.Dockerfile").write_text("FROM scratch\n")
+        for filename in ("labels", "env", "config", "secret", "credentials"):
+            (expanded / filename).write_text("FIXTURE_NAME=fixture\n")
+        (app / ".copier-answers.yml").write_text("project_name: paths\nvariant: debian\n")
+        (app / ".env").write_text(f"WORKSPACE_FILES='{expanded}'\nWORKSPACE_VALUE=synthetic-render-value\n")
+
+        paths = "${WORKSPACE_FILES}"
+        inherited = {
+            "image": "alpine",
+            "build": {
+                "context": f"{paths}/build",
+                "dockerfile": f"{paths}/build/Fixture.Dockerfile",
+                "additional_contexts": {"assets": f"{paths}"},
+                "args": {"FROM_ENV": "${WORKSPACE_VALUE}", "KEY_ONLY": None},
+            },
+            "command": ["echo", "a literal $$DOLLAR"],
+            "environment": {"VALUE": "${WORKSPACE_VALUE}"},
+            "env_file": [f"{paths}/env"],
+            "label_file": [f"{paths}/labels"],
+            "develop": {"watch": [{"path": paths, "action": "rebuild"}]},
+            "credential_spec": {"file": f"{paths}/credentials"},
+        }
+        (included / "services.yaml").write_text(yaml.safe_dump({
+            "services": {"included": inherited},
+            "configs": {"sample": {"file": f"{paths}/config"}},
+            "secrets": {"sample": {"file": f"{paths}/secret"}},
+            "networks": {"backend": {}},
+            "volumes": {"cache": {}},
+        }))
+        (root / "base.yaml").write_text(yaml.safe_dump({
+            "services": {"base-image": {"image": "alpine", "environment": {"EXTENDED": "${WORKSPACE_VALUE}"}}},
+        }))
+        compose_file = root / "compose.yaml"
+        compose_file.write_text(yaml.safe_dump({
+            "include": ["./included/services.yaml"],
+            "services": {"side": {"extends": {"file": "./base.yaml", "service": "base-image"}}},
+        }))
+        origin = profiles.Origin(str(layer))
+        contribution = profiles.Contribution("compose", origin, layer, None, None, compose_file, {}, {})
+        fragment = runtime.source_model(contribution, "paths", app)
+        service = fragment["services"]["included"]
+        build = service["build"]
+        observed = {
+            "context": build["context"],
+            "dockerfile": build["dockerfile"],
+            "additional_context": build["additional_contexts"]["assets"],
+            "env": service["env_file"][0]["path"],
+            "labels": service["label_file"][0],
+            "watch": service["develop"]["watch"][0]["path"],
+            "credentials": service["credential_spec"]["file"],
+            "config": fragment["configs"]["sample"]["file"],
+            "secret": fragment["secrets"]["sample"]["file"],
+        }
+        expected = {
+            "context": context, "dockerfile": context / "Fixture.Dockerfile",
+            "additional_context": expanded, "env": expanded / "env", "labels": expanded / "labels",
+            "watch": expanded, "credentials": expanded / "credentials",
+            "config": expanded / "config", "secret": expanded / "secret",
+        }
+        self.assertEqual({key: value.replace("$$", "$") for key, value in observed.items()},
+                         {key: str(path) for key, path in expected.items()})
+        self.assertEqual(service["environment"]["VALUE"], "${WORKSPACE_VALUE}")
+        self.assertEqual(fragment["services"]["side"]["environment"]["EXTENDED"], "${WORKSPACE_VALUE}")
+        self.assertEqual(build["args"], {"FROM_ENV": "${WORKSPACE_VALUE}", "KEY_ONLY": None})
+        self.assertEqual(service["command"], ["echo", "a literal $$DOLLAR"])
+        self.assertNotIn("command", fragment["services"]["side"])
+        self.assertNotIn("entrypoint", fragment["services"]["side"])
+        self.assertNotIn("synthetic-render-value", json.dumps(fragment))
+        self.assertEqual(set(fragment["services"]), {"included", "side"})
+
+        consumer = app / "compose.yaml"
+        consumer.write_text(yaml.safe_dump({"services": {"consumer": {
+            "image": "alpine", "configs": ["sample"], "secrets": ["sample"],
+            "networks": ["backend"], "volumes": ["cache:/data"],
+        }}}))
+        stack = profiles.Stack()
+        stack.add(contribution)
+        stack.add(profiles.Contribution("consumer", profiles.Origin(str(app)),
+                                        app, None, None, consumer, {}, {}))
+        runtime.validate_profile_compose(stack, app)
+
     def test_dotfile_context_replaces_stale_or_injected_files(self):
         source = self.root / "versioned-content"
         source.write_text("pinned")

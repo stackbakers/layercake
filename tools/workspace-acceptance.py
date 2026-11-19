@@ -462,8 +462,17 @@ def profile_family(fixture):
                          "x11-utils && rm -rf /var/lib/apt/lists/*\nUSER dev\n")
     (app / "service").mkdir()
     (app / "service/index.html").write_text("team-service")
+    context = app / "aux-context"
+    context.mkdir()
+    (context / "Dockerfile").write_text("FROM alpine:3.22\nCOPY marker /built-from\n")
+    (context / "marker").write_text("aux-fallback\n")
     (app / "compose.yaml").write_text(yaml.safe_dump({"services": {
         "team-http": team_service(),
+        "aux": {
+            "build": {"context": "${DEVENV_ACCEPTANCE_AUX_CONTEXT:-./aux-context}"},
+            "command": ["sleep", "infinity"],
+            "volumes": ["${DEVENV_ACCEPTANCE_DATA_DIR:-./service}:/live:ro"],
+        },
         "dev": {"volumes": ["${PWD}:/app-bind:ro"], "environment": {
             "ACCEPTANCE_LITERAL": "${DEVENV_ACCEPTANCE_LITERAL:-$$DEFAULT}"}}}
     }))
@@ -592,14 +601,24 @@ def lifecycle(fixture, host, agent_env, fingerprint):
     alternate = anna / ".local" / 'data $with "quotes"'
     alternate.mkdir()
     (alternate / "index.html").write_text("anna-dynamic-service")
+    auxiliary_context = anna / ".local" / 'aux $build "context"'
+    auxiliary_context.mkdir()
+    (auxiliary_context / "Dockerfile").write_text("FROM alpine:3.22\nCOPY marker /built-from\n")
+    (auxiliary_context / "marker").write_text("aux-absolute\n")
     literal = 'literal $TOKEN with "quotes"'
     (anna / ".env").write_text(
-        f"DEVENV_ACCEPTANCE_DATA_DIR='{alternate}'\nDEVENV_ACCEPTANCE_LITERAL='{literal}'\n")
+        f"DEVENV_ACCEPTANCE_DATA_DIR='{alternate}'\n"
+        f"DEVENV_ACCEPTANCE_AUX_CONTEXT='{auxiliary_context}'\n"
+        f"DEVENV_ACCEPTANCE_LITERAL='{literal}'\n")
     make(anna, "config")
     make(anna, "up")
     check(dev(anna, "cat", "/app-bind/marker") == "team-head", "Dynamischer PWD-Bind fehlt")
     check(dev(anna, "printenv", "ACCEPTANCE_LITERAL") == literal, "Compose hat den Wert erneut interpoliert")
     make(ben, "up")
+    check(compose(anna, "exec", "-T", "aux", "cat", "/built-from", "/live/index.html") ==
+          "aux-absolute\nanna-dynamic-service", "Absoluter Buildkontext oder Bind des Zusatzdiensts fehlt")
+    check(compose(ben, "exec", "-T", "aux", "cat", "/built-from", "/live/index.html") ==
+          "aux-fallback\nteam-service", "Relativer Buildkontext oder Bind des Zusatzdiensts fehlt")
     models = [read_profile(path / ".local/compose.json") for path in (anna, ben)]
     check(models[0]["name"] != models[1]["name"], "Checkouts teilen Compose-Projektnamen")
     ben_id = compose(ben, "ps", "-q", "dev")

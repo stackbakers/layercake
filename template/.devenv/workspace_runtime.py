@@ -52,6 +52,31 @@ def path_value(path):
     return str(path).replace("$", "$$")
 
 
+def resolved_fragment(command, options, declared, app):
+    # The Compose serializer drops unused resources. Reference them during
+    # this fragment's parse, since a later fragment may be their actual user.
+    references = {}
+    if declared.get("networks"):
+        references["networks"] = list(declared["networks"])
+    for kind in ("configs", "secrets", "volumes"):
+        if declared.get(kind):
+            references[kind] = [{"source": key, "target": f"/{kind}/{index}"}
+                                for index, key in enumerate(declared[kind])]
+    if not references:
+        return compose_json(command, *options, app=app)
+    for volume in references.get("volumes", []):
+        volume["type"] = "volume"
+    service = "devenv-resource-references"
+    while service in declared.get("services", {}):
+        service += "_"
+    with tempfile.TemporaryDirectory(prefix="devenv-compose-resources-") as temporary:
+        path = Path(temporary) / "references.json"
+        write_json(path, {"services": {service: {"image": "scratch", **references}}})
+        model = compose_json([*command, "-f", str(path)], *options, app=app)
+    del model["services"][service]
+    return model
+
+
 def source_model(item, project, app):
     path = item.compose
     command = ["docker", "compose", "--project-name", project, "--project-directory",
@@ -64,39 +89,26 @@ def source_model(item, project, app):
         command += ["--env-file", str(dotenv) if dotenv.is_file() and not disabled else os.devnull]
     options = ("--no-consistency", "--no-env-resolution", "--no-normalize")
     try:
-        model = compose_json(command, *options, "--no-interpolate", app=app)
-        if any("volumes" in service or "env_file" in service
-               for service in model.get("services", {}).values()):
-            resolved = compose_json(command, *options, app=app)
-        else:
-            resolved = None
+        declared = compose_json(command, *options, "--no-interpolate", "--no-path-resolution", app=app)
+        model = resolved_fragment(command, options, declared, app)
     except ValueError as error:
         raise ValueError(f"{item.origin}: {path}: {error}") from None
     model.pop("name", None)
-    # Paths from Compose itself already have the right base. A literal dollar
-    # in that base must survive additional parses of the generated model.
-    if "$" in str(path.parent):
-        prefix = str(path.parent) + "/"
-
-        def escape(value):
-            if isinstance(value, dict):
-                return {key: escape(nested) for key, nested in value.items()}
-            if isinstance(value, list):
-                return [escape(nested) for nested in value]
-            if isinstance(value, str) and value.startswith(prefix):
-                return path_value(prefix) + value[len(prefix):]
-            return value
-
-        model = escape(model)
-    if resolved is not None:
-        for name, service in model.get("services", {}).items():
-            native = resolved["services"][name]
-            for key in ("volumes", "env_file"):
-                if key in native:
-                    # Compose has classified the source type and anchored
-                    # its path after interpolation. Its config serializer
-                    # has already escaped literal dollars for the next parse.
-                    service[key] = native[key]
+    # Native Compose resolves every path in the fragment after interpolation
+    # and escapes literal dollars for re-parsing. Keep runtime environment
+    # and build arguments deferred rather than writing their values to disk.
+    for name, service in model.get("services", {}).items():
+        original = declared["services"][name]
+        # Compose emits implicit null commands. Preserve their absence so that
+        # a fragment without a command cannot reset an earlier entry point.
+        for key in ("environment", "command", "entrypoint"):
+            if key in original:
+                service[key] = original[key]
+            else:
+                service.pop(key, None)
+        build = original.get("build") or {}
+        if "args" in build:
+            service["build"]["args"] = build["args"]
     return model
 
 
