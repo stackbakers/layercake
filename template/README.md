@@ -39,9 +39,12 @@ deren Verzeichnisse der laufende Dienst nicht mehr einbindet.
 Über `ssh -X` kann `make up` oder `make tmux` auch das von OpenSSH
 weitergeleitete Display anbinden. Der Helfer verbindet den Loopback-Proxy
 auf dem Docker-Host über einen privaten Unix-Socket mit dem Container.
-Aus `localhost:10.0` wird im Container beispielsweise `:10.0`. Läuft die
-SSH-Verbindung aus, beendet der Helfer die Weiterleitung. Stelle sie bei
-einer neuen SSH-Verbindung mit `make up` erneut her.
+Im Container hat das weitergeleitete Display eine feste Nummer, etwa
+`:0.0` für Screen 0. Endet die SSH-Verbindung, beendet der Helfer die
+Weiterleitung. Mit `make tmux` oder `make up` kannst du sie aus einer neuen
+SSH-Sitzung wiederherstellen. Der X11-Mount bleibt dabei am selben Ort.
+Bei einem Wechsel des Relays müssen grafische Anwendungen ihre
+X11-Verbindung neu öffnen.
 
 tmux kopiert mit `y`, `Ctrl-c` oder beim Loslassen der Mausauswahl per OSC 52
 in die Zwischenablage des lokalen Terminals. Erlaube dafür in den

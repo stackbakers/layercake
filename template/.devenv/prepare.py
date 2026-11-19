@@ -64,6 +64,11 @@ def cleanup_x11(compose):
         private_directory(credentials, uid)
     candidates = [directory for directory in (legacy, credentials)
                   if (directory / "Xauthority").is_file()]
+    forwarded = credentials / "ssh"
+    if forwarded.exists() or forwarded.is_symlink():
+        private_directory(forwarded, uid)
+        if (forwarded / "X0").is_socket() or (forwarded / "Xauthority").is_file():
+            candidates.append(forwarded)
     if not candidates:
         return
 
@@ -76,7 +81,27 @@ def cleanup_x11(compose):
                for mount in json.loads(line) if mount["Type"] == "bind"}
     for directory in candidates:
         if directory.resolve() not in mounted:
-            (directory / "Xauthority").unlink(missing_ok=True)
+            if directory == forwarded:
+                with x11_forward.lock(forwarded):
+                    x11_forward.stop(forwarded)
+            else:
+                (directory / "Xauthority").unlink(missing_ok=True)
+
+
+def relay_cookies(cookies):
+    # Xauthority records are big-endian length-prefixed fields. Remap the
+    # display number to 0 and use FamilyWild for the container hostname.
+    records = []
+    for line in cookies.splitlines():
+        if not line.strip():
+            continue
+        record = bytes.fromhex(line.decode())
+        number = 4 + int.from_bytes(record[2:4], "big")
+        end = number + 2 + int.from_bytes(record[number:number + 2], "big")
+        if end + 4 > len(record):
+            raise ValueError("Ungültiger Xauthority-Eintrag")
+        records.append(b"\xff\xff" + record[2:number] + b"\x00\x010" + record[end:])
+    return b"".join(records)
 
 
 def x11(credentials, uid, start_relay):
@@ -107,9 +132,6 @@ def x11(credentials, uid, start_relay):
             return None
         # OpenSSH stores its loopback display cookie under the Unix display name.
         auth_display = "unix" + local_display
-        key = hashlib.sha256(os.fsencode(credentials) + repr(relay).encode()).hexdigest()[:32]
-        credentials = credentials.with_name(f"devenv-x11-{uid}-{key}")
-        sockets = credentials
 
     try:
         cookies = subprocess.run(["xauth", "nlist", auth_display], capture_output=True, check=True).stdout
@@ -117,8 +139,18 @@ def x11(credentials, uid, start_relay):
         return None
     if not cookies.strip():
         return None
-    if relay and not start_relay:
-        return local_display, sockets, credentials
+    if relay:
+        sockets = credentials / "ssh"
+        if start_relay:
+            credentials.mkdir(mode=0o700, exist_ok=True)
+            private_directory(credentials, uid)
+            sockets.mkdir(mode=0o700, exist_ok=True)
+            private_directory(sockets, uid)
+            records = relay_cookies(cookies)
+            with x11_forward.lock(sockets):
+                x11_forward.start(sockets, *relay)
+                atomic_write(sockets / "Xauthority", records)
+        return f":0{screen or '.0'}", sockets, sockets
     # Allow the selected display cookie to match the container hostname.
     records = b"".join(b"ffff" + line[4:] + b"\n" for line in cookies.splitlines() if line)
     credentials.mkdir(mode=0o700, exist_ok=True)
@@ -131,8 +163,6 @@ def x11(credentials, uid, start_relay):
         except (FileNotFoundError, subprocess.CalledProcessError):
             return None
         atomic_write(credentials / "Xauthority", cookie.read_bytes())
-    if relay:
-        x11_forward.start(sockets / f"X{number}", *relay)
     return local_display, sockets, credentials
 
 
