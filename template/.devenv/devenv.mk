@@ -18,7 +18,10 @@ prepare: PREPARE_ACTION = prepare-before-compose
 endif
 endif
 
-prepare:
+# Read the final COMPOSE value after project.mk has been loaded.
+.SECONDEXPANSION:
+devenv_compose_inputs = $(shell python3 .devenv/prepare.py compose-inputs '$(subst ','"'"',$(COMPOSE))')
+prepare: | $$(devenv_compose_inputs)
 	python3 .devenv/prepare.py $(or $(PREPARE_ACTION),prepare) $(COMPOSE)
 build rebuild config:
 	python3 .devenv/prepare.py $@ $(COMPOSE)

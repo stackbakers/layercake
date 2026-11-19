@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -194,10 +195,6 @@ def prepare(local, compose=(), action="prepare"):
                         private_directory(candidate, owner)
                     if not starting or has_running_editor_mount(compose, candidate):
                         volumes.append(bind(candidate, str(EDITOR_COOKIE_STAGE)))
-            elif host_network is None and previous_stage:
-                # An input is still pending. Preserve the current mount until
-                # Compose can resolve the effective network mode.
-                volumes.append(bind(previous_stage, str(EDITOR_COOKIE_STAGE)))
             elif before_compose and candidate:
                 # Later prerequisites can still replace a Compose input. Keep
                 # the source available for the next check without mounting it.
@@ -252,6 +249,32 @@ def uses_host_network(compose, *, defer_errors=False):
         return None
     result.check_returncode()
     return json.loads(result.stdout)["services"]["dev"].get("network_mode") == "host"
+
+
+def compose_inputs(command):
+    """Emit literal local Compose inputs as GNU Make prerequisites."""
+    try:
+        options = iter(shlex.split(command))
+    except ValueError:
+        return
+    override = Path.cwd() / ".local/compose.json"
+    for option in options:
+        if option == "--":
+            break
+        if option in ("-f", "--file"):
+            name = next(options, "")
+        elif option.startswith("--file="):
+            name = option.removeprefix("--file=")
+        elif option.startswith("-f"):
+            name = option[2:].removeprefix("=")
+        else:
+            continue
+        # Shell expansions, remote Compose sources and stdin are for Compose
+        # to resolve. Never turn Make syntax from a path into a dependency.
+        if name == "-" or not re.fullmatch(r"[\w./ @,+-]+", name):
+            continue
+        if Path(os.path.abspath(name)) != override:
+            yield name.replace(" ", r"\ ")
 
 
 def ssh_cookie(remote):
@@ -392,6 +415,9 @@ def session(action, compose):
 
 
 def run(action, compose):
+    if action == "compose-inputs" and len(compose) == 1:
+        print(" ".join(compose_inputs(compose[0])))
+        return
     if action == "editor-shell":
         editor_shell(compose)
         return

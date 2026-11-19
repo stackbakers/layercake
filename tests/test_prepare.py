@@ -84,6 +84,7 @@ class DesktopPreparationTests(unittest.TestCase):
             project = Path(temporary)
             shutil.copytree(runtime, project / ".devenv")
             shutil.copyfile(runtime.parent / "Makefile", project / "Makefile")
+            (project / "compose.yaml").touch()
             (project / "project.mk").write_text(
                 "prepare: generated.conf\n"
                 "generated.conf:\n"
@@ -155,38 +156,28 @@ class DesktopPreparationTests(unittest.TestCase):
             self.assertFalse(legacy.exists())
 
             with (project / "project.mk").open("a") as rules:
-                rules.write("config: export\nexport: prepare generated.mount\n"
+                rules.write("COMPOSE += -f generated.mount\n"
+                            "config: export\nexport: prepare generated.mount\n"
                             "\tcp .local/compose.json .local/export.json\n")
             legacy.write_text("project marker\n")
             legacy.chmod(0o600)
-            for goals in (["prepare", "config"], ["-j2", "prepare", "config"]):
-                with self.subTest(export=goals):
-                    (project / "generated.mount").unlink(missing_ok=True)
-                    prepare.write_override(local, cached)
-                    subprocess.run(["make", *goals, compose], cwd=project, env=env, check=True,
-                                   stdout=subprocess.DEVNULL)
-                    self.assertEqual(json.loads((local / "export.json").read_text())
-                                     ["services"]["dev"]["volumes"], [mount])
-                    self.assertEqual(legacy.read_text(), "project marker\n")
-
-            with (project / "project.mk").open("a") as rules:
-                rules.write("prepare: generated.mount\n")
             for mode, expected in (("host", [mount]), ("bridge", [])):
-                with self.subTest(generated_network=mode):
-                    (project / "generated.mount").unlink(missing_ok=True)
-                    prepare.write_override(local, cached)
-                    subprocess.run(["make", "-j2", "prepare", "config", compose,
-                                    f"GENERATED_NETWORK={mode}"], cwd=project, env=env, check=True,
-                                   stdout=subprocess.DEVNULL)
-                    self.assertEqual(json.loads((local / "export.json").read_text())
-                                     ["services"]["dev"]["volumes"], expected)
-                    self.assertEqual(legacy.read_text(), "project marker\n")
+                for goals in (["prepare", "config"], ["-j2", "prepare", "config"]):
+                    with self.subTest(generated_network=mode, goals=goals):
+                        (project / "generated.mount").unlink(missing_ok=True)
+                        prepare.write_override(local, cached)
+                        subprocess.run(["make", *goals, f"GENERATED_NETWORK={mode}"],
+                                       cwd=project, env=env, check=True, stdout=subprocess.DEVNULL)
+                        self.assertEqual(json.loads((local / "export.json").read_text())
+                                         ["services"]["dev"]["volumes"], expected)
+                        self.assertEqual(legacy.read_text(), "project marker\n")
 
     def test_ssh_x11_is_set_per_exec_and_uses_the_effective_compose_config(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)
             staging = self.track_editor_staging(project)
             shutil.copytree(runtime, project / ".devenv")
+            (project / "compose.yaml").touch()
             (project / "host.yaml").write_text("services:\n  dev:\n    network_mode: host\n")
             (project / "project.mk").write_text(
                 "config: project-config\n"
@@ -570,6 +561,7 @@ class DesktopPreparationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)
             shutil.copytree(runtime, project / ".devenv")
+            (project / "compose.yaml").touch()
             legacy_cookie = project / ".local/desktop/Xauthority"
             legacy_cookie.parent.mkdir(parents=True)
             legacy_cookie.write_bytes(b"old-cookie")
