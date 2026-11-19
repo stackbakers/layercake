@@ -93,7 +93,7 @@ def cleanup_x11(compose):
     for cookie in candidates:
         # Older templates also staged local desktop cookies for VS Code.
         if cookie.parent.resolve() not in mounted or (
-            cookie.parent == stage and not ssh_display(cookie.name.removeprefix("editor-"))
+            cookie.parent == stage and not ssh_display(cookie.name[len("editor-"):])
         ):
             cookie.unlink(missing_ok=True)
 
@@ -127,7 +127,7 @@ def running_bind_mounts(compose):
             for mount in json.loads(line) if mount["Type"] == "bind"]
 
 
-def prepare(local, compose=(), editor=False):
+def prepare(local, compose=(), action="prepare"):
     uid, gid = os.getuid(), os.getgid()
     args = {"DEV_UID": str(uid), "DEV_GID": str(gid)}
     env = {}
@@ -164,21 +164,24 @@ def prepare(local, compose=(), editor=False):
     override = {"services": {"base": {"build": {"args": args}}, "dev": dev}}
     if compose:
         stage = editor_directory(uid)
-        remote = ssh_display(display) if editor else None
         previous_stage = configured_editor_stage(local, stage)
-        if remote or previous_stage or has_staged_ssh_cookies(stage):
-            # The effective network mode comes from project Compose files.
-            if not previous_stage:
-                write_override(local, override)
-            if uses_host_network(compose):
-                if remote:
-                    update_editor_cookie(stage, display, remote)
-                if has_staged_ssh_cookies(stage):
-                    volumes.append(bind(stage, str(EDITOR_COOKIE_STAGE)))
-                elif previous_stage and (previous_stage != stage or not stage.exists()):
-                    # The same path can refer to a different tmpfs when the
-                    # client runs in a maintainer container.
-                    retain_running_editor_mount(compose, previous_stage, volumes)
+        if action in ("up", "editor"):
+            remote = ssh_display(display) if action == "editor" else None
+            candidate = previous_stage
+            if candidate is None and has_staged_ssh_cookies(stage):
+                candidate = stage
+            if remote or candidate:
+                # Compose needs the generated override to read the network mode.
+                if not previous_stage:
+                    write_override(local, override)
+                if uses_host_network(compose):
+                    if remote and update_editor_cookie(stage, display, remote):
+                        volumes.append(bind(stage, str(EDITOR_COOKIE_STAGE)))
+                    elif candidate:
+                        retain_running_editor_mount(compose, candidate, volumes)
+        elif previous_stage:
+            # The next start reconciles this mount with the running service.
+            volumes.append(bind(previous_stage, str(EDITOR_COOKIE_STAGE)))
     write_override(local, override)
 
 
@@ -241,7 +244,7 @@ def has_staged_ssh_cookies(directory):
         return False
     private_directory(directory, os.getuid())
     return any(not path.is_symlink() and path.is_file() and
-               ssh_display(path.name.removeprefix("editor-")) for path in directory.glob("editor-*"))
+               ssh_display(path.name[len("editor-"):]) for path in directory.glob("editor-*"))
 
 
 def update_editor_cookie(directory, display, remote):
@@ -251,9 +254,11 @@ def update_editor_cookie(directory, display, remote):
         directory.mkdir(mode=0o700, exist_ok=True)
         private_directory(directory, os.getuid())
         atomic_write(path, cookie)
+        return True
     elif directory.exists() or directory.is_symlink():
         private_directory(directory, os.getuid())
         path.unlink(missing_ok=True)
+    return False
 
 
 def configured_editor_stage(local, stage):
@@ -371,7 +376,7 @@ def run(action, compose):
     flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
     with os.fdopen(os.open(local / "compose.lock", flags, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        prepare(local, compose, editor=action == "editor")
+        prepare(local, compose, action=action)
         if action in ("up", "editor"):
             start(compose)
             display = os.environ.get("DISPLAY", "")
@@ -385,7 +390,7 @@ def run(action, compose):
 
 if __name__ == "__main__":
     try:
-        if Path(sys.argv[0]).is_relative_to("/usr/local/libexec/devenv"):
+        if Path("/usr/local/libexec/devenv") in Path(sys.argv[0]).parents:
             editor_shell(sys.argv[1:])
         else:
             action = sys.argv[1] if len(sys.argv) > 1 else "prepare"

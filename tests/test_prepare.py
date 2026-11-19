@@ -132,11 +132,20 @@ class DesktopPreparationTests(unittest.TestCase):
                 "if 'config' in args and '--format' in args:\n"
                 "    mode = 'host' if 'host.yaml' in args else 'bridge'\n"
                 "    print(json.dumps({'services': {'dev': {'network_mode': mode}}}))\n"
+                "running = Path('running-dev')\n"
                 "if 'ps' in args:\n"
-                "    print('dev-id')\n"
+                "    if os.environ.get('DOCKER_OFFLINE'):\n"
+                "        sys.exit(1)\n"
+                "    if running.exists():\n"
+                "        print('dev-id')\n"
                 "if args[:2] == ['inspect', '--format']:\n"
-                "    print(json.dumps([{'Type': 'bind', 'Source': str(stage), 'RW': False,"
-                " 'Destination': '/run/devenv-editor-cookies'}] if stage else []))\n"
+                "    source = running.read_text()\n"
+                "    print(json.dumps([{'Type': 'bind', 'Source': source, 'RW': False,"
+                " 'Destination': '/run/devenv-editor-cookies'}] if source else []))\n"
+                "if 'up' in args:\n"
+                "    running.write_text(str(stage) if stage else '')\n"
+                "if 'down' in args:\n"
+                "    running.unlink()\n"
                 "if 'exec' in args and '-T' in args:\n"
                 "    if args[-1] == 'editor-x11':\n"
                 "        if os.environ.get('FAIL_EDITOR_EXEC'):\n"
@@ -201,6 +210,8 @@ class DesktopPreparationTests(unittest.TestCase):
             moved = staging.with_name(staging.name + "-host")
             staging.rename(moved)
             try:
+                run(compose, "config", DISPLAY="", DOCKER_OFFLINE="1")
+                self.assertEqual(override.read_bytes(), with_stage)
                 run(compose, "up", DISPLAY="")
                 self.assertEqual(override.read_bytes(), with_stage)
             finally:
@@ -228,6 +239,12 @@ class DesktopPreparationTests(unittest.TestCase):
             self.assertFalse((project / editor_cookie.name).exists())
             self.assertTrue((staging / "editor-localhost:13.0").exists())
 
+            run(compose, "down", DISPLAY="")
+            self.assertTrue((staging / "editor-localhost:13.0").exists())
+            run(compose, "up", DISPLAY="")
+            self.assertEqual(override.read_bytes(), before)
+            self.assertFalse((staging / "editor-localhost:13.0").exists())
+
             # Upgrade from v4.0.3 and start headless from the same project.
             desktop_cookie = staging / "editor-:0"
             desktop_cookie.write_bytes(b"old desktop cookie")
@@ -237,6 +254,33 @@ class DesktopPreparationTests(unittest.TestCase):
 
             run("tmux", DISPLAY="localhost:13.0")
             self.assertEqual(json.loads((project / "sessions").read_text().splitlines()[-1]), tmux)
+
+    def test_entrypoint_registers_a_shell_at_a_custom_installation_path(self):
+        adapter = json.loads((runtime.parent / ".devcontainer/devcontainer.json").read_text())
+        profile = adapter["customizations"]["vscode"]["settings"]["terminal.integrated.profiles.linux"]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            libexec = root / "libexec"
+            (libexec / "shell").mkdir(parents=True, mode=0o700)
+            installed = libexec / "editor-shell"
+            installed.write_text((runtime / "prepare.py").read_text()
+                                 .replace("/usr/local/libexec/devenv", str(libexec)))
+            installed.chmod(0o755)
+            shell = root / "opt/tools/bin/bash"
+            shell.parent.mkdir(parents=True)
+            shell.symlink_to("/bin/bash")
+            entrypoint = (runtime / "entrypoint.sh").read_text().replace(
+                "/usr/local/libexec/devenv", str(libexec)
+            )
+            env = dict(os.environ, HOME=str(root), SHELL=str(shell), DEVENV_EDITOR_SHELL=str(shell))
+            subprocess.run(["sh", "-c", entrypoint, "entrypoint", "true"], env=env, check=True)
+            profile_path = profile["Development"]["path"][0]
+            launcher = Path(profile_path.replace("/usr/local/libexec/devenv", str(libexec))
+                            .replace("${containerEnv:SHELL}", str(shell)))
+            self.assertEqual(launcher.name, "bash")
+            self.assertEqual(launcher.resolve(), installed)
+            result = subprocess.run([launcher, "-c", "exit 23"], env=env)
+            self.assertEqual(result.returncode, 23)
 
     def test_editor_restores_only_its_display_and_keeps_shell_arguments(self):
         adapter = json.loads((runtime.parent / ".devcontainer/devcontainer.json").read_text())

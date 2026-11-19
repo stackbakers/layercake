@@ -44,8 +44,9 @@ pro Display in einer privaten Datei auf einem flüchtigen Dateisystem im
 Container. Der Client erreicht
 den SSH-Listener auf dem Loopback-Interface des Docker-Hosts direkt.
 Wenn VS Code erstmals SSH-X11 nutzt, ergänzt der Helfer den Cookie-Mount.
-Weitere SSH-Displays und parallele Headless-Aufrufe verwenden denselben
-Mount, solange ein SSH-Cookie für den Dienst bereitliegt.
+Weitere SSH-Displays und parallele Headless-Aufrufe verwenden den Mount des
+laufenden Dienstes. Ein Headless-Start nach `make down` räumt die alte
+Cookie-Kopie auf. `make config` ist auch ohne laufenden Docker-Daemon möglich.
 In tmux übernehmen neu geöffnete Panes die Umgebung des letzten Attach.
 Bereits geöffnete Panes behalten ihre Prozessumgebung. Wenn deren alte
 SSH-Verbindung beendet ist, öffne ein neues Pane für grafische Programme.

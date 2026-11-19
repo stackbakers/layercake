@@ -6,6 +6,19 @@ if [ ! -x "$SHELL" ]; then
     exit 1
 fi
 
+# VS Code recognizes shells by the name of the executable it starts.
+editor_shells=/usr/local/libexec/devenv/shell
+case "$SHELL" in
+    */../*|*/..) ;;  # Keep the alias inside the private directory.
+    /*)
+        if [ -w "$editor_shells" ]; then
+            launcher="$editor_shells$SHELL"
+            mkdir -p "${launcher%/*}"
+            ln -sfnT /usr/local/libexec/devenv/editor-shell "$launcher"
+        fi
+        ;;
+esac
+
 # Optional user hook, run before the template fills any missing defaults.
 if [ -x /usr/local/bin/devenv-home ]; then
     /usr/local/bin/devenv-home
