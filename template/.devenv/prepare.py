@@ -12,6 +12,10 @@ import sys
 import tempfile
 
 
+EDITOR_COOKIE_STAGE = Path("/run/devenv-editor-cookies")
+SESSION_X11 = Path("/run/devenv-ssh-x11")
+
+
 def bind(source, target, read_only=True):
     return {"type": "bind", "source": str(source).replace("$", "$$"),
             "target": target, "read_only": read_only,
@@ -50,10 +54,18 @@ def outside_workspace(path):
     return path
 
 
-def desktop_directory(uid):
+def project_runtime_directory(parent, prefix, uid):
     project = Path.cwd()
     project_id = hashlib.sha256(os.fsencode(project)).hexdigest()
-    return outside_workspace(Path("/tmp", f"devenv-x11-{uid}-{project_id}"))
+    return outside_workspace(Path(parent, f"{prefix}-{uid}-{project_id}"))
+
+
+def desktop_directory(uid):
+    return project_runtime_directory("/tmp", "devenv-x11", uid)
+
+
+def editor_directory(uid):
+    return project_runtime_directory("/dev/shm", "devenv-editor-x11", uid)
 
 
 def cleanup_x11(compose):
@@ -111,9 +123,15 @@ def prepare(local):
         volumes.append(bind(agent, "/run/host-ssh-agent"))
         env["SSH_AUTH_SOCK"] = "/run/host-ssh-agent"
 
+    # A stable source keeps the editor's staged cookies available after a rebuild.
+    editor_cookies = editor_directory(uid)
+    editor_cookies.mkdir(mode=0o700, exist_ok=True)
+    private_directory(editor_cookies, uid)
+    volumes.append(bind(editor_cookies, str(EDITOR_COOKIE_STAGE)))
+
     display = os.environ.get("DISPLAY", "")
-    desktop = re.fullmatch(r"(?:unix)?:(\d+)(\.\d+)?", display)
-    if desktop and Path("/tmp/.X11-unix", "X" + desktop[1]).is_socket():
+    desktop = desktop_display(display)
+    if desktop:
         cookie = x11_cookie(display)
         if cookie:
             credentials = desktop_directory(uid)
@@ -160,65 +178,100 @@ def ssh_display(display):
     return remote
 
 
-def ssh_authority(number):
-    return f"/run/devenv-ssh-x11/Xauthority-{os.getuid()}-{int(number)}"
+def desktop_display(display):
+    desktop = re.fullmatch(r"(?:unix)?:([0-9]+)(\.[0-9]+)?", display)
+    if desktop and Path("/tmp/.X11-unix", "X" + desktop[1]).is_socket():
+        return desktop
+    return None
 
 
-def prepare_ssh_x11(compose):
-    display = os.environ.get("DISPLAY", "")
+def ssh_cookie(display, compose):
     remote = ssh_display(display)
     if not remote:
-        return {}
+        return None
     config = subprocess.check_output([*compose, "config", "--no-env-resolution",
                                       "--format", "json", "dev"])
     if json.loads(config)["services"]["dev"].get("network_mode") != "host":
-        return {}
+        return None
 
     # OpenSSH stores loopback display cookies under the Unix display name.
-    cookie = x11_cookie(f"unix:{remote[1]}{remote[2] or ''}")
-    if not cookie:
-        return {}
-    authority = ssh_authority(remote[1])
+    return x11_cookie(f"unix:{remote[1]}{remote[2] or ''}")
+
+
+def upload_cookie(compose, authority, cookie):
     subprocess.run(
         [*compose, "exec", "-T", "dev", "sh", "-ec",
          'umask 077; file=$(mktemp "${1%/*}/.Xauthority.XXXXXXXXXX"); '
          'trap \'rm -f -- "$file"\' EXIT; cat > "$file"; mv -fT -- "$file" "$1"',
-         "devenv-x11", authority],
+         "devenv-x11", str(authority)],
         input=cookie, check=True,
     )
-    return {"DISPLAY": display, "XAUTHORITY": authority}
 
 
-def editor_shell():
-    display = os.environ.get("DEVENV_EDITOR_DISPLAY", "")
-    remote = ssh_display(display)
-    if remote:
-        authority = ssh_authority(remote[1])
-        if os.access(authority, os.R_OK):
-            os.environ.update(DISPLAY=display, XAUTHORITY=authority)
-    shell = os.environ.get("SHELL") or "/bin/sh"
-    os.execv(shell, [shell, "-i"])
+def prepare_editor(compose):
+    display = os.environ.get("DISPLAY", "")
+    desktop = desktop_display(display)
+    if not (desktop or ssh_display(display)):
+        return
+    cookie = x11_cookie(display) if desktop else ssh_cookie(display, compose)
+    name = f"editor-{display}"
+    directory = editor_directory(os.getuid())
+    private_directory(directory, os.getuid())
+    authority = SESSION_X11 / name
+    if cookie:
+        atomic_write(directory / name, cookie)
+        # An already-running container may not run the post-start hook again.
+        upload_cookie(compose, authority, cookie)
+    elif (directory / name).exists():
+        (directory / name).unlink()
+        subprocess.run([*compose, "exec", "-T", "dev", "rm", "-f", "--", str(authority)], check=True)
+
+
+def restore_editor_cookie():
+    display = os.environ.get("DISPLAY", "")
+    if not (ssh_display(display) or desktop_display(display)):
+        return
+    name = f"editor-{display}"
+    source = EDITOR_COOKIE_STAGE / name
+    try:
+        cookie = source.read_bytes()
+    except FileNotFoundError:
+        return
+    except PermissionError:
+        # The host and image may use different UIDs. Only the read needs root.
+        result = subprocess.run(["sudo", "-n", "sh", "-c",
+                                 'if [ -f "$1" ]; then cat -- "$1"; fi',
+                                 "devenv-x11", str(source)], check=True, stdout=subprocess.PIPE)
+        cookie = result.stdout
+    if cookie:
+        os.umask(0o077)
+        atomic_write(SESSION_X11 / name, cookie)
 
 
 def session(action, compose):
     options = []
-    for name, value in prepare_ssh_x11(compose).items():
-        options.extend(["-e", f"{name}={value}"])
+    display = os.environ.get("DISPLAY", "")
+    cookie = ssh_cookie(display, compose)
+    if cookie:
+        number = int(ssh_display(display)[1])
+        authority = SESSION_X11 / f"Xauthority-{os.getuid()}-{number}"
+        upload_cookie(compose, authority, cookie)
+        options = ["-e", f"DISPLAY={display}", "-e", f"XAUTHORITY={authority}"]
     command = (["tmux", "new-session", "-A", "-s", "dev"] if action == "tmux"
                else ["sh", "-c", 'exec "$SHELL" -i'])
     os.execvp(compose[0], [*compose, "exec", *options, "dev", *command])
 
 
 def run(action, compose):
-    if action == "editor-shell":
-        editor_shell()
+    if action == "editor-x11":
+        restore_editor_cookie()
         return
     if os.getuid() == 0:
         raise ValueError("Bitte als normaler Entwicklungsbenutzer ausführen")
     os.umask(0o077)
     if action in ("tmux", "shell", "editor") and compose:
         if action == "editor":
-            prepare_ssh_x11(compose)
+            prepare_editor(compose)
         else:
             session(action, compose)
         return

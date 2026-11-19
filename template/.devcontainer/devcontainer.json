@@ -9,20 +9,10 @@
   "updateRemoteUserUID": false,
   "overrideCommand": false,
   "shutdownAction": "none",
+  "postStartCommand": ["python3", "/workspace/.devenv/prepare.py", "editor-x11"],
+  "waitFor": "postStartCommand",
   "remoteEnv": {
-    "DEVENV_EDITOR_DISPLAY": "${localEnv:DISPLAY}"
-  },
-  "customizations": {
-    "vscode": {
-      "settings": {
-        "terminal.integrated.defaultProfile.linux": "Development",
-        "terminal.integrated.profiles.linux": {
-          "Development": {
-            "path": "/usr/bin/python3",
-            "args": ["/workspace/.devenv/prepare.py", "editor-shell"]
-          }
-        }
-      }
-    }
+    "DISPLAY": "${localEnv:DISPLAY}",
+    "XAUTHORITY": "/run/devenv-ssh-x11/editor-${localEnv:DISPLAY}"
   }
 }
