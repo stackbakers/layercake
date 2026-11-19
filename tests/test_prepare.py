@@ -99,14 +99,16 @@ class DesktopPreparationTests(unittest.TestCase):
             docker.write_text(
                 '#!/bin/sh\n'
                 'test -s generated.conf || exit 1\n'
+                'overlay=${GENERATED_FILE:-generated.mount}\n'
                 'case " $* " in\n'
-                '  *" -f generated.mount "*) test -s generated.mount || exit 1 ;;\n'
+                '  *"$overlay "*) test -s "$overlay" || exit 1 ;;\n'
                 'esac\n'
                 'case " $* " in\n'
                 '  *" config --no-env-resolution "*)\n'
                 '    mode=host\n'
-                '    if grep -qs "network_mode: bridge" generated.mount; then mode=bridge; fi\n'
+                '    if grep -qs "network_mode: bridge" "$overlay"; then mode=bridge; fi\n'
                 '    printf \'{"services":{"dev":{"network_mode":"%s"}}}\\n\' "$mode" ;;\n'
+                '  *" config --format json "*) cat .local/compose.json ;;\n'
                 '  *" config --images "*) test -s generated.mount || exit 1; echo dev-image ;;\n'
                 'esac\n'
             )
@@ -155,22 +157,46 @@ class DesktopPreparationTests(unittest.TestCase):
             self.assertEqual(dev["volumes"], [mount])
             self.assertFalse(legacy.exists())
 
-            with (project / "project.mk").open("a") as rules:
-                rules.write("COMPOSE += -f generated.mount\n"
-                            "config: export\nexport: prepare generated.mount\n"
-                            "\tcp .local/compose.json .local/export.json\n")
             legacy.write_text("project marker\n")
             legacy.chmod(0o600)
-            for mode, expected in (("host", [mount]), ("bridge", [])):
-                for goals in (["prepare", "config"], ["-j2", "prepare", "config"]):
-                    with self.subTest(generated_network=mode, goals=goals):
-                        (project / "generated.mount").unlink(missing_ok=True)
-                        prepare.write_override(local, cached)
-                        subprocess.run(["make", *goals, f"GENERATED_NETWORK={mode}"],
-                                       cwd=project, env=env, check=True, stdout=subprocess.DEVNULL)
-                        self.assertEqual(json.loads((local / "export.json").read_text())
-                                         ["services"]["dev"]["volumes"], expected)
-                        self.assertEqual(legacy.read_text(), "project marker\n")
+            for overlay, compose_path, generator_prerequisite in (
+                ("generated.mount", "generated.mount", ""),
+                ("generated.mount", "$(CURDIR)/generated.mount", ""),
+                ("generated(ssh).yaml", "generated(ssh).yaml", ""),
+                ("generated.mount", "generated.mount", "prepare"),
+            ):
+                (project / "project.mk").write_text(
+                    f"COMPOSE += -f '{compose_path}'\n"
+                    "prepare: generated.conf\n"
+                    "generated.conf:\n\t@printf 'generated\\n' > $@\n"
+                    f"config: export\nexport: prepare {overlay}\n"
+                    "\t$(COMPOSE) --profile config config --format json > .local/export.json\n"
+                    f"{overlay}: {generator_prerequisite}\n"
+                    "\ttest -z '$^' || test -s .local/compose.json\n"
+                    "\t@printf 'services: {dev: {network_mode: %s}}\\n' $(GENERATED_NETWORK) > '$@'\n"
+                )
+                if generator_prerequisite:
+                    (project / overlay).unlink(missing_ok=True)
+                    (local / "compose.json").unlink()
+                    result = subprocess.run(["make", "-j2", "export", "GENERATED_NETWORK=host"],
+                                            cwd=project, env=dict(env, GENERATED_FILE=overlay),
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertNotIn("Circular", result.stderr)
+                for mode, expected in (("host", [mount]), ("bridge", [])):
+                    for goals in (["prepare", "config"], ["-j2", "export"]):
+                        with self.subTest(overlay=compose_path, generator=generator_prerequisite,
+                                          generated_network=mode, goals=goals):
+                            (project / overlay).unlink(missing_ok=True)
+                            prepare.write_override(local, cached)
+                            result = subprocess.run(["make", *goals, f"GENERATED_NETWORK={mode}"],
+                                                    cwd=project, env=dict(env, GENERATED_FILE=overlay),
+                                                    capture_output=True, text=True)
+                            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                            self.assertNotIn("Circular", result.stderr)
+                            exported = json.loads((local / "export.json").read_text())["services"]["dev"]
+                            self.assertEqual(exported["volumes"], expected)
+                            self.assertEqual(legacy.read_text(), "project marker\n")
 
     def test_ssh_x11_is_set_per_exec_and_uses_the_effective_compose_config(self):
         with tempfile.TemporaryDirectory() as temporary:

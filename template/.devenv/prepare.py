@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import stat
 import subprocess
 import sys
@@ -251,32 +250,6 @@ def uses_host_network(compose, *, defer_errors=False):
     return json.loads(result.stdout)["services"]["dev"].get("network_mode") == "host"
 
 
-def compose_inputs(command):
-    """Emit literal local Compose inputs as GNU Make prerequisites."""
-    try:
-        options = iter(shlex.split(command))
-    except ValueError:
-        return
-    override = Path.cwd() / ".local/compose.json"
-    for option in options:
-        if option == "--":
-            break
-        if option in ("-f", "--file"):
-            name = next(options, "")
-        elif option.startswith("--file="):
-            name = option.removeprefix("--file=")
-        elif option.startswith("-f"):
-            name = option[2:].removeprefix("=")
-        else:
-            continue
-        # Shell expansions, remote Compose sources and stdin are for Compose
-        # to resolve. Never turn Make syntax from a path into a dependency.
-        if name == "-" or not re.fullmatch(r"[\w./ @,+-]+", name):
-            continue
-        if Path(os.path.abspath(name)) != override:
-            yield name.replace(" ", r"\ ")
-
-
 def ssh_cookie(remote):
     # OpenSSH stores loopback display cookies under the Unix display name.
     return x11_cookie(f"unix:{remote[1]}{remote[2] or ''}")
@@ -414,10 +387,31 @@ def session(action, compose):
     os.execvp(compose[0], [*compose, "exec", *options, "dev", *command])
 
 
+def compose_subcommand(args):
+    # Compose options can also appear between $(COMPOSE) and the subcommand.
+    options_with_value = {"-f", "--file", "-p", "--project-name", "--project-directory",
+                          "--env-file", "--profile", "--ansi", "--parallel", "--progress"}
+    index = 0
+    while index < len(args) and args[index].startswith("-"):
+        if args[index] == "--":
+            return index + 1
+        index += 2 if args[index] in options_with_value else 1
+    return index
+
+
 def run(action, compose):
-    if action == "compose-inputs" and len(compose) == 1:
-        print(" ".join(compose_inputs(compose[0])))
-        return
+    command = None
+    if action == "compose":
+        boundary = compose.index("--devenv-args")
+        compose, args = compose[:boundary], compose[boundary + 1:]
+        if not compose:
+            raise ValueError("Compose-Befehl fehlt")
+        subcommand = compose_subcommand(args)
+        if args[subcommand:subcommand + 1] != ["config"]:
+            os.execvp(compose[0], [*compose, *args])
+        action = "config"
+        compose.extend(args[:subcommand])
+        command = args[subcommand:]
     if action == "editor-shell":
         editor_shell(compose)
         return
@@ -455,7 +449,7 @@ def run(action, compose):
                                 "dev", "python3", "/workspace/.devenv/prepare.py", "editor-x11"],
                                check=True)
         elif not prepare_only:
-            subprocess.run([*compose, *commands[action]], check=True)
+            subprocess.run([*compose, *(command or commands[action])], check=True)
 
 
 if __name__ == "__main__":

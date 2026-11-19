@@ -1,39 +1,33 @@
 .DEFAULT_GOAL := tmux
 COMPOSE = docker compose -f compose.yaml -f .local/compose.json
+devenv_compose = $(COMPOSE)
 
 .PHONY: tmux shell editor up prepare build rebuild config stop down
 # Preserve prerequisites added to prepare in project.mk. Each Compose action
 # prepares its own settings again while holding the lock through the action.
 editor: START_ACTION = editor
 editor: up
-up build rebuild config: PREPARE_ACTION = prepare-before-compose
 up build rebuild config: prepare
 
-# An explicit prepare goal can run before it inherits PREPARE_ACTION.
-# Built-in Compose goals check again after their project prerequisites.
-DEVENV_COMPOSE_GOALS := up build rebuild config tmux shell editor openspec-init openspec-update
-ifneq ($(filter $(DEVENV_COMPOSE_GOALS),$(MAKECMDGOALS)),)
-ifeq ($(filter-out prepare $(DEVENV_COMPOSE_GOALS),$(MAKECMDGOALS)),)
-prepare: PREPARE_ACTION = prepare-before-compose
-endif
+ifeq ($(strip $(MAKECMDGOALS)),prepare)
+devenv_prepare_action := prepare
+else
+devenv_prepare_action := prepare-before-compose
 endif
 
-# Read the final COMPOSE value after project.mk has been loaded.
-.SECONDEXPANSION:
-devenv_compose_inputs = $(shell python3 .devenv/prepare.py compose-inputs '$(subst ','"'"',$(COMPOSE))')
-prepare: | $$(devenv_compose_inputs)
-	python3 .devenv/prepare.py $(or $(PREPARE_ACTION),prepare) $(COMPOSE)
+prepare:
+	python3 .devenv/prepare.py $(devenv_prepare_action) $(devenv_compose)
 build rebuild config:
-	python3 .devenv/prepare.py $@ $(COMPOSE)
+	python3 .devenv/prepare.py $@ $(devenv_compose)
 up:
-	python3 .devenv/prepare.py $(or $(START_ACTION),$(if $(filter editor,$(MAKECMDGOALS)),editor),up) $(COMPOSE)
+	python3 .devenv/prepare.py $(or $(START_ACTION),$(if $(filter editor,$(MAKECMDGOALS)),editor),up) $(devenv_compose)
 tmux shell: up
-	python3 .devenv/prepare.py $@ $(COMPOSE)
+	python3 .devenv/prepare.py $@ $(devenv_compose)
 stop down:
-	$(COMPOSE) $@
+	$(devenv_compose) $@
 
 .PHONY: openspec-init openspec-update
 openspec-init: up
-	$(COMPOSE) exec -T dev sh -ec 'openspec config set profile custom; openspec config set workflows "[\"propose\",\"explore\",\"apply\",\"verify\",\"sync\",\"archive\"]"; openspec init --scope project --no-animation --tools "$$OPENSPEC_TOOLS"'
+	$(devenv_compose) exec -T dev sh -ec 'openspec config set profile custom; openspec config set workflows "[\"propose\",\"explore\",\"apply\",\"verify\",\"sync\",\"archive\"]"; openspec init --scope project --no-animation --tools "$$OPENSPEC_TOOLS"'
 openspec-update: up
-	$(COMPOSE) exec -T dev openspec update
+	$(devenv_compose) exec -T dev openspec update

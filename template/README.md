@@ -18,10 +18,12 @@ führt Installationen neu aus. Danach startet `make up` die neue Image-Version.
 Für Agenten mit Paketmanager-Installationen kannst du dessen `latest`-Kanal
 im eigenen Dockerfile verwenden.
 
-Ein Exportziel in `project.mk` hängt von `prepare` ab. Lokale Dateipfade,
-die direkt mit `-f` oder `--file` in `COMPOSE` stehen, prüft Make vor `prepare`,
-auch bei paralleler Ausführung. Indirekte Eingaben wie Dateien unter Compose
-`include` kannst du mit `prepare: generated.yaml` als Abhängigkeit ergänzen.
+Gib einem Exportziel in `project.mk` die benötigten Compose-Dateien als
+Voraussetzungen und rufe im Rezept `$(COMPOSE) config` auf. Der Aufruf prüft
+den Netzwerkmodus nach der Dateierzeugung, bevor Compose die Konfiguration
+ausgibt. Compose-Optionen wie `-f` für weitere Dateien kannst du in
+`project.mk` mit `COMPOSE += -f generated.yaml` ergänzen. Generatoren, die
+`.local/compose.json` brauchen, können von `prepare` abhängen.
 
 ## SSH, Zwischenablage und VS Code
 
