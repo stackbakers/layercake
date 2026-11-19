@@ -7,8 +7,8 @@ Teams brauchen einen gemeinsam prüfbaren Workspace, Entwickler eigene Werkzeuge
 ## What Changes
 
 - Profile mit einem Elternprofil und beliebig vielen geordneten, unabhängig versionierten Layern einführen. Jedes Profil kann Ausgangspunkt für weitere Profile und Projekte sein.
-- Einen privaten Abschluss des Stacks pro Checkout ermöglichen. Entwickler können dessen Konfiguration und Lockdatei in ihrem eigenen Git-Repository pflegen.
-- **BREAKING** Der Multiplexer wird wählbar. Gemeinsame und private Updates erhalten eigene Ziele für die Versionsauflösung. Eine Migration früherer Projektformate gehört nicht zur Lieferung.
+- Pro Checkout das aktive Profil auswählen. Auch persönliche Profile können beliebig viele Kinder und weitere Nachfahren besitzen. Jedes Profil kann sein Manifest und seine Lockdatei im eigenen Git-Repository versionieren.
+- **BREAKING** Der Multiplexer wird wählbar. Jedes Profil aktualisiert seine direkten Abhängigkeiten unabhängig von seinen Nachfahren. Eine Migration früherer Projektformate gehört nicht zur Lieferung.
 - Die vollständige Nutzung an zwei Entwickler-Checkouts und einem unabhängigen CI-Checkout automatisch abnehmen.
 
 ## Capabilities

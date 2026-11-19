@@ -7,11 +7,15 @@ Profile ermöglichen Teams und Einzelpersonen, aus derselben Grundumgebung eigen
 ## ADDED Requirements
 
 ### Requirement: Lineare Ableitung
-Ein Profil MUST höchstens ein Elternprofil und eine geordnete Liste wiederverwendbarer Layer unterstützen. Basis und abgeleitete Profile MUST als Generatorquelle verwendbar sein.
+Ein Profil MUST höchstens ein Elternprofil und eine geordnete Liste wiederverwendbarer Layer unterstützen. Jedes Profil MUST als Generatorquelle und als Elternprofil beliebig vieler weiterer Profile verwendbar sein, auch nach einer persönlichen Ableitung.
 
 #### Scenario: Projekt aus einem Enkelprofil
 - **WHEN** ein Teamprofil ein Organisationsprofil mit Volume erweitert und selbst eine Toolchain ergänzt
 - **THEN** enthält ein daraus erzeugtes eigenständiges Git-Projekt beide Beiträge in Eltern-Kind-Reihenfolge und kann erneut als Profilbasis dienen.
+
+#### Scenario: Verzweigung und Profilwechsel
+- **WHEN** Anna vom Teamprofil ableitet, Laptop und Debug als Kinder ihres Profils definiert und Kunde-A von Debug ableitet
+- **THEN** kann sie im selben App-Checkout zwischen Laptop und Kunde-A wechseln. Der effektive Stack enthält die Beiträge des jeweils gewählten Elternpfads. App-Quellen, Branch und Teammanifest bleiben beim Wechsel erhalten.
 
 ### Requirement: Eindeutige Beiträge
 Das System MUST Docker-Buildstufen, Compose-Dienste und Mounts sowie Dotfile-Zuordnungen unabhängig kombinieren. Zyklen, Mehrfacheltern, widersprüchliche Revisionen und ungeklärte Zielkonflikte MUST vor dem Build mit Herkunft gemeldet werden.

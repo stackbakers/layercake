@@ -6,15 +6,19 @@ Die getrennte Verwaltung von Quellen und Revisionen macht gemeinsame und private
 
 ## ADDED Requirements
 
-### Requirement: Privater Abschluss
-Eine optionale private Konfiguration MUST nach dem gemeinsamen Stack gelten. Ein Verweis in .local/workspace-path MUST ein extern versionierbares Verzeichnis mit workspace.yaml und workspace.lock auswählen. Relative Beiträge MUST relativ zur deklarierenden Datei auflösen.
+### Requirement: Aktives Profil pro Checkout
+Ein Checkout MUST das Teamprofil als Standard verwenden und lokal ein beliebig tief davon abgeleitetes Profil auswählen können. Der Verweis .local/workspace-path MUST ein extern versionierbares Verzeichnis mit workspace.yaml und workspace.lock unterstützen. Relative Beiträge MUST relativ zur deklarierenden Datei auflösen.
 
-#### Scenario: Auswahl pro Checkout
-- **WHEN** ein Entwickler einen Pfad auf sein Dotfiles-Repository setzt
-- **THEN** verwendet sein Workspace die dortigen Einstellungen, während der gemeinsame Git-Arbeitsbaum sauber bleibt. Ohne Verweis gilt die optionale .local/workspace/-Konfiguration. Ein ungültiger expliziter Pfad führt zum Fehler.
+#### Scenario: Lokale Auswahl
+- **WHEN** ein Entwickler ein Enkelprofil aus seinem eigenen Repository auswählt
+- **THEN** verwendet der Workspace dessen gesperrte Elternkette. Bei fehlendem Verweis gilt das Profil in .local/workspace/, falls vorhanden, andernfalls das Teamprofil. Ein ungültiger expliziter Verweis oder ein Profil ohne Abstammung vom Teamprofil führt vor dem Build zum Fehler.
 
-### Requirement: Gezielte Updates
-make update MUST die gemeinsame Basis und Profilkette nach den Versionsvorgaben aktualisieren. SCOPE=local MUST ausschließlich private Layer aktualisieren. LAYER muss die Auflösung auf die gewählte Quelle beschränken. Rebuild MUST die gesperrten Git-Revisionen verwenden.
+### Requirement: Updates im verwaltenden Profil
+make update MUST direkte Eltern- und Layerreferenzen des adressierten Profils aktualisieren. SCOPE=local MUST das lokal ausgewählte Profil adressieren. LAYER MUST die Auswahl auf einen direkten Layer begrenzen. Ein Rebuild MUST die gespeicherten Revisionen entlang der gesamten Kette verwenden.
+
+#### Scenario: Unabhängige Übernahme
+- **WHEN** Anna einen aktualisierten Debug-Lock committet
+- **THEN** verwendet Kunde-A weiterhin die bisherige Debug-Revision, bis sein eigenes Update die neue Revision übernimmt. Laptop und Teamprofil behalten ihre Locks.
 
 #### Scenario: Zweiter Rechner übernimmt privaten Stand
 - **WHEN** Anna privat aktualisiert, die geänderte externe Lockdatei committet und sie in einem zweiten Checkout übernimmt
