@@ -115,6 +115,7 @@ Die folgenden Profile definieren die gewünschte lokale Aufgabenverteilung. Sie 
 
 | Modell | Vorgesehenes Einsatzprofil und Auswahlkriterium |
 | --- | --- |
+| `GPT-6.2 Astra Low` | Eng begrenzte Analyse- und Reviewaufgaben mit klarem Kontext. |
 | `GPT-6.2 Astra Medium` | Planung und Analyse mehrstufiger Aufgaben mit überschaubaren Abhängigkeiten. |
 | `GPT-6.2 Astra High` | Architekturentscheidungen, anspruchsvolle Fehlersuche und Abwägungen unter erheblicher Unsicherheit. |
 | `GPT-6.2 Astra Extra High` | Besonders schwierige Systemanalysen und folgenreiche Entscheidungen mit vielen Wechselwirkungen. |
