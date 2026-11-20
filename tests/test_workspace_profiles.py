@@ -763,14 +763,17 @@ services:
             "from-shell": {"image": "scratch", "profiles": ["shell"]},
             "from-flag": {"image": "scratch", "profiles": ["flag"]},
         }}))
-        (self.root / ".env").write_text("COMPOSE_PROFILES=file\n")
+        (self.root / ".env").write_text("A_MULTILINE='first line\nCOMPOSE_PROFILES=unexpected'\n"
+                                        "COMPOSE_PROFILES=file\n")
         command = ["docker", "compose", "--env-file", str(self.root / ".env"), "-f", str(compose)]
-        for shell, flags, expected in (
-            (None, [], "from-file"),
-            ("shell", [], "from-shell"),
-            ("shell", ["--profile=flag"], "from-flag"),
+        for shell, flags, binary_env, expected in (
+            (None, [], False, "from-file"),
+            ("shell", [], True, "from-shell"),
+            ("shell", ["--profile=flag"], False, "from-flag"),
         ):
-            with self.subTest(shell=shell, flags=flags), patch.dict(os.environ):
+            with self.subTest(shell=shell, flags=flags, binary_env=binary_env), patch.dict(os.environ):
+                if binary_env:
+                    os.environb[b"UNRELATED_BINARY"] = b"\xff"
                 if shell is None:
                     os.environ.pop("COMPOSE_PROFILES", None)
                 else:

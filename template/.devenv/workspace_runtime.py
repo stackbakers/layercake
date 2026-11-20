@@ -48,11 +48,11 @@ ComposeFields.add_constructor("!reset", lambda loader, node: None)
 ComposeFields.add_constructor("!override", override_value)
 
 
-def compose_config(command, *options, app, workdir=None):
+def compose_config(command, *options, app, workdir=None, input_text=None):
     environment = git_environment()
     environment["PWD"] = str(app)
     result = subprocess.run([*command, "config", *options], cwd=workdir or app, env=environment,
-                            text=True, capture_output=True)
+                            input=input_text, text=True, capture_output=True)
     if result.returncode:
         error = result.stderr.strip()
         # Some dotenv parser errors append the malformed value, possibly
@@ -71,16 +71,15 @@ def compose_json(command, *options, app, workdir=None):
 
 def with_build_profile(command, app):
     # Explicit --profile flags replace Compose's COMPOSE_PROFILES fallback.
-    # Ask Compose for that fallback so project .env and --env-file still work.
     result = list(command)
     if not any(arg == "--profile" or arg.startswith("--profile=") for arg in command[2:]):
-        environment = compose_config(command, "--no-consistency", "--environment", app=app)
-        for line in environment.splitlines():
-            if line.startswith("COMPOSE_PROFILES="):
-                for name in line.partition("=")[2].split(","):
-                    if name.strip():
-                        result.extend(("--profile", name.strip()))
-                break
+        # Interpolate just this variable using Compose's normal environment lookup.
+        probe = 'x-devenv-compose-profiles: "${COMPOSE_PROFILES-}"\n'
+        model = compose_config([*command, "-f", "-"], "--no-consistency",
+                               "--no-env-resolution", "--format", "json", app=app, input_text=probe)
+        for name in json.loads(model)["x-devenv-compose-profiles"].split(","):
+            if name.strip():
+                result.extend(("--profile", name.strip()))
     return [*result, "--profile", BUILD_PROFILE]
 
 
