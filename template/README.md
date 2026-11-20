@@ -98,10 +98,12 @@ Abgewählte Dienste geben Ports frei und behalten ihre benannten Volumes.
 Schreibbare Mounts aus gesperrten Git-Bäumen verwenden pro Checkout und
 Revision eine separat gespeicherte Arbeitskopie.
 
-Compose wertet Angaben eingeschlossener Dateien mit deren
-Interpolationsumgebung aus. Werte aus diesem Geltungsbereich können in
-der erzeugten lokalen `.local/compose.json` stehen. Die Datei hat
-Modus `0600` und liegt im von Git und den mitgelieferten Build-Kontexten
+Compose löst auch variable `include`- und `extends.file`-Pfade auf und
+wertet eingeschlossene Dateien mit deren Interpolationsumgebung aus.
+Werte aus dieser Umgebung und bereits ausgewertete Dienstumgebungen,
+Startbefehle und Build-Argumente aus variabel ausgewählten Dateien können
+in der erzeugten `.local/compose.json` stehen. Die Datei hat Modus `0600`
+und liegt im von Git und den mitgelieferten Build-Kontexten
 ausgeschlossenen Verzeichnis `.local/`.
 
 Bei identischen Zielpfaden mit verschiedenen Quellen wählt

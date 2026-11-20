@@ -488,10 +488,13 @@ def profile_family(fixture):
         },
         "volumes": ["${DEVENV_ACCEPTANCE_DATA_DIR:-../../service}:/live:ro"],
     }}}))
-    (nested.parent / "compose.yaml").write_text(yaml.safe_dump(
-        {"include": [{"path": "./nested/compose.yaml", "env_file": "./nested/scope.env"}]}))
+    (nested.parent / "selection.env").write_text("DEVENV_ACCEPTANCE_NESTED_COMPOSE=./nested/compose.yaml\n")
+    (nested.parent / "compose.yaml").write_text(yaml.safe_dump({"include": [{
+        "path": "${DEVENV_ACCEPTANCE_NESTED_COMPOSE:?Fixture-Datei fehlt}", "env_file": "./nested/scope.env",
+    }]}))
     (app / "compose.yaml").write_text(yaml.safe_dump({
-        "include": ["./auxiliary/compose.yaml"],
+        "include": [{"path": "${DEVENV_ACCEPTANCE_OUTER_COMPOSE:-./auxiliary/compose.yaml}",
+                     "env_file": "./auxiliary/selection.env"}],
         "services": {"team-http": team_service(),
                      "dev": {"volumes": ["${PWD}:/app-bind:ro"], "environment": {
                          "ACCEPTANCE_LITERAL": "${DEVENV_ACCEPTANCE_LITERAL:-$$DEFAULT}"}}},
@@ -630,7 +633,8 @@ def lifecycle(fixture, host, agent_env, fingerprint):
         f"DEVENV_ACCEPTANCE_DATA_DIR='{alternate}'\n"
         f"DEVENV_ACCEPTANCE_AUX_CONTEXT='{auxiliary_context}'\n"
         f"DEVENV_ACCEPTANCE_LITERAL='{literal}'\n"
-        "DEVENV_ACCEPTANCE_INCLUDE_OVERRIDE=app-override\n")
+        "DEVENV_ACCEPTANCE_INCLUDE_OVERRIDE=app-override\n"
+        "DEVENV_ACCEPTANCE_OUTER_COMPOSE=./auxiliary/compose.yaml\n")
     make(anna, "config")
     make(anna, "up")
     check(dev(anna, "cat", "/app-bind/marker") == "team-head", "Dynamischer PWD-Bind fehlt")

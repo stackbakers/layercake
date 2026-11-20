@@ -126,7 +126,7 @@ def application_interpolation(expressions, project, app):
 def retain_scoped_values(model, declared, project, app):
     candidates = []
     for name, service in model.get("services", {}).items():
-        original = declared["services"][name]
+        original = (declared.get("services") or {}).get(name) or {}
         # An implicit null from the serializer must not override an earlier
         # command. An explicit null or empty command is part of the fragment.
         for key in ("command", "entrypoint"):
@@ -136,8 +136,9 @@ def retain_scoped_values(model, declared, project, app):
             candidates.extend(interpolation_candidates(service.get(key), original.get(key),
                                                        implicit_keys=key == "environment"))
         native_args = (service.get("build") or {}).get("args")
-        original_args = (original.get("build") or {}).get("args")
-        candidates.extend(interpolation_candidates(native_args, original_args))
+        original_build = original.get("build")
+        if isinstance(original_build, dict):
+            candidates.extend(interpolation_candidates(native_args, original_build.get("args")))
     expressions = list(dict.fromkeys(expression for _, _, _, expression in candidates))
     application_values = application_interpolation(expressions, project, app)
     # Native Compose has already resolved the include's scope and escaped
@@ -165,6 +166,15 @@ def source_model(item, project, app):
     try:
         declared = compose_json(command, *options, "--no-interpolate", "--no-path-resolution",
                                 app=app, workdir=path.parent)
+    except ValueError:
+        # A symbolic load cannot follow interpolated include or extends
+        # paths. Recover local declarations where possible. Values from
+        # referenced files then stay as resolved by native Compose.
+        try:
+            declared = load_mapping(path)
+        except ValueError:
+            declared = {}
+    try:
         model = resolved_fragment(command, options, declared, app, path.parent)
     except ValueError as error:
         raise ValueError(f"{item.origin}: {path}: {error}") from None

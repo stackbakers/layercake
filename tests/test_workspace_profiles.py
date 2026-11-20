@@ -502,6 +502,65 @@ class WorkspaceProfileTests(unittest.TestCase):
         self.assertIsNone(effective["reset"]["command"])
         self.assertEqual(effective["reset"]["entrypoint"], [])
 
+    def test_native_selected_include_and_extends_paths(self):
+        app, layer = self.repo("dynamic app"), self.repo("dynamic layer")
+        outer = layer / "selected root"
+        outer.mkdir()
+        entry = layer / "compose.yaml"
+        entry.write_text(yaml.safe_dump({
+            "include": [{"path": "${WORKSPACE_ENTRY}", "env_file": "./selected root/selection.env"}],
+            "services": {
+                "extended": {"extends": {"file": "${WORKSPACE_EXTENDS}", "service": "base"}, "command": None},
+                "local": {"image": "alpine", "environment": {"VALUE": "${WORKSPACE_APP_INPUT}"}},
+            },
+            "volumes": {"declared": {}},
+        }))
+        (outer / "entry.yaml").write_text('include: ["${WORKSPACE_NESTED}"]\n')
+        scope = outer / "selection.env"
+        scope.write_text("WORKSPACE_NESTED='./nested services.yaml'\nWORKSPACE_SCOPED='scope $TOKEN'\n")
+        (outer / "nested services.yaml").write_text(yaml.safe_dump({"services": {"selected": {
+            "image": "alpine", "command": ["echo", "${WORKSPACE_SCOPED:-wrong}"],
+            "environment": {"VALUE": "${WORKSPACE_SCOPED:-wrong}", "APP": "${WORKSPACE_APP_INPUT}"},
+            "volumes": ["./mounted:/fixture:ro"],
+        }}}))
+        (layer / "alternate.yaml").write_text("services:\n  alternate: {image: alpine}\n")
+        (outer / "base.yaml").write_text(yaml.safe_dump({"services": {"base": {
+            "image": "alpine", "command": ["should not survive"],
+            "environment": {"INHERITED": "${WORKSPACE_APP_INPUT}"},
+        }}}))
+        (app / ".env").write_text("WORKSPACE_ENTRY='./selected root/entry.yaml'\n"
+                                  "WORKSPACE_EXTENDS='./selected root/base.yaml'\n"
+                                  "WORKSPACE_APP_INPUT=app-value\n")
+        contribution = profiles.Contribution("selected", profiles.Origin(str(layer)), layer,
+                                             None, None, entry, {}, {})
+        native_command = ["docker", "compose", "--project-directory", str(layer), "--project-name", "paths",
+                          "--env-file", str(app / ".env"), "-f", str(entry)]
+        native = runtime.compose_json(native_command, "--no-env-resolution", app=app, workdir=layer)["services"]
+        fragment = runtime.source_model(contribution, "paths", app)
+        services = fragment["services"]
+        self.assertEqual(set(services), {"selected", "extended", "local"})
+        self.assertEqual(services["selected"]["environment"], native["selected"]["environment"])
+        self.assertEqual(services["selected"]["command"], ["echo", "scope $$TOKEN"])
+        self.assertEqual(services["selected"]["volumes"][0]["source"], str(outer / "mounted"))
+        self.assertEqual(services["extended"]["environment"], native["extended"]["environment"])
+        self.assertIn("command", services["extended"])
+        self.assertIsNone(services["extended"]["command"])
+        self.assertNotIn("entrypoint", services["extended"])
+        self.assertEqual(services["local"]["environment"]["VALUE"], "${WORKSPACE_APP_INPUT}")
+        self.assertIn("declared", fragment["volumes"])
+
+        with patch.dict(os.environ, {"WORKSPACE_ENTRY": "./alternate.yaml"}):
+            alternate = runtime.source_model(contribution, "paths", app)["services"]
+        self.assertEqual(set(alternate), {"alternate", "extended", "local"})
+        for variable in ("WORKSPACE_ENTRY", "WORKSPACE_EXTENDS"):
+            with self.subTest(variable=variable), patch.dict(os.environ, {variable: "./missing-selected.yaml"}):
+                with self.assertRaisesRegex(ValueError, "missing-selected.yaml") as error:
+                    runtime.source_model(contribution, "paths", app)
+                self.assertNotIn(f"${{{variable}}}", str(error.exception))
+        scope.write_text("WORKSPACE_NESTED=./missing-nested.yaml\n")
+        with self.assertRaisesRegex(ValueError, "missing-nested.yaml"):
+            runtime.source_model(contribution, "paths", app)
+
     def test_dotfile_context_replaces_stale_or_injected_files(self):
         source = self.root / "versioned-content"
         source.write_text("pinned")
