@@ -66,8 +66,6 @@ layers:
     contributes:
       mounts:
         /opt/team: ./fixtures
-      dotfiles:
-        .config/team/settings.ini: ./settings.ini
 shell: /bin/zsh
 multiplexer: screen
 ```
@@ -76,17 +74,11 @@ Jede Git-Referenz wählt genau einen vollständigen `commit`, einen
 `branch` oder eine `major`-Version stabiler Tags. Ein Elternprofil
 verwendet standardmäßig `workspace.yaml`. Ein separates Layer-Repository
 kann `layer.yaml` mit `version: 1` und `contributes` bereitstellen.
-Ein vorhandenes Dotfile-Repository kommt ohne eigenes Manifest aus.
-Deklariere die Zuordnung unter `contributes.dotfiles` am Verwendungsort.
-Die Quelldateien dieser Zuordnung liegen im gesperrten Layer. Relative
-Dateipfade darin beziehen sich auf das Verzeichnis des Layer-Manifests
-oder auf die Repositorywurzel, wenn kein Manifest angegeben ist.
-Andere relative Beiträge stehen relativ zum deklarierenden Manifest. Der mit `manifest` gewählte
+Relative Beiträge stehen relativ zum deklarierenden Manifest. Der mit `manifest` gewählte
 Pfad steht relativ zum Git-Repository. Verschiedene Manifeste im selben
 Repository führen eigene Locks neben der jeweiligen Datei.
 
-Ein Beitrag kann `dockerfile`, `context`, `compose`, `mounts` und
-`dotfiles` enthalten. Das Dockerfile beginnt mit `FROM base` und baut
+Ein Beitrag kann `dockerfile`, `context`, `compose` und `mounts` enthalten. Das Dockerfile beginnt mit `FROM base` und baut
 auf der vorherigen Stufe auf. `context` wählt einen abweichenden Kontext
 innerhalb des Git-Baums. Die Vorlage trägt das Projekt-Dockerfile und
 `compose.yaml` bereits als Beiträge ein. Ein Compose-Fragment verwendet
@@ -115,14 +107,15 @@ und liegt im von Git und den mitgelieferten Build-Kontexten
 ausgeschlossenen Verzeichnis `.local/`.
 
 Bei identischen Zielpfaden mit verschiedenen Quellen wählt
-`conflicts.mounts` oder `conflicts.dotfiles` die gewünschte Layer-ID.
+`conflicts.mounts` die gewünschte Layer-ID.
 Mounts aus einem Dienstfragment außerhalb von `dev` adressierst du als
 `dienst:/ziel`. Mit `id` am Profil kannst du seinen eigenen Beiträgen
-eine feste ID geben. Dotfile-Ziele stehen relativ zum Home. Der
-Containerbenutzer aktiviert sie beim Start und meldet Konflikte mit
-lokalen Dateien. Nach einem Profilwechsel werden entfallene Dotfiles
-entfernt, wenn Inhalt, Dateityp und Modus noch dem zuletzt ausgelieferten
-Stand entsprechen.
+eine feste ID geben.
+
+Persönliche Konfiguration gehört in einen normalen Layer. Sein Dockerfile kann
+Dateien nach `/home/dev` kopieren oder sie dort mit eigenen Werkzeugen einrichten.
+Docker übernimmt den Image-Inhalt beim Einhängen in ein leeres Home-Volume.
+Ein bestehendes Home pflegst du selbst, etwa mit vcsh in `make shell`.
 
 ## Updates und gemeinsames Release
 

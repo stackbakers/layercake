@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import stat
 import subprocess
 import tempfile
 
@@ -333,63 +332,6 @@ def used_resources(models):
     return resources
 
 
-def context_matches(context, files):
-    try:
-        if context.is_symlink() or not context.is_dir():
-            return False
-        contents = context / "files"
-        if contents.is_symlink() or not contents.is_dir():
-            return False
-        if {entry.relative_to(context) for entry in context.rglob("*")} != {Path("files"), *files}:
-            return False
-        for name, content in files.items():
-            path = context / name
-            info = path.lstat()
-            if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o644
-                    or info.st_nlink != 1 or path.read_bytes() != content):
-                return False
-    except (FileNotFoundError, PermissionError):
-        return False
-    return True
-
-
-def dotfile_context(stack, contexts):
-    manifest, contents = {}, {}
-    for target, source in sorted(stack.outputs("dotfiles").items()):
-        data = source.read_bytes()
-        digest = hashlib.sha256(data).hexdigest()
-        mode = source.stat().st_mode & 0o777
-        key = hashlib.sha256(target.encode()).hexdigest()
-        manifest[target] = {"sha256": digest, "mode": mode, "file": key}
-        contents[Path("files", key)] = data
-    contents[Path("files/manifest.json")] = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode()
-    shell = json.dumps(stack.shell, ensure_ascii=False).replace("$", "\\$")
-    contents[Path("Dockerfile")] = (
-        "FROM base\nUSER root\n"
-        "COPY files/ /usr/local/share/devenv/dotfiles/\n"
-        f"ENV SHELL={shell} DEVENV_MULTIPLEXER={stack.multiplexer}\n"
-        "USER dev\n"
-    ).encode()
-    settings = (stack.shell, stack.multiplexer, manifest)
-    stamp = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
-    if contexts.is_symlink():
-        raise ValueError(f"Symlink für Buildkontexte unzulässig: {contexts}")
-    context = contexts / f"dotfiles-{stamp}"
-    if not context_matches(context, contents):
-        contexts.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=contexts) as temporary:
-            root = Path(temporary) / "dotfiles"
-            (root / "files").mkdir(parents=True)
-            for name, content in contents.items():
-                path = root / name
-                path.write_bytes(content)
-                path.chmod(0o644)
-            if context.exists() or context.is_symlink():
-                context.rename(Path(temporary) / "stale")
-            root.rename(context)
-    return context
-
-
 def dev_defaults(app):
     return {
         "init": True,
@@ -556,7 +498,7 @@ def paths_and_metadata(app):
     return project, variant
 
 
-def compose_inputs(app, stack, contexts, name, variant, settings, image):
+def compose_inputs(app, stack, name, variant, settings, image):
     uid_args = settings["build"]["args"]
     defaults = dev_defaults(app)
     root = {"name": name, "services": {"dev": defaults}, "volumes": {"home": {}}}
@@ -572,9 +514,9 @@ def compose_inputs(app, stack, contexts, name, variant, settings, image):
             services[next_stage] = {"build": stage(item.context, item.dockerfile, uid_args, previous, options),
                                     "profiles": [BUILD_PROFILE]}
             previous = next_stage
-    dotfiles = dotfile_context(stack, contexts)
+    final_args = {**uid_args, "DEVENV_SHELL": path_value(stack.shell), "DEVENV_MULTIPLEXER": stack.multiplexer}
     services["dev"] = settings
-    settings.update(image=image, build=stage(dotfiles, dotfiles / "Dockerfile", uid_args, previous))
+    settings.update(image=image, build=stage(system, system / "Dockerfile.final", final_args, previous))
     settings.setdefault("environment", {}).update(SHELL=stack.shell, DEVENV_MULTIPLEXER=stack.multiplexer)
     for service, volumes in mounts.items():
         services.setdefault(service, {}).setdefault("volumes", []).extend(volumes)
@@ -587,6 +529,10 @@ def compose_inputs(app, stack, contexts, name, variant, settings, image):
 @contextmanager
 def compose_files(command, app, name, contexts, models):
     # Compose merges fragments after their paths have been resolved at source.
+    if contexts is not None:
+        if contexts.is_symlink():
+            raise ValueError(f"Symlink für Compose-Kontexte unzulässig: {contexts}")
+        contexts.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=contexts) as temporary:
         args = [*command[:2], "--project-directory", str(app), "--project-name", name, "--profile", "*"]
         for index, model in enumerate(models):
@@ -606,7 +552,7 @@ def validate_profile_compose(stack, app):
         name, variant = paths_and_metadata(app)
     with tempfile.TemporaryDirectory(prefix="devenv-compose-check-") as temporary:
         contexts = Path(temporary)
-        models = compose_inputs(app, stack, contexts, name, variant, team_settings(), "workspace-check:validation")
+        models = compose_inputs(app, stack, name, variant, team_settings(), "workspace-check:validation")
         with compose_files(["docker", "compose"], app, name, contexts, models) as args:
             compose_config(args, "--quiet", app=app)
 
@@ -618,7 +564,7 @@ def compose_model(app, stack, contexts, command, *, team_commit=None):
     profile = hashlib.sha256(repr(stack.profiles[-1].identity).encode()).hexdigest()[:16]
     image = f"{name}:{team_commit}" if team_commit else f"{name}-dev:{profile}"
     settings = team_settings() if team_commit else prepare.host_settings()
-    models = compose_inputs(app, stack, contexts, name, variant, settings, image)
+    models = compose_inputs(app, stack, name, variant, settings, image)
     with compose_files(command, app, name, contexts, models) as args:
         result = compose_json(args, "--no-interpolate", "--no-env-resolution", app=app)
         if not team_commit:

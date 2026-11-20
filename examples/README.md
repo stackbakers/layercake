@@ -34,38 +34,25 @@ RUN apt-get update \
 ```
 
 Auf Alpine beispielsweise `RUN apk add --no-cache go jq zsh`. Wähle die
-Shell in Compose. Node und Python 3 sind in den Basis-Images bereits enthalten.
+Shell im Workspace-Manifest mit `shell: /bin/zsh`. Node und Python 3 sind in den Basis-Images bereits enthalten.
 
 ## Dotfiles aus einem zusätzlichen Dockerfile
 
-Kopiere das Beispielverzeichnis `dotfiles/` in dein Projekt. Ergänze einen
-Build-Service in `compose.yaml` und verkette ihn mit `dev`:
+Kopiere `dotfiles/` nach `layers/dotfiles/` in deinem Projekt und ergänze
+den Layer in `workspace.yaml`:
 
 ```yaml
-  dotfiles:
-    build:
-      context: ./dotfiles
-  dev:
-    # Zu den vorhandenen dev-Einstellungen hinzufügen.
-    build:
-      additional_contexts:
-        dotfiles: service:dotfiles
+layers:
+  - id: dotfiles
+    contributes:
+      context: ./layers/dotfiles
+      dockerfile: ./layers/dotfiles/Dockerfile
 ```
 
-Ergänze vor `USER dev` im Projekt-Dockerfile:
-
-```dockerfile
-COPY --from=dotfiles /dotfiles /opt/example-dotfiles
-COPY --chmod=0755 dotfiles/home.sh /usr/local/bin/devenv-home
-```
-
-Der Einstieg führt den Hook als `dev` aus. Der Beispiel-Hook übernimmt die
-Datei bei Bedarf und lässt spätere Benutzeränderungen bestehen. Andere
-Dotfile-Werkzeuge können denselben Hook verwenden. Für ein vcsh-Image mit
-eigenem Dockerfile etwa dessen Build-Service auf `base` aufbauen, SSH für den
-Build angeben und danach vom vcsh-Image im Projekt-Dockerfile ableiten. Den
-Home-Pfad `/home/dev` für die Build-Ausgabe separat halten, damit beim Start
-das beschreibbare, persistente Home des Projekts zur Verfügung steht.
+Das Beispiel legt die Git-Konfiguration im Image-Home ab. Ein leeres
+Home-Volume wird beim ersten Start damit befüllt. Änderungen an bestehenden
+Homes kannst du selbst anwenden. Für eigene Startbefehle kann ein Layer
+ein ausführbares Skript unter `/usr/local/bin/devenv-home` installieren.
 
 ## Profil-Layer
 

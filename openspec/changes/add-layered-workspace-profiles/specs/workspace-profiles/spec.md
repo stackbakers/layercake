@@ -18,7 +18,7 @@ Ein Profil MUST höchstens ein Elternprofil und eine geordnete Liste wiederverwe
 - **THEN** kann sie im selben App-Checkout zwischen Laptop und Kunde-A wechseln. Der effektive Stack enthält die Beiträge des jeweils gewählten Elternpfads. App-Quellen, Branch und Teammanifest bleiben beim Wechsel erhalten.
 
 ### Requirement: Eindeutige Beiträge
-Das System MUST Docker-Buildstufen, Compose-Dienste und Mounts sowie Dotfile-Zuordnungen unabhängig kombinieren. Zyklen, Mehrfacheltern, widersprüchliche Revisionen und ungeklärte Zielkonflikte MUST vor dem Build mit Herkunft gemeldet werden.
+Das System MUST Docker-Buildstufen, Compose-Dienste und Mounts unabhängig kombinieren. Zyklen, Mehrfacheltern, widersprüchliche Revisionen und ungeklärte Zielkonflikte MUST vor dem Build mit Herkunft gemeldet werden.
 
 #### Scenario: Konkurrierende Mounts
 - **WHEN** zwei Layer verschiedene Quellen für denselben Zielpfad wählen

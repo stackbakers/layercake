@@ -1,5 +1,4 @@
 version: 1
 multiplexer: tmux
 contributes:
-  dotfiles:
-    .tmux.conf: tmux.conf
+  dockerfile: Dockerfile

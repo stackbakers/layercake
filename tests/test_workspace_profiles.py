@@ -1,8 +1,5 @@
 """Resolve and update real local Git graphs with portable profile locks."""
 
-import errno
-import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -25,11 +22,6 @@ import workspace_profiles as profiles
 import workspace_runtime as runtime
 sys.path.pop(0)
 
-spec = importlib.util.spec_from_file_location("activate_home", RUNTIME / "activate_home.py")
-activate_home = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(activate_home)
-
-
 def commit(path, message):
     commit_tree(path, message)
     return git(path, "rev-parse", "HEAD")
@@ -37,88 +29,6 @@ def commit(path, message):
 def manifest(path, **fields):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(yaml.safe_dump({"version": 1, **fields}, sort_keys=False))
-
-
-class WorkspaceHomeTests(unittest.TestCase):
-    def test_activation_conserves_changes_and_removes_only_identical_abandoned_files(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            source, home = directory / "dotfiles", directory / "home"
-            source.mkdir()
-            home.mkdir()
-            (source / "marker").write_text("payload")
-            (home / ".foreign").write_text("unmanaged")
-            item = {"sha256": hashlib.sha256(b"payload").hexdigest(), "mode": 0o644, "file": "marker"}
-            with patch.object(activate_home, "DOTFILES", source):
-                activate_home.activate(home, dict.fromkeys([".same", ".content", ".mode", ".unreadable"], item))
-                (home / ".content").write_text("local content")
-                (home / ".mode").chmod(0o600)
-                unreadable = home / ".unreadable"
-                unreadable.chmod(0)
-                checksum = activate_home.checksum
-
-                def accessible(path):
-                    self.assertNotEqual(path, unreadable, "Changed permissions must be checked before reading")
-                    return checksum(path)
-
-                with patch.object(activate_home, "checksum", side_effect=accessible):
-                    activate_home.activate(home, {})
-            self.assertFalse((home / ".same").exists())
-            self.assertEqual((home / ".content").read_text(), "local content")
-            self.assertEqual((home / ".mode").stat().st_mode & 0o777, 0o600)
-            self.assertEqual((home / ".foreign").read_text(), "unmanaged")
-            self.assertEqual(unreadable.stat().st_mode & 0o777, 0)
-            state = json.loads((home / ".devenv-dotfiles.json").read_text())
-            self.assertEqual(state["files"], {})
-
-
-    def test_switching_between_file_and_directory_keeps_unmanaged_data(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            source, home = root / "source", root / "home"
-            source.mkdir()
-            home.mkdir()
-            (source / "payload").write_text("new")
-            declared = {"sha256": hashlib.sha256(b"new").hexdigest(), "mode": 0o644, "file": "payload"}
-            with patch.object(activate_home, "DOTFILES", source):
-                activate_home.activate(home, {".tool": declared})
-                activate_home.activate(home, {".tool/nested/config": declared})
-                self.assertEqual((home / ".tool/nested/config").read_text(), "new")
-                activate_home.activate(home, {".tool": declared})
-                self.assertEqual((home / ".tool").read_text(), "new")
-                activate_home.activate(home, {".tool/config": declared})
-                (home / ".tool/personal").write_text("keep")
-                logs = io.StringIO()
-                with patch("sys.stderr", logs):
-                    activate_home.activate(home, {".tool": declared})
-                self.assertEqual((home / ".tool/personal").read_text(), "keep")
-                self.assertFalse((home / ".tool/config").exists())
-                self.assertIn(str(home / ".tool"), logs.getvalue())
-
-    def test_permission_conflict_during_lstat_does_not_block_other_targets(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            source, home = root / "source", root / "home"
-            source.mkdir()
-            home.mkdir()
-            (source / "payload").write_text("payload")
-            declared = {"sha256": hashlib.sha256(b"payload").hexdigest(), "mode": 0o644, "file": "payload"}
-            blocked = home / ".blocked/config"
-            lstat = Path.lstat
-
-            def no_search(path):
-                if path == blocked:
-                    raise PermissionError(errno.EACCES, "test directory")
-                return lstat(path)
-
-            with patch.object(activate_home, "DOTFILES", source):
-                activate_home.activate(home, {".blocked/config": declared})
-                logs = io.StringIO()
-                with patch.object(Path, "lstat", no_search), patch("sys.stderr", logs):
-                    activate_home.activate(home, {".independent": declared})
-                self.assertIn(str(blocked), logs.getvalue())
-                self.assertEqual(blocked.read_text(), "payload")
-                self.assertEqual((home / ".independent").read_text(), "payload")
 
 
 class WorkspaceProfileTests(unittest.TestCase):
@@ -150,18 +60,15 @@ class WorkspaceProfileTests(unittest.TestCase):
         with patch.dict(os.environ, {"GIT_ALLOW_PROTOCOL": "file:ssh:unsupported:ext"}):
             self.assertEqual(profiles.git_environment()["GIT_ALLOW_PROTOCOL"], "file:ssh")
 
-    def test_consumer_maps_dotfiles_from_manifestless_pinned_repo(self):
-        layer, app = self.repo("my dotfiles"), self.repo("consumer")
-        (layer / "config").write_text("pinned source")
-        commit(layer, "Publish dotfiles without a manifest")
-        (layer / "config").write_text("uncommitted source")
-        (app / "config").write_text("consumer canary")
-        manifest(app / "workspace.yaml", layers=[{
-            "id": "personal", "source": str(layer), "branch": "main",
-            "contributes": {"dotfiles": {".local-config": "config"}},
-        }])
-        stack = profiles.update(self.profile(app), self.sources)
-        self.assertEqual(stack.outputs("dotfiles")[".local-config"].read_text(), "pinned source")
+    def test_removed_dotfile_contributions_fail_before_lock_update(self):
+        app = self.repo("consumer")
+        for key, value in (("contributes", {"dotfiles": {".config": "./config"}}),
+                           ("conflicts", {"dotfiles": {".config": "personal"}})):
+            with self.subTest(key=key):
+                manifest(app / "workspace.yaml", **{key: value})
+                with self.assertRaisesRegex(ValueError, "unbekannte Felder dotfiles"):
+                    profiles.update(self.profile(app), self.sources)
+                self.assertFalse((app / "workspace.lock").exists())
 
     def test_deduplicated_layer_does_not_reapply_settings(self):
         layer, parent, child = [self.repo(name) for name in ("external", "parent", "child")]
@@ -308,7 +215,7 @@ class WorkspaceProfileTests(unittest.TestCase):
         stack = profiles.Stack()
         origin = profiles.Origin(str(layer))
         stack.profiles.append(origin)
-        stack.add(profiles.Contribution("compose", origin, layer, None, None, compose_file, {}, {}))
+        stack.add(profiles.Contribution("compose", origin, layer, None, None, compose_file, {}))
         contexts = app / ".local" / runtime.CONTEXTS
         contexts.parent.mkdir()
         model, name, _ = runtime.compose_model(app, stack, contexts, ["docker", "compose"])
@@ -377,7 +284,7 @@ class WorkspaceProfileTests(unittest.TestCase):
             "services": {"side": {"extends": {"file": "./base.yaml", "service": "base-image"}}},
         }))
         origin = profiles.Origin(str(layer))
-        contribution = profiles.Contribution("compose", origin, layer, None, None, compose_file, {}, {})
+        contribution = profiles.Contribution("compose", origin, layer, None, None, compose_file, {})
         fragment, _ = runtime.source_model(contribution, "paths", app)
         service = fragment["services"]["included"]
         build = service["build"]
@@ -417,7 +324,7 @@ class WorkspaceProfileTests(unittest.TestCase):
         stack = profiles.Stack()
         stack.add(contribution)
         stack.add(profiles.Contribution("consumer", profiles.Origin(str(app)),
-                                        app, None, None, consumer, {}, {}))
+                                        app, None, None, consumer, {}))
         runtime.validate_profile_compose(stack, app)
 
     def test_nested_include_keeps_native_scope_and_command_merge(self):
@@ -468,8 +375,8 @@ class WorkspaceProfileTests(unittest.TestCase):
         stack = profiles.Stack()
         origin = profiles.Origin(str(app))
         stack.profiles.append(origin)
-        stack.add(profiles.Contribution("included", profiles.Origin(str(layer)), layer, None, None, entry, {}, {}))
-        stack.add(profiles.Contribution("override", origin, app, None, None, override, {}, {}))
+        stack.add(profiles.Contribution("included", profiles.Origin(str(layer)), layer, None, None, entry, {}))
+        stack.add(profiles.Contribution("override", origin, app, None, None, override, {}))
         contexts = app / ".local" / runtime.CONTEXTS
         contexts.parent.mkdir()
         error_output = io.StringIO()
@@ -532,7 +439,7 @@ class WorkspaceProfileTests(unittest.TestCase):
                                   "WORKSPACE_EXTENDS='./selected root/base.yaml'\n"
                                   "WORKSPACE_APP_INPUT=app-value\n")
         contribution = profiles.Contribution("selected", profiles.Origin(str(layer)), layer,
-                                             None, None, entry, {}, {})
+                                             None, None, entry, {})
         native_command = ["docker", "compose", "--project-directory", str(layer), "--project-name", "paths",
                           "--env-file", str(app / ".env"), "-f", str(entry)]
         native = runtime.compose_json(native_command, "--no-env-resolution", app=app, workdir=layer)["services"]
@@ -587,7 +494,7 @@ class WorkspaceProfileTests(unittest.TestCase):
         stack.profiles.append(profiles.Origin(str(app)))
         for name, path in (("parent", parent), ("child", child)):
             stack.add(profiles.Contribution(name, profiles.Origin(str(path.parent)), path.parent,
-                                            None, None, path, {}, {}))
+                                            None, None, path, {}))
         contexts = app / ".local" / runtime.CONTEXTS
         contexts.parent.mkdir()
         model, project, _ = runtime.compose_model(app, stack, contexts, ["docker", "compose"])
@@ -646,8 +553,8 @@ services:
         stack = profiles.Stack()
         stack.profiles.append(origin)
         stack.add(profiles.Contribution("parent", origin, app, None, None, parent,
-                                        {"/manifest": (app / "manifest", True)}, {}))
-        stack.add(profiles.Contribution("child", profiles.Origin(str(layer)), layer, None, None, child, {}, {}))
+                                        {"/manifest": (app / "manifest", True)}))
+        stack.add(profiles.Contribution("child", profiles.Origin(str(layer)), layer, None, None, child, {}))
         runtime.validate_profile_compose(stack, app)
         contexts = app / ".local" / runtime.CONTEXTS
         contexts.parent.mkdir()
@@ -703,7 +610,7 @@ services:
         stack = profiles.Stack()
         for name, path in (("declared", declaration), ("consumed", consumer)):
             stack.add(profiles.Contribution(name, profiles.Origin(str(path.parent)), path.parent,
-                                            None, None, path, {}, {}))
+                                            None, None, path, {}))
 
         runtime.validate_profile_compose(stack, app)
         fragments, mounts = runtime.compose_contributions(stack, "resource-test", [], app)
@@ -728,24 +635,6 @@ services:
                 consumer.write_text(yaml.safe_dump({"services": {"consumer": {**settings, field: value}}}))
                 with self.assertRaisesRegex(ValueError, f"undefined {kind} undeclared"):
                     runtime.validate_profile_compose(stack, app)
-
-    def test_dotfile_context_replaces_stale_or_injected_files(self):
-        source = self.root / "versioned-content"
-        source.write_text("pinned")
-        stack = profiles.Stack()
-        stack.add(profiles.Contribution("dotfiles", profiles.Origin(str(self.root)),
-                                        self.root, None, None, None, {}, {".tool": source}))
-        contexts = self.root / "contexts"
-        compiled = runtime.dotfile_context(stack, contexts)
-        known = (compiled / "Dockerfile").read_bytes()
-        (compiled / "Dockerfile").write_text("FROM stale")
-        (compiled / "files/extra").write_text("injected")
-        target = compiled / "files" / hashlib.sha256(b".tool").hexdigest()
-        target.write_text("different")
-        self.assertEqual(runtime.dotfile_context(stack, contexts), compiled)
-        self.assertEqual((compiled / "Dockerfile").read_bytes(), known)
-        self.assertEqual(target.read_text(), "pinned")
-        self.assertFalse((compiled / "files/extra").exists())
 
     def test_compose_build_args_allow_list_and_key_only_entries(self):
         options = {"args": ["EXPLICIT=value", "HOST_VALUE", "DEV_UID=1"],
@@ -823,7 +712,7 @@ services:
             source = directory / "dotfiles"
             source.mkdir(parents=True)
             (source / "marker").write_text(mark)
-            manifest(directory / "workspace.yaml", contributes={"dotfiles": {".marker": "./dotfiles/marker"}})
+            manifest(directory / "workspace.yaml", contributes={"mounts": {"/marker": "./dotfiles/marker"}})
             manifest(directory / "workspace.lock", layers={})
         commit(parent, "Different profile manifests in one tree")
         children = []
@@ -832,7 +721,7 @@ services:
             manifest(child / "workspace.yaml",
                      parent={"source": str(parent), "manifest": f"{name}/workspace.yaml", "branch": "main"})
             stack = profiles.update(self.profile(child), self.sources)
-            self.assertEqual(stack.outputs("dotfiles")[".marker"].read_text(), name.upper())
+            self.assertEqual(stack.outputs("mounts")["/marker"][0].read_text(), name.upper())
             children.append(self.lock(child)["parent"])
         self.assertEqual(children[0]["commit"], children[1]["commit"])
         self.assertNotEqual(children[0]["manifest"], children[1]["manifest"])
@@ -931,29 +820,29 @@ services:
         layer, parent, child = [self.repo(name) for name in ("external", "parent", "child")]
         (layer / "content").write_text("external")
         manifest(layer / "layer.yaml", contributes={
-            "mounts": {"/target": "content"}, "dotfiles": {".config/probe": "content"}})
+            "mounts": {"/target": "content"}})
         first = commit(layer, "External revision A")
         reference = {"id": "external", "source": str(layer), "branch": "main"}
         (parent / "parent-content").write_text("parent")
         manifest(parent / "workspace.yaml", layers=[reference],
-                 contributes={"dotfiles": {".parent": "parent-content"}})
+                 contributes={"mounts": {"/parent": "parent-content"}})
         profiles.update(self.profile(parent), self.sources)
         commit(parent, "Parent pinned external A")
         (child / "content").write_text("child")
         options = {"parent": {"source": str(parent), "branch": "main"},
                    "layers": [reference, {"id": "second", "contributes": {
-                       "mounts": {"/target": "content"}, "dotfiles": {".config/probe": "content"}}}]}
+                       "mounts": {"/target": "content"}}}]}
         manifest(child / "workspace.yaml", **options)
         with self.assertRaisesRegex(ValueError, "Konflikt für mounts /target: .*external.*second"):
             profiles.update(self.profile(child), self.sources)
         self.assertFalse((child / "workspace.lock").exists())
-        options["conflicts"] = {"mounts": {"/target": "second"}, "dotfiles": {".config/probe": "external"}}
+        options["conflicts"] = {"mounts": {"/target": "second"}}
         manifest(child / "workspace.yaml", **options)
         stack = profiles.update(self.profile(child), self.sources)
         self.assertEqual(list(stack.contributions), ["external", str(parent) + "#workspace.yaml (" +
                                                       git(parent, "rev-parse", "HEAD") + ")", "second"])
         self.assertEqual(stack.outputs("mounts")["/target"][0], child / "content")
-        self.assertEqual(stack.outputs("dotfiles")[".config/probe"].read_text(), "external")
+        self.assertEqual(stack.outputs("mounts")["/parent"][0].read_text(), "parent")
         (layer / "content").write_text("revision B")
         commit(layer, "External revision B")
         previous = (child / "workspace.lock").read_bytes()

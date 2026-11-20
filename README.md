@@ -1,7 +1,7 @@
 # devenv-template
 
 Entwicklungs-Workspaces mit Git, Docker Compose und einem persistenten Home
-je App-Checkout. Profile vererben Buildstufen, Dienste, Mounts und Dotfiles.
+je App-Checkout. Profile vererben Buildstufen, Dienste und Mounts.
 Debian ist die Vorgabe. Alpine steht als zweite Basis zur Wahl.
 
 ```sh

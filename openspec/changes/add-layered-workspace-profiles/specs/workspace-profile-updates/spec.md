@@ -27,13 +27,13 @@ make update MUST direkte Eltern- und Layerreferenzen des adressierten Profils ak
 ### Requirement: Erhalt eigener Arbeit
 Updates MUST Änderungen prüfbar machen und bei Konflikten lokale Arbeit erhalten. Gemeinsame Updates MUST unabhängig von privaten Quellen ausführbar sein. Release und gemeinsamer CI-Build MUST private Quellen unabhängig von lokalen Verweisen ausschließen.
 
-#### Scenario: Konflikt im Home
-- **WHEN** eine Dotfile im bestehenden Home bearbeitet wurde und der aktualisierte Layer eine abweichende Fassung ausliefert
-- **THEN** bleibt die bearbeitete Datei bei der Übernahme erhalten und der Konflikt wird mit Pfad gemeldet.
+#### Scenario: Dotfiles aus einem Dockerfile-Layer
+- **WHEN** ein Layer eine Konfigurationsdatei nach `/home/dev` kopiert und Docker das leere Home-Volume einhängt
+- **THEN** enthält das Home die Datei aus dem Image.
 
-#### Scenario: Dotfiles eines abgewählten Profils
-- **WHEN** ein Profilwechsel drei zuvor verwaltete reguläre Dotfiles abwählt, eine inhaltlich bearbeitet und bei einer weiteren ausschließlich der Modus von 0644 auf 0600 geändert wurde
-- **THEN** MUST die Aktivierung die unveränderte Datei entfernen, beide geänderten Dateien mit ihrem aktuellen Inhalt und Modus erhalten und beide Pfade als Konflikte melden. Fremde Home-Dateien bleiben erhalten.
+#### Scenario: Profilwechsel mit bestehendem Home
+- **WHEN** ein anderes Profil ein geändertes Image für denselben Checkout bereitstellt
+- **THEN** MUST das Template dasselbe Home-Volume verwenden und seine Dotfiles der Verwaltung durch den Anwender überlassen.
 
 #### Scenario: Team-Build aus einem persönlich konfigurierten Checkout
 - **WHEN** Annas lokaler Verweis gesetzt bleibt und die private Profilquelle unerreichbar ist

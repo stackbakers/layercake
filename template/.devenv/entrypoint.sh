@@ -23,7 +23,4 @@ esac
 if [ -x /usr/local/bin/devenv-home ]; then
     /usr/local/bin/devenv-home
 fi
-if [ -r /usr/local/libexec/devenv/activate-home.py ]; then
-    python3 /usr/local/libexec/devenv/activate-home.py
-fi
 exec "$@"

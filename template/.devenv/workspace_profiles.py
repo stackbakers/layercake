@@ -404,11 +404,10 @@ class Contribution:
     context: Path | None
     compose: Path | None
     mounts: dict
-    dotfiles: dict
 
 
-def contribution(name, profile, data, *, dotfile_source=None):
-    data = fields(data, ("dockerfile", "context", "compose", "mounts", "dotfiles"), str(profile.origin))
+def contribution(name, profile, data):
+    data = fields(data, ("dockerfile", "context", "compose", "mounts"), str(profile.origin))
     where = profile.path.parent
     manifest_paths = ("dockerfile", "compose")
     paths = {key: tree_file(profile.tree, where, data[key]) if key in data else None
@@ -440,20 +439,8 @@ def contribution(name, profile, data, *, dotfile_source=None):
         if not path.exists():
             raise ValueError(f"{profile.origin}: Mountquelle fehlt: {path}")
         mounts[target] = (path, mount.get("read_only", True))
-    dotfiles = {}
-    raw_dotfiles = data.get("dotfiles", {})
-    if not isinstance(raw_dotfiles, dict):
-        raise ValueError(f"{profile.origin}: dotfiles benötigt eine Zuordnung von Homepfaden")
-    for target, source in raw_dotfiles.items():
-        if target != manifest_path(target) or target.startswith(".devenv-dotfiles"):
-            raise ValueError(f"{profile.origin}: ungültiger Dotfile-Zielpfad {target!r}")
-        files = dotfile_source or profile
-        path = tree_file(files.tree, files.path.parent, source)
-        if not path.is_file():
-            raise ValueError(f"{files.origin}: Dotfile-Quelle muss eine Datei sein: {path}")
-        dotfiles[target] = path
     return Contribution(name, profile.origin, profile.tree, paths["dockerfile"], context,
-                        paths["compose"], mounts, dotfiles)
+                        paths["compose"], mounts)
 
 
 class Stack:
@@ -463,7 +450,7 @@ class Stack:
         self.revisions = {}
         self.shell = "/bin/bash"
         self.multiplexer = "tmux"
-        self.conflicts = {"mounts": {}, "dotfiles": {}}
+        self.conflicts = {"mounts": {}}
 
     def add(self, item):
         previous = self.contributions.get(item.name)
@@ -507,7 +494,7 @@ def merge_settings(stack, data, origin):
     if (not isinstance(mux, str) or mux not in ("tmux", "screen")):
         raise ValueError(f"{origin}: Multiplexer muss tmux oder screen sein")
     stack.shell, stack.multiplexer = shell, mux
-    rules = fields(data.get("conflicts", {}), ("mounts", "dotfiles"), str(origin))
+    rules = fields(data.get("conflicts", {}), ("mounts",), str(origin))
     for kind, choices in rules.items():
         if not isinstance(choices, dict) or not all(isinstance(value, str) for value in choices.values()):
             raise ValueError(f"{origin}: Konfliktauflösung erwartet Ziel und Layer-ID für {kind}")
@@ -551,11 +538,10 @@ def resolve(profile, sources, lock_override=None):
                     extra = manifest.get("contributes", {})
                     settings = manifest
                 source_part = contribution(name, loaded, extra)
-                use_part = contribution(name, node, layer.overrides, dotfile_source=loaded)
+                use_part = contribution(name, node, layer.overrides)
                 item = Contribution(name, pinned, loaded.tree, use_part.dockerfile or source_part.dockerfile,
                                     use_part.context or source_part.context, use_part.compose or source_part.compose,
-                                    {**source_part.mounts, **use_part.mounts},
-                                    {**source_part.dotfiles, **use_part.dotfiles})
+                                    {**source_part.mounts, **use_part.mounts})
             else:
                 item = contribution(name, node, layer)
             if stack.add(item) and settings:
@@ -573,12 +559,6 @@ def resolve(profile, sources, lock_override=None):
     # of mount declaration, including a choice that points at a fragment.
     if not any(item.compose for item in stack.contributions.values()):
         stack.outputs("mounts")
-    dotfiles = stack.outputs("dotfiles")
-    for target in dotfiles:
-        overlap = next((str(parent) for parent in PurePosixPath(target).parents
-                        if str(parent) in dotfiles), None)
-        if overlap:
-            raise ValueError(f"Dotfile-Ziele überlappen: {overlap} und {target}")
     return stack
 
 

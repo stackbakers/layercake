@@ -221,8 +221,7 @@ def common_build(app, marker, expected, name):
     command("docker", "run", "--rm", image, "sh", "-ec",
             'test ! -e /usr/local/share/devenv/private-marker && '
             'test ! -e /usr/local/share/devenv/debug-marker && '
-            'test ! -e /home/dev/.debug-keep && '
-            '! grep -r -q "PRIVATE-DOTFILE" /usr/local/share/devenv/dotfiles')
+            'test ! -e /home/dev/.debug-marker')
     return image
 
 
@@ -460,11 +459,8 @@ def profile_family(fixture):
     commit(organization, "Organizational build and mount")
     app = fixture.generate("team-app", profile=organization)
     make_marker(app, "team-head", "team-marker")
-    profile = read_profile(app / "workspace.yaml")
-    profile["contributes"]["dotfiles"] = {".team-proof": "./marker"}
-    (app / "workspace.yaml").write_text(yaml.safe_dump(profile))
     with (app / "Dockerfile").open("a") as dockerfile:
-        dockerfile.write("USER root\nRUN apt-get update && apt-get install -y --no-install-recommends "
+        dockerfile.write("COPY marker /home/dev/.team-proof\nUSER root\nRUN apt-get update && apt-get install -y --no-install-recommends "
                          "x11-utils && rm -rf /var/lib/apt/lists/*\nUSER dev\n")
     (app / "service").mkdir()
     (app / "service/index.html").write_text("team-service")
@@ -522,6 +518,8 @@ def profile_family(fixture):
     laptop = developer / "laptop"
     laptop.mkdir()
     make_marker(laptop, "laptop", "laptop-marker")
+    with (laptop / "Dockerfile").open("a") as dockerfile:
+        dockerfile.write("ARG DEV_UID\nARG DEV_GID\nCOPY --chown=${DEV_UID}:${DEV_GID} marker /home/dev/.topology\n")
     (laptop / "mount").mkdir()
     (laptop / "mount/marker").write_text("laptop-mount\n")
     (laptop / "compose.yaml").write_text(yaml.safe_dump({
@@ -533,17 +531,14 @@ def profile_family(fixture):
     }}))
     parent = {"source": "..", "branch": "main"}
     manifest(laptop / "workspace.yaml", parent=parent,
-             contributes={"dockerfile": "Dockerfile", "compose": "compose.yaml", "mounts": {"/laptop": "./mount"},
-                          "dotfiles": {".topology": "./marker"}})
+             contributes={"dockerfile": "Dockerfile", "compose": "compose.yaml", "mounts": {"/laptop": "./mount"}})
     debug = developer / "debug"
     make_marker(debug, "debug", "debug-marker")
     with (debug / "Dockerfile").open("a") as dockerfile:
-        dockerfile.write("USER root\nRUN apt-get update && apt-get install -y --no-install-recommends "
+        dockerfile.write("COPY dotfiles/marker /home/dev/.debug-marker\nUSER root\nRUN apt-get update && apt-get install -y --no-install-recommends "
                          "zsh screen && rm -rf /var/lib/apt/lists/*\nUSER dev\n")
     (debug / "mount").mkdir()
     (debug / "mount/marker").write_text("debug-mount\n")
-    for name in ("keep", "edit", "mode", "unreadable"):
-        (debug / "dotfiles" / name).write_text("PRIVATE-DOTFILE-" + name + "\n")
     debug_compose = yaml.safe_dump({
         "services": {"debug-http": {"image": "python:3.12-slim-bookworm", "ports": ["8080"],
                                    "command": ["python", "-m", "http.server", "8080", "--directory", "/data"],
@@ -554,12 +549,7 @@ def profile_family(fixture):
     (debug / "compose.yaml").write_text(debug_compose.replace("    ports: []", "    ports: !reset []"))
     manifest(debug / "workspace.yaml", parent=parent, shell="/bin/zsh", multiplexer="screen",
              contributes={"dockerfile": "Dockerfile", "compose": "compose.yaml",
-                          "mounts": {"/debug": "./mount"},
-                          "dotfiles": {".debug-marker": "./dotfiles/marker",
-                                       ".topology/config": "./dotfiles/marker",
-                                       ".debug-protected/config": "./dotfiles/marker",
-                                       **{f".debug-{name}": f"./dotfiles/{name}"
-                                          for name in ("keep", "edit", "mode", "unreadable")}}})
+                          "mounts": {"/debug": "./mount"}})
     for profile in (laptop, debug):
         selected(app, profile)
         make(app, "update", "SCOPE=local")
@@ -730,17 +720,10 @@ def lifecycle(fixture, host, agent_env, fingerprint):
     check(dev(anna, "cat", "/usr/local/share/devenv/debug-marker") == "debug", "Debug-Toolchain fehlt")
     debug_service = read_profile(anna / ".local/compose.json")["services"]["dev"]
     debug_image = debug_service["image"]
-    cache = Path(debug_service["build"]["context"]) / "files"
-    debug_payload = cache / hashlib.sha256(b".debug-marker").hexdigest()
-    debug_payload.write_text("STALE-CONTEXT\n")
-    make(anna, "build")
-    dev(anna, "sh", "-ec", "test ! -w /workspace/.local/workspace-contexts")
     check(command("docker", "run", "--rm", debug_image, "cat", "/home/dev/.debug-marker") ==
           "PRIVATE-DOTFILE-DEBUG", "Debug-Dotfile im Image stammt vom falschen Manifestort")
-    check(dev(anna, "cat", "/home/dev/.debug-marker") == "PRIVATE-DOTFILE-DEBUG",
-          "Debug-Dotfile im bestehenden Home fehlt")
-    check(dev(anna, "cat", "/home/dev/.topology/config") == "PRIVATE-DOTFILE-DEBUG",
-          "Profilwechsel konnte Datei nicht durch Verzeichnis ersetzen")
+    dev(anna, "sh", "-ec", "test ! -e ~/.debug-marker && test ! -e ~/.devenv-dotfiles.json && "
+        "test ! -e ~/.devenv-dotfiles.lock && echo edited > ~/.topology")
     check(dev(anna, "/usr/local/libexec/devenv/editor-shell", "-c", "echo $ZSH_VERSION"),
           "Editor nutzt die falsche Shell")
     dev(anna, "sh", "-ec", "test ! -e /laptop && test ! -e /usr/local/share/devenv/laptop-marker")
@@ -761,8 +744,6 @@ def lifecycle(fixture, host, agent_env, fingerprint):
           "Schreibbarer Compose-Mount hat gesperrten Debug-Stand verändert")
     debug_port = dynamic_port(anna, "debug-http")
     expect_service(host, debug_port, "debug-persistent")
-    dev(anna, "sh", "-ec", 'echo edited > ~/.debug-edit; chmod 0600 ~/.debug-mode; '
-        'chmod 000 ~/.debug-unreadable ~/.debug-protected')
     selected(anna, laptop)
     make(anna, "up")
     check(compose(anna, "exec", "-T", "aux", "cat", "/profile-state/proof") == "layer-volume",
@@ -777,16 +758,7 @@ def lifecycle(fixture, host, agent_env, fingerprint):
         pass
     else:
         raise RuntimeError("Abgewählter Debug-Dienst hat seinen Port nicht freigegeben")
-    log = compose(anna, "logs", "dev")
-    check(all(name in log for name in (".debug-edit", ".debug-mode", ".debug-unreadable",
-                                      ".debug-protected/config")),
-          "Konfliktmeldungen für geänderte Dotfiles fehlen")
-    dev(anna, "sh", "-ec", 'test ! -e ~/.debug-keep && test "$(cat ~/.debug-edit)" = edited && '
-        'test "$(stat -c %a ~/.debug-mode)" = 600 && test "$(cat ~/.debug-mode)" = PRIVATE-DOTFILE-mode && '
-        'test "$(stat -c %a ~/.debug-unreadable)" = 0 && '
-        'test "$(stat -c %a ~/.debug-protected)" = 0')
-    check(dev(anna, "cat", "/home/dev/.topology") == "laptop",
-          "Profilwechsel konnte verwaltetes Verzeichnis nicht durch Datei ersetzen")
+    check(dev(anna, "cat", "/home/dev/.topology") == "edited", "Profilwechsel hat das Home überschrieben")
     selected(anna, customer)
     make(anna, "up")
     expect_service(host, dynamic_port(anna, "debug-http"), "debug-persistent")
@@ -816,8 +788,6 @@ def lifecycle(fixture, host, agent_env, fingerprint):
     common_build(ci, "team-head", revision, "team-marker")
     project_release(ci, fixture.root / "ci-release", revision, "team-head")
     (anna / "marker").write_text("UNCOMMITTED-TEAM-MARKER\n")
-    active_context = Path(read_profile(anna / ".local/compose.json")["services"]["dev"]["build"]["context"])
-    (active_context / "files" / hashlib.sha256(b".team-proof").hexdigest()).write_text("STALE-CONTEXT\n")
     team_image = common_build(anna, "team-head", revision, "team-marker")
     check(command("docker", "run", "--rm", team_image, "cat", "/home/dev/.team-proof") == "team-head",
           "Teamimage verwendet lokalen Buildkontext statt gepinntes Dotfile")
