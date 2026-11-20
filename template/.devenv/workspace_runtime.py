@@ -74,7 +74,7 @@ def with_build_profile(command, app):
     result = list(command)
     if not any(arg == "--profile" or arg.startswith("--profile=") for arg in command[2:]):
         # Interpolate just this variable using Compose's normal environment lookup.
-        probe = 'x-devenv-compose-profiles: "${COMPOSE_PROFILES-}"\n'
+        probe = 'x-devenv-compose-profiles: !override "${COMPOSE_PROFILES-}"\n'
         model = compose_config([*command, "-f", "-"], "--no-consistency",
                                "--no-env-resolution", "--format", "json", app=app, input_text=probe)
         for name in json.loads(model)["x-devenv-compose-profiles"].split(","):

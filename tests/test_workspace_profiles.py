@@ -756,13 +756,17 @@ services:
 
     def test_build_profile_preserves_compose_profile_selection(self):
         compose = self.root / "compose.yaml"
-        compose.write_text(yaml.safe_dump({"services": {
-            "dev": {"build": {"context": ".", "additional_contexts": {"base": "service:base"}}},
-            "base": {"build": ".", "profiles": ["devenv-build"]},
-            "from-file": {"image": "scratch", "profiles": ["file"]},
-            "from-shell": {"image": "scratch", "profiles": ["shell"]},
-            "from-flag": {"image": "scratch", "profiles": ["flag"]},
-        }}))
+        extension = {"owner": "project"}
+        compose.write_text(yaml.safe_dump({
+            "x-devenv-compose-profiles": extension,
+            "services": {
+                "dev": {"build": {"context": ".", "additional_contexts": {"base": "service:base"}}},
+                "base": {"build": ".", "profiles": ["devenv-build"]},
+                "from-file": {"image": "scratch", "profiles": ["file"]},
+                "from-shell": {"image": "scratch", "profiles": ["shell"]},
+                "from-flag": {"image": "scratch", "profiles": ["flag"]},
+            },
+        }))
         (self.root / ".env").write_text("A_MULTILINE='first line\nCOMPOSE_PROFILES=unexpected'\n"
                                         "COMPOSE_PROFILES=file\n")
         command = ["docker", "compose", "--env-file", str(self.root / ".env"), "-f", str(compose)]
@@ -780,8 +784,9 @@ services:
                     os.environ["COMPOSE_PROFILES"] = shell
                 configured = runtime.with_build_profile([*command, *flags], self.root)
                 self.assertEqual(configured[-2:], ["--profile", "devenv-build"])
-                services = runtime.compose_config(configured, "--services", app=self.root)
-                self.assertEqual(set(services.splitlines()), {"dev", "base", expected})
+                model = runtime.compose_json(configured, app=self.root)
+                self.assertEqual(set(model["services"]), {"dev", "base", expected})
+                self.assertEqual(model["x-devenv-compose-profiles"], extension)
 
     def test_writable_bind_uses_checkout_copy_and_checkout_bind_masks_cache(self):
         state = self.root / ".local"
