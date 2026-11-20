@@ -25,6 +25,8 @@ OBJECTS = "workspace-objects"
 EXPORTS = "workspace-sources"
 CONTEXTS = "workspace-contexts"
 COMPOSE_PROJECT = re.compile(r"[a-z0-9][a-z0-9_-]*")
+FRAGMENT_OPTIONS = ("--no-consistency", "--no-env-resolution", "--no-normalize")
+COMPOSE_RESOURCES = ("networks", "configs", "secrets", "volumes")
 
 
 def compose_config(command, *options, app, workdir=None):
@@ -52,27 +54,29 @@ def path_value(path):
     return str(path).replace("$", "$$")
 
 
-def resolved_fragment(command, options, declared, app, workdir):
+def resolved_fragment(item, command, resources, app):
     # The Compose serializer drops unused resources. Reference them during
     # this fragment's parse, since a later fragment may be their actual user.
     references = {}
-    if declared.get("networks"):
-        references["networks"] = list(declared["networks"])
+    if resources.get("networks"):
+        references["networks"] = sorted(resources["networks"])
     for kind in ("configs", "secrets", "volumes"):
-        if declared.get(kind):
+        if resources.get(kind):
             references[kind] = [{"source": key, "target": f"/{kind}/{index}"}
-                                for index, key in enumerate(declared[kind])]
-    if not references:
-        return compose_json(command, *options, app=app, workdir=workdir)
+                                for index, key in enumerate(sorted(resources[kind]))]
     for volume in references.get("volumes", []):
         volume["type"] = "volume"
-    service = "devenv-resource-references"
-    while service in declared.get("services", {}):
-        service += "_"
-    with tempfile.TemporaryDirectory(prefix="devenv-compose-resources-") as temporary:
-        path = Path(temporary) / "references.json"
-        write_json(path, {"services": {service: {"image": "scratch", **references}}})
-        model = compose_json([*command, "-f", str(path)], *options, app=app, workdir=workdir)
+    workdir = item.compose.parent
+    try:
+        if not references:
+            return compose_json(command, *FRAGMENT_OPTIONS, app=app, workdir=workdir)
+        with tempfile.TemporaryDirectory(prefix="devenv-compose-resources-") as temporary:
+            service = Path(temporary).name
+            path = Path(temporary) / "references.json"
+            write_json(path, {"services": {service: {"image": "scratch", **references}}})
+            model = compose_json([*command, "-f", str(path)], *FRAGMENT_OPTIONS, app=app, workdir=workdir)
+    except ValueError as error:
+        raise ValueError(f"{item.origin}: {item.compose}: {error}") from None
     del model["services"][service]
     return model
 
@@ -162,9 +166,9 @@ def source_model(item, project, app):
         dotenv = app / ".env"
         disabled = os.environ.get("COMPOSE_DISABLE_ENV_FILE", "").lower() in ("1", "t", "true")
         command += ["--env-file", str(dotenv) if dotenv.is_file() and not disabled else os.devnull]
-    options = ("--no-consistency", "--no-env-resolution", "--no-normalize")
+    resource_probe = None
     try:
-        declared = compose_json(command, *options, "--no-interpolate", "--no-path-resolution",
+        declared = compose_json(command, *FRAGMENT_OPTIONS, "--no-interpolate", "--no-path-resolution",
                                 app=app, workdir=path.parent)
     except ValueError:
         # A symbolic load cannot follow interpolated include or extends
@@ -174,13 +178,30 @@ def source_model(item, project, app):
             declared = load_mapping(path)
         except ValueError:
             declared = {}
-    try:
-        model = resolved_fragment(command, options, declared, app, path.parent)
-    except ValueError as error:
-        raise ValueError(f"{item.origin}: {path}: {error}") from None
+        resource_probe = command
+    resources = {kind: declared.get(kind) for kind in COMPOSE_RESOURCES}
+    model = resolved_fragment(item, command, resources, app)
     model.pop("name", None)
     retain_scoped_values(model, declared, project, app)
-    return model
+    return model, resource_probe
+
+
+def used_resources(models):
+    resources = {kind: set() for kind in COMPOSE_RESOURCES}
+    # The generated dev service joins the default network unless overridden.
+    resources["networks"].add("default")
+    for model in models:
+        for service in model.get("services", {}).values():
+            resources["networks"].update(service.get("networks") or {})
+            resources["volumes"].update(mount["source"] for mount in service.get("volumes", [])
+                                        if mount["type"] == "volume" and mount.get("source"))
+            resources["configs"].update(config["source"] for config in service.get("configs", []))
+            config = (service.get("credential_spec") or {}).get("config")
+            if config:
+                resources["configs"].add(config)
+            for settings in (service, service.get("build") or {}):
+                resources["secrets"].update(secret["source"] for secret in settings.get("secrets", []))
+    return resources
 
 
 def context_matches(context, files):
@@ -312,9 +333,23 @@ def effective_mounts(stack, fragments, defaults):
 
 
 def compose_contributions(stack, name, defaults, app):
+    sources = [(item, source_model(item, name, app) if item.compose else ({}, None))
+               for item in stack.contributions.values()]
+    required = {}
+    if any(probe for _, (_, probe) in sources):
+        required = used_resources(model for _, (model, _) in sources)
     fragments = []
-    for item in stack.contributions.values():
-        model = source_model(item, name, app) if item.compose else {}
+    for item, (model, probe_command) in sources:
+        if probe_command:
+            # Dynamic includes cannot be inspected symbolically. Recover
+            # just the resource declarations needed by the composed stack.
+            missing = {kind: names.difference(model.get(kind, {})) for kind, names in required.items()}
+            if any(missing.values()):
+                probed = resolved_fragment(item, probe_command, missing, app)
+                for kind, names in missing.items():
+                    found = {key: value for key, value in probed.get(kind, {}).items() if key in names}
+                    if found:
+                        model.setdefault(kind, {}).update(found)
         services = model.get("services", {})
         if any(key == "base" or key.startswith("devenv-layer-") for key in services):
             raise ValueError(f"{item.origin}: Compose-Dienstname ist für Baustufen reserviert")

@@ -136,7 +136,7 @@ class Fixtures:
         self.ref = "v9.0.0"
         self.label = "layered-" + secrets.token_hex(4)
         self.image = self.label + "-sshd"
-        cleanup.callback(self.remove_images)
+        cleanup.callback(self.remove_artifacts)
         shutil.copytree(ROOT, self.template, ignore=shutil.ignore_patterns(
             ".git", ".local", "__pycache__", "node_modules", ".venv", ".agent-delivery"))
         git(self.template, "init", "-q", "-b", "main")
@@ -166,12 +166,18 @@ class Fixtures:
         self.cleanup.callback(self.down, replica)
         return replica
 
-    def remove_images(self):
+    def remove_artifacts(self):
         tags = command("docker", "image", "ls", "--filter", f"reference={self.label}-*:*",
                        "--format", "{{.Repository}}:{{.Tag}}").splitlines()
         owned = [tag for tag in tags if tag.startswith(f"{self.label}-") and not tag.endswith(":<none>")]
         if owned:
             command("docker", "image", "rm", *owned)
+        # Down only removes volumes named in the current profile's model.
+        volumes = command("docker", "volume", "ls", "--filter", f"name={self.label}-",
+                          "--format", "{{.Name}}").splitlines()
+        owned = [volume for volume in volumes if volume.startswith(f"{self.label}-")]
+        if owned:
+            command("docker", "volume", "rm", *owned)
 
     @staticmethod
     def down(path):
@@ -476,7 +482,7 @@ def profile_family(fixture):
         "DEVENV_ACCEPTANCE_INCLUDE_ONLY='include $TOKEN \"quoted\"'\n"
         "DEVENV_ACCEPTANCE_INCLUDE_OVERRIDE=include-override\n"
         "DEVENV_ACCEPTANCE_INCLUDE_SHELL=/bin/sh\n")
-    (nested / "compose.yaml").write_text(yaml.safe_dump({"services": {"aux": {
+    (nested / "compose.yaml").write_text(yaml.safe_dump({"volumes": {"selected-state": {}}, "services": {"aux": {
         "build": {"context": "${DEVENV_ACCEPTANCE_AUX_CONTEXT:-../../aux-context}",
                   "args": {"INCLUDE_SCOPE": "${DEVENV_ACCEPTANCE_INCLUDE_ONLY:-wrong}"}},
         "entrypoint": ["${DEVENV_ACCEPTANCE_INCLUDE_SHELL:-/invalid-shell}", "-ec",
@@ -510,9 +516,12 @@ def profile_family(fixture):
     make_marker(laptop, "laptop", "laptop-marker")
     (laptop / "mount").mkdir()
     (laptop / "mount/marker").write_text("laptop-mount\n")
+    (laptop / "compose.yaml").write_text(yaml.safe_dump({"services": {"aux": {
+        "volumes": ["selected-state:/profile-state"],
+    }}}))
     parent = {"source": "..", "branch": "main"}
     manifest(laptop / "workspace.yaml", parent=parent,
-             contributes={"dockerfile": "Dockerfile", "mounts": {"/laptop": "./mount"},
+             contributes={"dockerfile": "Dockerfile", "compose": "compose.yaml", "mounts": {"/laptop": "./mount"},
                           "dotfiles": {".topology": "./marker"}})
     debug = developer / "debug"
     make_marker(debug, "debug", "debug-marker")
@@ -644,6 +653,10 @@ def lifecycle(fixture, host, agent_env, fingerprint):
           "aux-absolute\nanna-dynamic-service", "Absoluter Buildkontext oder Bind des Zusatzdiensts fehlt")
     check(compose(ben, "exec", "-T", "aux", "cat", "/built-from", "/live/index.html") ==
           "aux-fallback\nteam-service", "Relativer Buildkontext oder Bind des Zusatzdiensts fehlt")
+    check(compose(anna, "exec", "-T", "aux", "sh", "-ec",
+                  "grep -q ' /profile-state ' /proc/self/mountinfo; echo layer-volume > /profile-state/proof; "
+                  "cat /profile-state/proof") == "layer-volume", "Volumendeklaration aus Team-Include fehlt im Privatprofil")
+    compose(ben, "exec", "-T", "aux", "test", "!", "-d", "/profile-state")
     scoped = 'include $TOKEN "quoted"'
     for path, override in ((anna, "app-override"), (ben, "include-override")):
         variables = compose(path, "exec", "-T", "aux", "printenv", "INCLUDE_SCOPE", "INCLUDE_OVERRIDE")
@@ -722,6 +735,8 @@ def lifecycle(fixture, host, agent_env, fingerprint):
         'chmod 000 ~/.debug-unreadable ~/.debug-protected')
     selected(anna, laptop)
     make(anna, "up")
+    check(compose(anna, "exec", "-T", "aux", "cat", "/profile-state/proof") == "layer-volume",
+          "Privatprofil hat sein Volume beim Wechsel verloren")
     old_service = command("docker", "ps", "-aq", "--filter",
                           f"label=com.docker.compose.project={models[0]['name']}",
                           "--filter", "label=com.docker.compose.service=debug-http")

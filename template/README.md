@@ -100,6 +100,8 @@ Revision eine separat gespeicherte Arbeitskopie.
 
 Compose löst auch variable `include`- und `extends.file`-Pfade auf und
 wertet eingeschlossene Dateien mit deren Interpolationsumgebung aus.
+Ein Layer kann benannte Volumes, Netzwerke, `configs` und `secrets` aus
+den Compose-Dateien und Includes eines anderen Layers verwenden.
 Werte aus dieser Umgebung und bereits ausgewertete Dienstumgebungen,
 Startbefehle und Build-Argumente aus variabel ausgewählten Dateien können
 in der erzeugten `.local/compose.json` stehen. Die Datei hat Modus `0600`

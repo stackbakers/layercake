@@ -378,7 +378,7 @@ class WorkspaceProfileTests(unittest.TestCase):
         }))
         origin = profiles.Origin(str(layer))
         contribution = profiles.Contribution("compose", origin, layer, None, None, compose_file, {}, {})
-        fragment = runtime.source_model(contribution, "paths", app)
+        fragment, _ = runtime.source_model(contribution, "paths", app)
         service = fragment["services"]["included"]
         build = service["build"]
         observed = {
@@ -536,7 +536,7 @@ class WorkspaceProfileTests(unittest.TestCase):
         native_command = ["docker", "compose", "--project-directory", str(layer), "--project-name", "paths",
                           "--env-file", str(app / ".env"), "-f", str(entry)]
         native = runtime.compose_json(native_command, "--no-env-resolution", app=app, workdir=layer)["services"]
-        fragment = runtime.source_model(contribution, "paths", app)
+        fragment, _ = runtime.source_model(contribution, "paths", app)
         services = fragment["services"]
         self.assertEqual(set(services), {"selected", "extended", "local"})
         self.assertEqual(services["selected"]["environment"], native["selected"]["environment"])
@@ -550,8 +550,8 @@ class WorkspaceProfileTests(unittest.TestCase):
         self.assertIn("declared", fragment["volumes"])
 
         with patch.dict(os.environ, {"WORKSPACE_ENTRY": "./alternate.yaml"}):
-            alternate = runtime.source_model(contribution, "paths", app)["services"]
-        self.assertEqual(set(alternate), {"alternate", "extended", "local"})
+            alternate, _ = runtime.source_model(contribution, "paths", app)
+        self.assertEqual(set(alternate["services"]), {"alternate", "extended", "local"})
         for variable in ("WORKSPACE_ENTRY", "WORKSPACE_EXTENDS"):
             with self.subTest(variable=variable), patch.dict(os.environ, {variable: "./missing-selected.yaml"}):
                 with self.assertRaisesRegex(ValueError, "missing-selected.yaml") as error:
@@ -560,6 +560,58 @@ class WorkspaceProfileTests(unittest.TestCase):
         scope.write_text("WORKSPACE_NESTED=./missing-nested.yaml\n")
         with self.assertRaisesRegex(ValueError, "missing-nested.yaml"):
             runtime.source_model(contribution, "paths", app)
+
+    def test_native_selected_include_preserves_resources_used_by_later_layer(self):
+        app, layer = self.repo("consumer"), self.repo("declarations")
+        scoped = layer / "selected"
+        scoped.mkdir()
+        (scoped / "config.src").write_text("configuration\n")
+        (scoped / "secret.src").write_text("synthetic-secret\n")
+        (scoped / "scope.env").write_text("CONFIG_SRC=./config.src\nSECRET_SRC=./secret.src\n")
+        (scoped / "resources.yaml").write_text(yaml.safe_dump({
+            "networks": {"backend": {"driver": "bridge"}},
+            "volumes": {"state": {"labels": {"fixture": "selected"}}},
+            "configs": {"config": {"file": "${CONFIG_SRC:?missing config fixture}"}},
+            "secrets": {"secret": {"file": "${SECRET_SRC:?missing secret fixture}"}},
+        }))
+        env = app / ".env"
+        env.write_text("RESOURCE_FILES=./selected/resources.yaml\n")
+        declaration = layer / "compose.yaml"
+        declaration.write_text(yaml.safe_dump({"include": [{"path": "${RESOURCE_FILES}",
+                                                              "env_file": "./selected/scope.env"}]}))
+        consumer = app / "compose.yaml"
+        consumer.write_text(yaml.safe_dump({"services": {"consumer": {
+            "image": "alpine", "volumes": ["state:/data"], "networks": ["backend"],
+            "configs": ["config"], "build": {"secrets": ["secret"]},
+        }}}))
+        stack = profiles.Stack()
+        for name, path in (("declared", declaration), ("consumed", consumer)):
+            stack.add(profiles.Contribution(name, profiles.Origin(str(path.parent)), path.parent,
+                                            None, None, path, {}, {}))
+
+        runtime.validate_profile_compose(stack, app)
+        fragments, mounts = runtime.compose_contributions(stack, "resource-test", [], app)
+        expected = runtime.compose_json(["docker", "compose", "--project-name", "resource-test",
+                                         "--project-directory", str(layer), "--env-file", str(env),
+                                         "-f", str(declaration), "-f", str(consumer)],
+                                        "--no-env-resolution", "--no-normalize", app=app, workdir=layer)
+        recovered = fragments[0][1]
+        for kind in ("networks", "volumes", "configs", "secrets"):
+            self.assertEqual(recovered[kind], expected[kind])
+        self.assertEqual(mounts["consumer"][0]["source"], "state")
+        self.assertFalse(recovered.get("services"))
+        self.assertNotIn("synthetic-secret", json.dumps(recovered))
+
+        settings = yaml.safe_load(consumer.read_text())["services"]["consumer"]
+        for field, value, kind in (("volumes", ["undeclared:/data"], "volume"),
+                                   ("networks", ["undeclared"], "network"),
+                                   ("configs", ["undeclared"], "config"),
+                                   ("secrets", ["undeclared"], "secret"),
+                                   ("build", {"secrets": ["undeclared"]}, "build secret")):
+            with self.subTest(kind=kind):
+                consumer.write_text(yaml.safe_dump({"services": {"consumer": {**settings, field: value}}}))
+                with self.assertRaisesRegex(ValueError, f"undefined {kind} undeclared"):
+                    runtime.validate_profile_compose(stack, app)
 
     def test_dotfile_context_replaces_stale_or_injected_files(self):
         source = self.root / "versioned-content"
