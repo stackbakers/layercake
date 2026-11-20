@@ -610,6 +610,73 @@ class WorkspaceProfileTests(unittest.TestCase):
                                    for name in variants})
         self.assertNotIn("devenv-probe-startup", compiled.read_text())
 
+    def test_native_layer_directives_reset_ports_and_replace_mounts_before_validation(self):
+        app, layer = self.repo("directive app"), self.repo("directive layer")
+        (app / ".copier-answers.yml").write_text("project_name: directives\nvariant: debian\n")
+        (app / ".env").write_text("DIRECTIVES_INCLUDE=./include.yaml\nDIRECTIVES_VALUE=application-canary\n")
+        (layer / "scope.env").write_text("DIRECTIVES_SCOPED=scoped-include\n")
+        (layer / "include.yaml").write_text(
+            'services:\n  scoped: {image: alpine, environment: {SCOPE: "${DIRECTIVES_SCOPED:?Missing scope}"}}\n')
+        parent = app / "compose.yaml"
+        parent.write_text(yaml.safe_dump({"services": {
+            "api": {
+                "image": "nginx", "ports": ["127.0.0.1:18080:80"],
+                "volumes": [f"{app / 'old'}:/data:ro", f"{app / 'obsolete'}:/obsolete:ro"],
+                "environment": {"DROPPED": "old", "APP": "${DIRECTIVES_VALUE}"},
+            },
+            "rebound": {"image": "nginx", "ports": ["127.0.0.1:18082:80"]},
+            "dev": {"volumes": ["./old:/inherited:ro"]},
+        }}))
+        child = layer / "compose.yaml"
+        overlay = '''include:
+  - path: "${DIRECTIVES_INCLUDE}"
+    env_file: ./scope.env
+services:
+  api:
+    ports: !reset []
+    volumes: !override [./replacement:/data:ro]
+    environment: !override {APP: "${DIRECTIVES_VALUE}", NEW: new}
+  rebound:
+    ports: !override ["127.0.0.1:18083:80"]
+  dev:
+    volumes: !reset []
+'''
+        child.write_text(overlay)
+        origin = profiles.Origin(str(app))
+        stack = profiles.Stack()
+        stack.profiles.append(origin)
+        stack.add(profiles.Contribution("parent", origin, app, None, None, parent,
+                                        {"/manifest": (app / "manifest", True)}, {}))
+        stack.add(profiles.Contribution("child", profiles.Origin(str(layer)), layer, None, None, child, {}, {}))
+        runtime.validate_profile_compose(stack, app)
+        contexts = app / ".local" / runtime.CONTEXTS
+        contexts.parent.mkdir()
+        model, project, _ = runtime.compose_model(app, stack, contexts, ["docker", "compose"])
+        compiled = app / ".local/compose.json"
+        profiles.write_json(compiled, model)
+        self.assertNotIn("application-canary", compiled.read_text())
+        self.assertNotIn("devenv-compose-volume", compiled.read_text())
+        native = ["docker", "compose", "--project-name", project, "--project-directory", str(layer),
+                  "--env-file", str(app / ".env"), "-f", str(parent), "-f", str(child)]
+        effective = ["docker", "compose", "--project-name", project, "--project-directory", str(app),
+                     "-f", str(compiled)]
+        expected = runtime.compose_json(native, *runtime.FRAGMENT_OPTIONS, app=app, workdir=layer)["services"]
+        actual = runtime.compose_json(effective, *runtime.FRAGMENT_OPTIONS, app=app)["services"]
+        for service in ("api", "rebound", "scoped"):
+            for key in ("ports", "volumes", "environment"):
+                self.assertEqual(actual[service].get(key), expected[service].get(key), (service, key))
+        self.assertIsNone(actual["api"].get("ports"))
+        self.assertEqual([mount["source"] for mount in actual["api"]["volumes"]], [str(layer / "replacement")])
+        self.assertEqual(actual["rebound"]["ports"][0]["published"], "18083")
+        self.assertEqual(actual["scoped"]["environment"]["SCOPE"], "scoped-include")
+        targets = {entry["target"] for entry in actual["dev"]["volumes"]}
+        self.assertNotIn("/inherited", targets)
+        self.assertTrue({"/workspace", "/home/dev", "/manifest"}.issubset(targets))
+
+        child.write_text(overlay.replace("volumes: !override", "volumes:", 1))
+        with self.assertRaisesRegex(ValueError, "Konflikt für Mount api:/data"):
+            runtime.validate_profile_compose(stack, app)
+
     def test_native_selected_include_preserves_resources_used_by_later_layer(self):
         app, layer = self.repo("consumer"), self.repo("declarations")
         scoped = layer / "selected"

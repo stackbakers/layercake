@@ -11,9 +11,11 @@ import stat
 import subprocess
 import tempfile
 
+import yaml
+
 import prepare
 from workspace_profiles import (
-    GitSources, MANIFEST, Origin, Profile, export_tree, git, git_environment, load_mapping, local_profile,
+    GitSources, MANIFEST, Origin, Profile, UniqueFields, export_tree, git, git_environment, load_mapping, local_profile,
     local_selection, locked_directory, resolve, root_of, update, verify_team_ancestry,
     write_json,
 )
@@ -28,6 +30,22 @@ COMPOSE_PROJECT = re.compile(r"[a-z0-9][a-z0-9_-]*")
 FRAGMENT_OPTIONS = ("--no-consistency", "--no-env-resolution", "--no-normalize")
 COMPOSE_RESOURCES = ("networks", "configs", "secrets", "volumes")
 STARTUP_FIELDS = ("command", "entrypoint")
+
+
+class ComposeFields(UniqueFields):
+    pass
+
+
+def override_value(loader, node):
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node, deep=True)
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node, deep=True)
+    return loader.construct_scalar(node)
+
+
+ComposeFields.add_constructor("!reset", lambda loader, node: None)
+ComposeFields.add_constructor("!override", override_value)
 
 
 def compose_config(command, *options, app, workdir=None):
@@ -55,7 +73,7 @@ def path_value(path):
     return str(path).replace("$", "$$")
 
 
-def resolved_fragment(item, command, resources, app, *, prior_services=None):
+def resolved_fragment(item, command, resources, app, *, prior=()):
     # The Compose serializer drops unused resources. Reference them during
     # this fragment's parse, since a later fragment may be their actual user.
     references = {}
@@ -70,14 +88,16 @@ def resolved_fragment(item, command, resources, app, *, prior_services=None):
     workdir = item.compose.parent
     try:
         args = [*command, "-f", str(item.compose)]
-        if not references and not prior_services:
+        if not references and not prior:
             return compose_json(args, *FRAGMENT_OPTIONS, app=app, workdir=workdir)
         with tempfile.TemporaryDirectory(prefix="devenv-compose-probe-") as temporary:
             directory = Path(temporary)
-            if prior_services:
-                path = directory / "prior.json"
-                write_json(path, {"services": prior_services})
-                args = [*command, "-f", str(path), "-f", str(item.compose)]
+            args = list(command)
+            for index, model in enumerate(prior):
+                path = directory / f"prior-{index}.json"
+                write_json(path, model)
+                args += ["-f", str(path)]
+            args += ["-f", str(item.compose)]
             if references:
                 service = directory.name
                 path = directory / "references.json"
@@ -147,12 +167,12 @@ def retain_scoped_values(model, declared, project, app):
             if service.get(key) is None and key not in original:
                 service.pop(key, None)
         for key in ("environment", *STARTUP_FIELDS):
-            candidates.extend(interpolation_candidates(service.get(key), original.get(key),
-                                                       implicit_keys=key == "environment"))
+            value = mapping_options(original.get(key)) if key == "environment" else original.get(key)
+            candidates.extend(interpolation_candidates(service.get(key), value, implicit_keys=key == "environment"))
         native_args = (service.get("build") or {}).get("args")
         original_build = original.get("build")
         if isinstance(original_build, dict):
-            candidates.extend(interpolation_candidates(native_args, original_build.get("args")))
+            candidates.extend(interpolation_candidates(native_args, mapping_options(original_build.get("args"))))
     expressions = list(dict.fromkeys(expression for _, _, _, expression in candidates))
     application_values = application_interpolation(expressions, project, app)
     # Native Compose has already resolved the include's scope and escaped
@@ -176,7 +196,7 @@ def recover_startup_resets(item, command, model, declared, app):
 
     # Compose emits the same JSON null for missing fields and explicit resets.
     # Preceding overrides survive only where the source leaves a field unset.
-    merged = resolved_fragment(item, command, {}, app, prior_services=defaults)["services"]
+    merged = resolved_fragment(item, command, {}, app, prior=({"services": defaults},))["services"]
     for name, fields in defaults.items():
         resets = {key: None for key in fields if merged[name].get(key) is None}
         if resets:
@@ -184,8 +204,7 @@ def recover_startup_resets(item, command, model, declared, app):
     declared["services"] = services
 
 
-def source_model(item, project, app):
-    path = item.compose
+def fragment_command(path, project, app):
     command = ["docker", "compose", "--project-name", project, "--project-directory",
                str(path.parent), "--profile", "*"]
     # Resolve paths at their fragment, with the same interpolation inputs
@@ -198,6 +217,12 @@ def source_model(item, project, app):
         dotenv = app / ".env"
         disabled = os.environ.get("COMPOSE_DISABLE_ENV_FILE", "").lower() in ("1", "t", "true")
         command += ["--env-file", str(dotenv) if dotenv.is_file() and not disabled else os.devnull]
+    return command
+
+
+def source_model(item, project, app):
+    path = item.compose
+    command = fragment_command(path, project, app)
     resource_probe = None
     try:
         declared = compose_json([*command, "-f", str(path)], *FRAGMENT_OPTIONS, "--no-interpolate",
@@ -207,7 +232,7 @@ def source_model(item, project, app):
         # paths. Recover local declarations where possible. Values from
         # referenced files then stay as resolved by native Compose.
         try:
-            declared = load_mapping(path)
+            declared = load_mapping(path, loader=ComposeFields)
         except ValueError:
             declared = {}
         resource_probe = command
@@ -218,6 +243,62 @@ def source_model(item, project, app):
         recover_startup_resets(item, command, model, declared, app)
     retain_scoped_values(model, declared, project, app)
     return model, resource_probe
+
+
+def has_merge_directives(path):
+    # Included documents are already merged by Compose in their own scope.
+    # The root's directives need to see the preceding workspace fragments.
+    try:
+        documents = list(yaml.compose_all(path.read_text(), Loader=yaml.SafeLoader))
+    except yaml.YAMLError:
+        # Compose already accepted the YAML. Let it interpret the overlay.
+        return True
+    seen = set()
+    while documents:
+        node = documents.pop()
+        if node is None or node in seen:
+            continue
+        seen.add(node)
+        if node.tag in ("!reset", "!override"):
+            return True
+        if isinstance(node, yaml.MappingNode):
+            documents.extend(value for _, value in node.value)
+        elif isinstance(node, yaml.SequenceNode):
+            documents.extend(node.value)
+    return False
+
+
+def merge_directive_fragment(item, prior, current, mount_sources, project, app):
+    models = [*prior, current]
+    # An unexpanded view provides expressions we can defer again if they
+    # still match after Compose applies the original overlay.
+    with compose_files(["docker", "compose"], app, project, None, models) as command:
+        symbolic = compose_json(command, *FRAGMENT_OPTIONS, "--no-interpolate", app=app)
+
+    resources = {kind: {name for model in models for name in model.get(kind, {})} for kind in COMPOSE_RESOURCES}
+    # A normal Compose mount replaces a matching target, but the workspace
+    # still requires an explicit conflict choice. An unrelated probe target
+    # survives that merge and disappears when Compose clears the whole list.
+    marker = f"/.devenv-compose-volume-{os.urandom(8).hex()}"
+    markers = {service: {"volumes": [{"type": "tmpfs", "target": marker}]}
+               for _, sources in mount_sources for service, mounts in sources.items() if mounts}
+    command = fragment_command(item.compose, project, app)
+    model = resolved_fragment(item, command, resources, app, prior=(*prior, {"services": markers}))
+    surviving = {}
+    for service, settings in model.get("services", {}).items():
+        volumes = settings.get("volumes", [])
+        targets = {entry["target"] for entry in volumes}
+        if marker in targets:
+            surviving[service] = targets - {marker}
+            settings["volumes"] = [entry for entry in volumes if entry["target"] != marker]
+    for _, sources in mount_sources:
+        for service, volumes in sources.items():
+            targets = surviving.get(service, set())
+            sources[service] = [entry for entry in volumes if entry["target"] in targets]
+    model.pop("name", None)
+    model.get("services", {}).get("dev", {}).pop("build", None)
+    retain_scoped_values(model, symbolic, project, app)
+    return model
 
 
 def used_resources(models):
@@ -329,7 +410,7 @@ def stage(context, dockerfile, args, previous=None, options=None):
     return build
 
 
-def effective_mounts(stack, fragments, defaults):
+def effective_mounts(stack, mount_sources, defaults):
     reserved = {mount["target"] for mount in defaults}
     candidates = {}
     rules = stack.conflicts["mounts"]
@@ -344,9 +425,9 @@ def effective_mounts(stack, fragments, defaults):
             raise ValueError(f"{item.origin}: Layer {item.name!r} definiert Mountziel {rule} mehrfach")
         options[item.name] = (item.origin, mount)
 
-    for item, fragment in fragments:
-        for service, config in fragment.get("services", {}).items():
-            for mount in config.pop("volumes", []):
+    for item, sources in mount_sources:
+        for service, volumes in sources.items():
+            for mount in volumes:
                 add(service, mount, item)
         for target, (source, read_only) in item.mounts.items():
             add("dev", prepare.bind(source, target, read_only), item)
@@ -373,6 +454,7 @@ def compose_contributions(stack, name, defaults, app):
     if any(probe for _, (_, probe) in sources):
         required = used_resources(model for _, (model, _) in sources)
     fragments = []
+    mount_sources = []
     for item, (model, probe_command) in sources:
         if probe_command:
             # Dynamic includes cannot be inspected symbolically. Recover
@@ -390,8 +472,18 @@ def compose_contributions(stack, name, defaults, app):
         options = services.get("dev", {}).pop("build", None)
         if options and not item.dockerfile:
             raise ValueError(f"{item.origin}: Build-Optionen für dev benötigen einen Dockerfile-Beitrag")
+        volumes = {service: settings["volumes"] for service, settings in services.items() if settings.get("volumes")}
+        prior = [earlier for _, earlier, _ in fragments if earlier]
+        if item.compose and prior and has_merge_directives(item.compose):
+            model = merge_directive_fragment(item, prior, model, mount_sources, name, app)
+            for earlier in prior:
+                earlier.clear()
+        mount_sources.append((item, volumes))
         fragments.append((item, model, options))
-    mounts = effective_mounts(stack, ((item, model) for item, model, _ in fragments), defaults)
+    for _, model, _ in fragments:
+        for config in model.get("services", {}).values():
+            config.pop("volumes", None)
+    mounts = effective_mounts(stack, mount_sources, defaults)
     return fragments, mounts
 
 def writable_copy(source, state):

@@ -100,6 +100,9 @@ Revision eine separat gespeicherte Arbeitskopie.
 
 Compose löst auch variable `include`- und `extends.file`-Pfade auf und
 wertet eingeschlossene Dateien mit deren Interpolationsumgebung aus.
+`!reset` und `!override` in der Layerdatei wirken auf frühere
+Compose-Beiträge. Innerhalb eines Includes gelten die Direktiven für
+dessen Dateigruppe. Workspace- und Manifest-Mounts werden separat angewendet.
 Bei `command` und `entrypoint` übernimmt `null` den Image-Standard,
 eine leere Liste setzt das Feld leer und ein fehlendes Feld erbt den Wert
 aus dem vorherigen Layer.

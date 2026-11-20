@@ -504,7 +504,7 @@ def profile_family(fixture):
     (app / "compose.yaml").write_text(yaml.safe_dump({
         "include": [{"path": "${DEVENV_ACCEPTANCE_OUTER_COMPOSE:-./auxiliary/compose.yaml}",
                      "env_file": "./auxiliary/selection.env"}],
-        "services": {"team-http": team_service(),
+        "services": {"team-http": team_service(), "reset-http": team_service(),
                      "worker": {
                          "build": {"context": "./aux-context"}, "command": ["team-command"],
                          "entrypoint": ["/bin/sh", "-ec", "printf '%s\\n' team-entrypoint \"$$0\" > /worker-mode; "
@@ -544,12 +544,14 @@ def profile_family(fixture):
     (debug / "mount/marker").write_text("debug-mount\n")
     for name in ("keep", "edit", "mode", "unreadable"):
         (debug / "dotfiles" / name).write_text("PRIVATE-DOTFILE-" + name + "\n")
-    (debug / "compose.yaml").write_text(yaml.safe_dump({
+    debug_compose = yaml.safe_dump({
         "services": {"debug-http": {"image": "python:3.12-slim-bookworm", "ports": ["8080"],
                                    "command": ["python", "-m", "http.server", "8080", "--directory", "/data"],
-                                   "volumes": ["debug-data:/data", "./mount:/debug-editable"]}},
+                                   "volumes": ["debug-data:/data", "./mount:/debug-editable"]},
+                     "reset-http": {"ports": []}},
         "volumes": {"debug-data": {}},
-    }))
+    })
+    (debug / "compose.yaml").write_text(debug_compose.replace("    ports: []", "    ports: !reset []"))
     manifest(debug / "workspace.yaml", parent=parent, shell="/bin/zsh", multiplexer="screen",
              contributes={"dockerfile": "Dockerfile", "compose": "compose.yaml",
                           "mounts": {"/debug": "./mount"},
@@ -705,12 +707,25 @@ def lifecycle(fixture, host, agent_env, fingerprint):
     check(ports[0] != ports[1], "Dynamische Hostports sind nicht checkoutbezogen")
     expect_service(host, ports[0], "anna-dynamic-service")
     expect_service(host, ports[1], "team-service")
+    reset_ports = [dynamic_port(path, "reset-http") for path in (anna, ben)]
+    expect_service(host, reset_ports[0], "anna-dynamic-service")
+    expect_service(host, reset_ports[1], "team-service")
     note("Organisation, Mounts und zwei parallele veröffentlichte Teamdienste gestartet")
     sessions(anna, "tmux", "/bin/bash")
     note("Organisation, Teamdienst, parallele Checkouts, getrennte Homes und Bash/tmux geprüft")
 
     selected(anna, customer)
     make(anna, "editor")
+    reset_service = compose(anna, "ps", "-q", "reset-http")
+    check(reset_service and not command("docker", "port", reset_service),
+          "Compose-Reset lässt einen Hostport veröffentlicht")
+    try:
+        response(host, reset_ports[0])
+    except OSError:
+        pass
+    else:
+        raise RuntimeError("Durch Compose-Reset entfernter Hostport ist weiterhin erreichbar")
+    expect_service(host, reset_ports[1], "team-service")
     check(dev(anna, "cat", "/debug/marker") == "debug-mount", "Debug-Mount fehlt")
     check(dev(anna, "cat", "/usr/local/share/devenv/debug-marker") == "debug", "Debug-Toolchain fehlt")
     debug_service = read_profile(anna / ".local/compose.json")["services"]["dev"]

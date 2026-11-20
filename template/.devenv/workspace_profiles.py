@@ -114,11 +114,11 @@ class UniqueFields(yaml.SafeLoader):
         return result
 
 
-def load_mapping(path):
+def load_mapping(path, *, loader=UniqueFields):
     try:
         if path.is_symlink():
             raise ValueError("Symlink als Steuerdatei unzulässig")
-        data = yaml.load(path.read_text(), Loader=UniqueFields)
+        data = yaml.load(path.read_text(), Loader=loader)
         if not isinstance(data, dict):
             raise ValueError("erwartet eine YAML-Zuordnung")
         return data
