@@ -823,6 +823,37 @@ services:
         with self.assertRaisesRegex(ValueError, "YAML-Zuordnung"):
             profiles.update(self.profile(first), self.sources)
 
+    def test_update_reports_layer_named_parent_separately_from_parent_profile(self):
+        layer, parent, child = [self.repo(name) for name in ("external layer", "parent profile", "child")]
+        manifest(layer / "layer.yaml")
+        layer_before = commit(layer, "First layer revision")
+        manifest(parent / "workspace.yaml")
+        profiles.update(self.profile(parent), self.sources)
+        parent_before = commit(parent, "First parent profile revision")
+        manifest(child / "workspace.yaml",
+                 parent={"source": str(parent), "branch": "main"},
+                 layers=[{"id": "parent", "source": str(layer), "branch": "main"}])
+        profile = self.profile(child)
+        with patch("sys.stdout", new_callable=io.StringIO):
+            profiles.update(profile, self.sources)
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            profiles.update(profile, self.sources)
+        self.assertEqual(output.getvalue(), "")
+
+        (layer / "marker").write_text("next layer revision")
+        layer_after = commit(layer, "Update the layer named parent")
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            profiles.update(profile, self.sources, "parent")
+        self.assertEqual(output.getvalue(),
+                         f"{profile.origin}: parent {layer}#layer.yaml: {layer_before} -> {layer_after}\n")
+
+        (parent / "marker").write_text("next parent profile revision")
+        parent_after = commit(parent, "Update the parent profile")
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            profiles.update(profile, self.sources)
+        self.assertEqual(output.getvalue(),
+                         f"{profile.origin}: parent {parent}#workspace.yaml: {parent_before} -> {parent_after}\n")
+
     def test_layer_order_deduplication_and_explicit_conflict_resolution(self):
         layer, parent, child = [self.repo(name) for name in ("external", "parent", "child")]
         (layer / "content").write_text("external")

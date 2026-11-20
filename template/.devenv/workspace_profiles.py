@@ -596,11 +596,12 @@ def update(profile, sources, select=None, *, validate=None):
         if validate:
             validate(stack)
         write_json(profile.lock, proposed)
-        for name, pin in [(name, pin) for name, pin in proposed["layers"].items()] + (
-                [("parent", proposed["parent"])] if parent else []):
-            old = (previous or {}).get("parent" if name == "parent" else "layers", {})
-            if name != "parent":
-                old = old.get(name, {})
+        previous = previous or {}
+        old_layers = previous.get("layers", {})
+        changes = [(name, old_layers.get(name, {}), pin) for name, pin in proposed["layers"].items()]
+        if parent:
+            changes.append(("parent", previous.get("parent", {}), proposed["parent"]))
+        for name, old, pin in changes:
             if old != pin:
                 print(f"{profile.origin}: {name} {pin['source']}#{pin['manifest']}: "
                       f"{old.get('commit', 'neu')} -> {pin['commit']}")
