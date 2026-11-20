@@ -379,6 +379,19 @@ def read_lock(profile):
     data = fields(load_mapping(profile.lock), ("version", "parent", "layers"), str(profile.origin))
     if type(data.get("version")) is not int or data["version"] != 1 or not isinstance(data.get("layers"), dict):
         raise ValueError(f"{profile.lock}: Lockversion 1 und Layerzuordnung erforderlich")
+    pins = [(f"Layer {name}", pin) for name, pin in data["layers"].items()]
+    if "parent" in data:
+        pins.append(("parent", data["parent"]))
+    for name, pin in pins:
+        where = f"{profile.lock}: {name}"
+        pin = fields(pin, ("source", "manifest", "commit", "selector"), where)
+        if not all(isinstance(pin.get(key), str) for key in ("source", "manifest", "commit")):
+            raise ValueError(f"{where}: source, manifest und commit müssen Zeichenketten sein")
+        if not PIN.fullmatch(pin["commit"]):
+            raise ValueError(f"{where}: ungültiger Lock-Commit")
+        selector = fields(pin.get("selector"), ("commit", "branch", "major"), where)
+        if len(selector) != 1:
+            raise ValueError(f"{where}: genau einen Commit, Branch oder Major angeben")
     return data
 
 

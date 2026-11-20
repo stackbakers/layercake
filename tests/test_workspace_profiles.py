@@ -854,6 +854,45 @@ services:
         self.assertEqual(output.getvalue(),
                          f"{profile.origin}: parent {parent}#workspace.yaml: {parent_before} -> {parent_after}\n")
 
+    def test_update_rejects_malformed_old_pins_before_writing(self):
+        layer, parent, child = [self.repo(name) for name in ("layer", "parent", "child")]
+        manifest(layer / "layer.yaml")
+        commit(layer, "Initial layer")
+        manifest(parent / "workspace.yaml")
+        profiles.update(self.profile(parent), self.sources)
+        commit(parent, "Initial parent")
+        manifest(child / "workspace.yaml",
+                 parent={"source": str(parent), "branch": "main"},
+                 layers=[{"id": "extra", "source": str(layer), "branch": "main"}])
+        profile = self.profile(child)
+        profiles.update(profile, self.sources)
+        valid_lock = profile.lock.read_bytes()
+
+        (layer / "marker").write_text("next layer revision")
+        new_layer = commit(layer, "Update layer")
+        (parent / "marker").write_text("next parent revision")
+        new_parent = commit(parent, "Update parent")
+
+        for name, select in (("parent", None), ("extra", None), ("extra", "extra")):
+            for malformed in (None, [], {}):
+                with self.subTest(name=name, select=select, pin=malformed):
+                    lock = json.loads(valid_lock)
+                    pins = lock if name == "parent" else lock["layers"]
+                    pins[name] = malformed
+                    original = json.dumps(lock, indent=1).encode() + b"\n"
+                    profile.lock.write_bytes(original)
+                    with patch("sys.stdout", new_callable=io.StringIO) as output:
+                        with self.assertRaisesRegex(ValueError, rf"workspace\.lock.*{name}"):
+                            profiles.update(profile, self.sources, select)
+                    self.assertEqual(profile.lock.read_bytes(), original)
+                    self.assertEqual(output.getvalue(), "")
+
+        profile.lock.write_bytes(valid_lock)
+        profiles.update(profile, self.sources)
+        lock = self.lock(child)
+        self.assertEqual(lock["parent"]["commit"], new_parent)
+        self.assertEqual(lock["layers"]["extra"]["commit"], new_layer)
+
     def test_layer_order_deduplication_and_explicit_conflict_resolution(self):
         layer, parent, child = [self.repo(name) for name in ("external", "parent", "child")]
         (layer / "content").write_text("external")
