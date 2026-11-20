@@ -470,9 +470,12 @@ def profile_family(fixture):
     (app / "service/index.html").write_text("team-service")
     context = app / "aux-context"
     context.mkdir()
+    image_entrypoint = ["/bin/sh", "-ec", "printf '%s\\n' image-entrypoint \"$0\" > /worker-mode; exec sleep infinity"]
     auxiliary_dockerfile = (
         "FROM alpine:3.22\nCOPY marker /built-from\n"
         "ARG INCLUDE_SCOPE\nRUN printf '%s\\n' \"$INCLUDE_SCOPE\" > /build-scoped\n"
+        f"ENTRYPOINT {json.dumps(image_entrypoint)}\n"
+        'CMD ["image-command"]\n'
     )
     (context / "Dockerfile").write_text(auxiliary_dockerfile)
     (context / "marker").write_text("aux-fallback\n")
@@ -502,6 +505,11 @@ def profile_family(fixture):
         "include": [{"path": "${DEVENV_ACCEPTANCE_OUTER_COMPOSE:-./auxiliary/compose.yaml}",
                      "env_file": "./auxiliary/selection.env"}],
         "services": {"team-http": team_service(),
+                     "worker": {
+                         "build": {"context": "./aux-context"}, "command": ["team-command"],
+                         "entrypoint": ["/bin/sh", "-ec", "printf '%s\\n' team-entrypoint \"$$0\" > /worker-mode; "
+                                        "exec sleep infinity"],
+                     },
                      "dev": {"volumes": ["${PWD}:/app-bind:ro"], "environment": {
                          "ACCEPTANCE_LITERAL": "${DEVENV_ACCEPTANCE_LITERAL:-$$DEFAULT}"}}},
     }))
@@ -516,9 +524,13 @@ def profile_family(fixture):
     make_marker(laptop, "laptop", "laptop-marker")
     (laptop / "mount").mkdir()
     (laptop / "mount/marker").write_text("laptop-mount\n")
-    (laptop / "compose.yaml").write_text(yaml.safe_dump({"services": {"aux": {
-        "volumes": ["selected-state:/profile-state"],
-    }}}))
+    (laptop / "compose.yaml").write_text(yaml.safe_dump({
+        "include": ["${DEVENV_ACCEPTANCE_STARTUP_FILE:-./startup.yaml}"],
+        "services": {"aux": {"volumes": ["selected-state:/profile-state"]}},
+    }))
+    (laptop / "startup.yaml").write_text(yaml.safe_dump({"services": {
+        "worker": {"command": None, "entrypoint": None},
+    }}))
     parent = {"source": "..", "branch": "main"}
     manifest(laptop / "workspace.yaml", parent=parent,
              contributes={"dockerfile": "Dockerfile", "compose": "compose.yaml", "mounts": {"/laptop": "./mount"},
@@ -653,6 +665,9 @@ def lifecycle(fixture, host, agent_env, fingerprint):
           "aux-absolute\nanna-dynamic-service", "Absoluter Buildkontext oder Bind des Zusatzdiensts fehlt")
     check(compose(ben, "exec", "-T", "aux", "cat", "/built-from", "/live/index.html") ==
           "aux-fallback\nteam-service", "Relativer Buildkontext oder Bind des Zusatzdiensts fehlt")
+    for path, expected in ((anna, "image-entrypoint\nimage-command"), (ben, "team-entrypoint\nteam-command")):
+        wait(lambda: compose(path, "exec", "-T", "worker", "cat", "/worker-mode") == expected,
+             f"Worker in {path.name} hat falschen Startbefehl oder Entrypoint")
     check(compose(anna, "exec", "-T", "aux", "sh", "-ec",
                   "grep -q ' /profile-state ' /proc/self/mountinfo; echo layer-volume > /profile-state/proof; "
                   "cat /profile-state/proof") == "layer-volume", "Volumendeklaration aus Team-Include fehlt im Privatprofil")

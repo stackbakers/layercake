@@ -27,6 +27,7 @@ CONTEXTS = "workspace-contexts"
 COMPOSE_PROJECT = re.compile(r"[a-z0-9][a-z0-9_-]*")
 FRAGMENT_OPTIONS = ("--no-consistency", "--no-env-resolution", "--no-normalize")
 COMPOSE_RESOURCES = ("networks", "configs", "secrets", "volumes")
+STARTUP_FIELDS = ("command", "entrypoint")
 
 
 def compose_config(command, *options, app, workdir=None):
@@ -54,7 +55,7 @@ def path_value(path):
     return str(path).replace("$", "$$")
 
 
-def resolved_fragment(item, command, resources, app):
+def resolved_fragment(item, command, resources, app, *, prior_services=None):
     # The Compose serializer drops unused resources. Reference them during
     # this fragment's parse, since a later fragment may be their actual user.
     references = {}
@@ -68,16 +69,25 @@ def resolved_fragment(item, command, resources, app):
         volume["type"] = "volume"
     workdir = item.compose.parent
     try:
-        if not references:
-            return compose_json(command, *FRAGMENT_OPTIONS, app=app, workdir=workdir)
-        with tempfile.TemporaryDirectory(prefix="devenv-compose-resources-") as temporary:
-            service = Path(temporary).name
-            path = Path(temporary) / "references.json"
-            write_json(path, {"services": {service: {"image": "scratch", **references}}})
-            model = compose_json([*command, "-f", str(path)], *FRAGMENT_OPTIONS, app=app, workdir=workdir)
+        args = [*command, "-f", str(item.compose)]
+        if not references and not prior_services:
+            return compose_json(args, *FRAGMENT_OPTIONS, app=app, workdir=workdir)
+        with tempfile.TemporaryDirectory(prefix="devenv-compose-probe-") as temporary:
+            directory = Path(temporary)
+            if prior_services:
+                path = directory / "prior.json"
+                write_json(path, {"services": prior_services})
+                args = [*command, "-f", str(path), "-f", str(item.compose)]
+            if references:
+                service = directory.name
+                path = directory / "references.json"
+                write_json(path, {"services": {service: {"image": "scratch", **references}}})
+                args += ["-f", str(path)]
+            model = compose_json(args, *FRAGMENT_OPTIONS, app=app, workdir=workdir)
     except ValueError as error:
         raise ValueError(f"{item.origin}: {item.compose}: {error}") from None
-    del model["services"][service]
+    if references:
+        del model["services"][service]
     return model
 
 
@@ -133,10 +143,10 @@ def retain_scoped_values(model, declared, project, app):
         original = (declared.get("services") or {}).get(name) or {}
         # An implicit null from the serializer must not override an earlier
         # command. An explicit null or empty command is part of the fragment.
-        for key in ("command", "entrypoint"):
+        for key in STARTUP_FIELDS:
             if service.get(key) is None and key not in original:
                 service.pop(key, None)
-        for key in ("environment", "command", "entrypoint"):
+        for key in ("environment", *STARTUP_FIELDS):
             candidates.extend(interpolation_candidates(service.get(key), original.get(key),
                                                        implicit_keys=key == "environment"))
         native_args = (service.get("build") or {}).get("args")
@@ -152,10 +162,32 @@ def retain_scoped_values(model, declared, project, app):
             values[key] = original
 
 
+def recover_startup_resets(item, command, model, declared, app):
+    services = declared.get("services") or {}
+    defaults = {}
+    for name, service in model.get("services", {}).items():
+        original = services.get(name) or {}
+        fields = {key: ["devenv-probe-startup"] for key in STARTUP_FIELDS
+                  if service.get(key) is None and key not in original}
+        if fields:
+            defaults[name] = fields
+    if not defaults:
+        return
+
+    # Compose emits the same JSON null for missing fields and explicit resets.
+    # Preceding overrides survive only where the source leaves a field unset.
+    merged = resolved_fragment(item, command, {}, app, prior_services=defaults)["services"]
+    for name, fields in defaults.items():
+        resets = {key: None for key in fields if merged[name].get(key) is None}
+        if resets:
+            services[name] = {**(services.get(name) or {}), **resets}
+    declared["services"] = services
+
+
 def source_model(item, project, app):
     path = item.compose
     command = ["docker", "compose", "--project-name", project, "--project-directory",
-               str(path.parent), "--profile", "*", "-f", str(path)]
+               str(path.parent), "--profile", "*"]
     # Resolve paths at their fragment, with the same interpolation inputs
     # as the merged application. A layer's own .env is not the app .env.
     configured_env = os.environ.get("COMPOSE_ENV_FILES")
@@ -168,8 +200,8 @@ def source_model(item, project, app):
         command += ["--env-file", str(dotenv) if dotenv.is_file() and not disabled else os.devnull]
     resource_probe = None
     try:
-        declared = compose_json(command, *FRAGMENT_OPTIONS, "--no-interpolate", "--no-path-resolution",
-                                app=app, workdir=path.parent)
+        declared = compose_json([*command, "-f", str(path)], *FRAGMENT_OPTIONS, "--no-interpolate",
+                                "--no-path-resolution", app=app, workdir=path.parent)
     except ValueError:
         # A symbolic load cannot follow interpolated include or extends
         # paths. Recover local declarations where possible. Values from
@@ -182,6 +214,8 @@ def source_model(item, project, app):
     resources = {kind: declared.get(kind) for kind in COMPOSE_RESOURCES}
     model = resolved_fragment(item, command, resources, app)
     model.pop("name", None)
+    if resource_probe:
+        recover_startup_resets(item, command, model, declared, app)
     retain_scoped_values(model, declared, project, app)
     return model, resource_probe
 

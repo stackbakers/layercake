@@ -100,6 +100,9 @@ Revision eine separat gespeicherte Arbeitskopie.
 
 Compose löst auch variable `include`- und `extends.file`-Pfade auf und
 wertet eingeschlossene Dateien mit deren Interpolationsumgebung aus.
+Bei `command` und `entrypoint` übernimmt `null` den Image-Standard,
+eine leere Liste setzt das Feld leer und ein fehlendes Feld erbt den Wert
+aus dem vorherigen Layer.
 Ein Layer kann benannte Volumes, Netzwerke, `configs` und `secrets` aus
 den Compose-Dateien und Includes eines anderen Layers verwenden.
 Werte aus dieser Umgebung und bereits ausgewertete Dienstumgebungen,

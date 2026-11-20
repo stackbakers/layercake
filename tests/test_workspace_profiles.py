@@ -561,6 +561,55 @@ class WorkspaceProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing-nested.yaml"):
             runtime.source_model(contribution, "paths", app)
 
+    def test_dynamic_startup_fields_merge_like_native_compose(self):
+        app, layer = self.repo("startup app"), self.repo("startup layer")
+        (app / ".copier-answers.yml").write_text("project_name: startup\nvariant: debian\n")
+        (app / ".env").write_text("STARTUP_OUTER=./nested/compose.yaml\n")
+        nest = layer / "nested"
+        nest.mkdir()
+        (nest / "paths.env").write_text("STARTUP_LEAF=./selected.yaml\nSTARTUP_COMMAND='scoped $TOKEN'\n")
+        (nest / "compose.yaml").write_text('include: ["${STARTUP_LEAF}"]\n')
+        (nest / "selected.yaml").write_text(yaml.safe_dump({"services": {
+            "inherit": {},
+            "reset-command": {"command": None},
+            "reset-entrypoint": {"entrypoint": None},
+            "empty": {"command": [], "entrypoint": []},
+            "value": {"command": ["${STARTUP_COMMAND:-wrong}"], "entrypoint": ["replacement"]},
+        }}))
+        child = layer / "compose.yaml"
+        child.write_text(yaml.safe_dump({"include": [{"path": "${STARTUP_OUTER}", "env_file": "./nested/paths.env"}]}))
+        parent = app / "compose.yaml"
+        variants = ("inherit", "reset-command", "reset-entrypoint", "empty", "value")
+        defaults = {name: {"image": "alpine", "command": ["old-command"], "entrypoint": ["old-entrypoint"]}
+                    for name in variants}
+        parent.write_text(yaml.safe_dump({"services": defaults}))
+        stack = profiles.Stack()
+        stack.profiles.append(profiles.Origin(str(app)))
+        for name, path in (("parent", parent), ("child", child)):
+            stack.add(profiles.Contribution(name, profiles.Origin(str(path.parent)), path.parent,
+                                            None, None, path, {}, {}))
+        contexts = app / ".local" / runtime.CONTEXTS
+        contexts.parent.mkdir()
+        model, project, _ = runtime.compose_model(app, stack, contexts, ["docker", "compose"])
+        compiled = app / ".local/compose.json"
+        profiles.write_json(compiled, model)
+        native = ["docker", "compose", "--project-name", project, "--project-directory", str(layer),
+                  "--env-file", str(app / ".env"), "-f", str(parent), "-f", str(child)]
+        effective = ["docker", "compose", "--project-name", project, "-f", str(compiled)]
+        expected = runtime.compose_json(native, "--no-env-resolution", app=app, workdir=layer)["services"]
+        loaded = runtime.compose_json(effective, "--no-env-resolution", app=app)["services"]
+        startup = {name: (loaded[name]["command"], loaded[name]["entrypoint"]) for name in variants}
+        self.assertEqual(startup, {
+            "inherit": (["old-command"], ["old-entrypoint"]),
+            "reset-command": (None, ["old-entrypoint"]),
+            "reset-entrypoint": (["old-command"], None),
+            "empty": ([], []),
+            "value": (["scoped $$TOKEN"], ["replacement"]),
+        })
+        self.assertEqual(startup, {name: (expected[name]["command"], expected[name]["entrypoint"])
+                                   for name in variants})
+        self.assertNotIn("devenv-probe-startup", compiled.read_text())
+
     def test_native_selected_include_preserves_resources_used_by_later_layer(self):
         app, layer = self.repo("consumer"), self.repo("declarations")
         scoped = layer / "selected"
