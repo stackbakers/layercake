@@ -754,6 +754,32 @@ services:
         self.assertEqual(build["args"], {"EXPLICIT": "value", "HOST_VALUE": None, "DEV_UID": "1000"})
         self.assertEqual(build["additional_contexts"], {"assets": "/some/path", "base": "service:base"})
 
+    def test_build_profile_preserves_compose_profile_selection(self):
+        compose = self.root / "compose.yaml"
+        compose.write_text(yaml.safe_dump({"services": {
+            "dev": {"build": {"context": ".", "additional_contexts": {"base": "service:base"}}},
+            "base": {"build": ".", "profiles": ["devenv-build"]},
+            "from-file": {"image": "scratch", "profiles": ["file"]},
+            "from-shell": {"image": "scratch", "profiles": ["shell"]},
+            "from-flag": {"image": "scratch", "profiles": ["flag"]},
+        }}))
+        (self.root / ".env").write_text("COMPOSE_PROFILES=file\n")
+        command = ["docker", "compose", "--env-file", str(self.root / ".env"), "-f", str(compose)]
+        for shell, flags, expected in (
+            (None, [], "from-file"),
+            ("shell", [], "from-shell"),
+            ("shell", ["--profile=flag"], "from-flag"),
+        ):
+            with self.subTest(shell=shell, flags=flags), patch.dict(os.environ):
+                if shell is None:
+                    os.environ.pop("COMPOSE_PROFILES", None)
+                else:
+                    os.environ["COMPOSE_PROFILES"] = shell
+                configured = runtime.with_build_profile([*command, *flags], self.root)
+                self.assertEqual(configured[-2:], ["--profile", "devenv-build"])
+                services = runtime.compose_config(configured, "--services", app=self.root)
+                self.assertEqual(set(services.splitlines()), {"dev", "base", expected})
+
     def test_writable_bind_uses_checkout_copy_and_checkout_bind_masks_cache(self):
         state = self.root / ".local"
         export = state / runtime.EXPORTS / "object"

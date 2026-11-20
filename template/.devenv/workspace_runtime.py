@@ -69,6 +69,21 @@ def compose_json(command, *options, app, workdir=None):
     return json.loads(compose_config(command, "--format", "json", *options, app=app, workdir=workdir))
 
 
+def with_build_profile(command, app):
+    # Explicit --profile flags replace Compose's COMPOSE_PROFILES fallback.
+    # Ask Compose for that fallback so project .env and --env-file still work.
+    result = list(command)
+    if not any(arg == "--profile" or arg.startswith("--profile=") for arg in command[2:]):
+        environment = compose_config(command, "--no-consistency", "--environment", app=app)
+        for line in environment.splitlines():
+            if line.startswith("COMPOSE_PROFILES="):
+                for name in line.partition("=")[2].split(","):
+                    if name.strip():
+                        result.extend(("--profile", name.strip()))
+                break
+    return [*result, "--profile", BUILD_PROFILE]
+
+
 def path_value(path):
     return str(path).replace("$", "$$")
 
@@ -674,7 +689,7 @@ def team_build(app, compose):
         path = root / "compose.json"
         write_json(path, config)
         command = [*compose[:2], "--project-directory", str(source), "-f", str(path)]
-        subprocess.run([*command, "build", "dev"], cwd=source,
+        subprocess.run([*with_build_profile(command, source), "build", "dev"], cwd=source,
                        env={**git_environment(), "PWD": str(source)}, check=True)
         print(f"Teamimage {image} ({commit})")
 
@@ -800,7 +815,10 @@ def run(action, compose):
             write_json(path, model)
             path.chmod(0o600)
 
+        if action == "prepare":
+            return
         os.environ["COMPOSE_PROJECT_NAME"] = name
+        compose = with_build_profile(compose, app)
         actions = {
             "build": ["build", "dev"],
             "rebuild": ["build", "--pull", "--no-cache", "dev"],
