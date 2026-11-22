@@ -359,21 +359,21 @@ class CopierReleaseTests(unittest.TestCase):
         self.assertEqual((output / 'infra/fixture/update.txt').read_text(), 'release B\n')
         self.assertEqual((output / 'infra/fixture/keep.txt').read_text(), 'archive user adjustment\n')
 
-    def test_cli_requires_explicit_release_and_reports_invalid_name(self):
+    def test_cli_defaults_to_latest_stable_and_reports_invalid_name(self):
         output = self.case / 'project'
         command = [sys.executable, str(REPO / 'tools/template-release.py'), 'generate',
                    '--source', str(self.source), '--project-name', '../bad', '--output', str(output)]
         result = subprocess.run(command, text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('--ref', result.stderr)
+        self.assertIn('Ungültiger Projektname', result.stderr)
         result = subprocess.run([*command, '--ref', 'v1.0.0'], text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Ungültiger Projektname', result.stderr)
         self.assertFalse(output.exists())
         command[command.index('../bad')] = 'cli-project'
-        result = subprocess.run([*command, '--ref', 'v1.0.0'], text=True, capture_output=True)
+        result = subprocess.run(command, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((output / '.copier-answers.yml').is_file())
+        self.assertIn('v1.1.0', (output / '.copier-answers.yml').read_text())
 
 
 if __name__ == '__main__':

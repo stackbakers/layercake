@@ -155,7 +155,7 @@ class DesktopPreparationTests(unittest.TestCase):
                                stdout=subprocess.DEVNULL)
 
             override = project / ".local/compose.json"
-            run(compose, "tmux")
+            run(compose, "tmux", TERM="xterm-256color", COLORTERM="truecolor")
             before = override.read_bytes()
             self.assertEqual(json.loads(before)["services"]["dev"]["environment"], {})
             self.assertEqual(json.loads(before)["services"]["dev"]["volumes"], [])
@@ -165,7 +165,7 @@ class DesktopPreparationTests(unittest.TestCase):
             self.assertEqual(first.read_bytes(), b"ffff unix:10.0\n")
             run(compose, "config", DISPLAY="localhost:11.0")
             self.assertFalse(second.exists())
-            run(compose, "shell", DISPLAY="localhost:11.0")
+            run(compose, "shell", DISPLAY="localhost:11.0", TERM="vt100", COLORTERM="")
             run(compose, "editor", DISPLAY="localhost:12.0")
             self.assertEqual(override.read_bytes(), before)
             self.assertFalse(staging.exists())
@@ -175,8 +175,9 @@ class DesktopPreparationTests(unittest.TestCase):
             sessions = [json.loads(line) for line in (project / "sessions").read_text().splitlines()]
             tmux = ["dev", "tmux", "new-session", "-A", "-s", "dev"]
             self.assertEqual(sessions, [
-                ["-e", "DISPLAY=localhost:10.0", "-e", f"XAUTHORITY={paths[0]}", *tmux],
-                ["-e", "DISPLAY=localhost:11.0", "-e", f"XAUTHORITY={paths[1]}",
+                ["-e", "DISPLAY=localhost:10.0", "-e", f"XAUTHORITY={paths[0]}",
+                 "-e", "TERM=xterm-256color", "-e", "COLORTERM=truecolor", *tmux],
+                ["-e", "DISPLAY=localhost:11.0", "-e", f"XAUTHORITY={paths[1]}", "-e", "TERM=vt100",
                  "dev", "sh", "-c", 'exec "$SHELL" -i'],
             ])
             # An update drops the old mount before cleaning its host cookies.
@@ -192,7 +193,7 @@ class DesktopPreparationTests(unittest.TestCase):
             run("editor")
             self.assertFalse(old_cookie.exists())
 
-            run("tmux", DISPLAY="localhost:13.0")
+            run("tmux", DISPLAY="localhost:13.0", TERM="", COLORTERM="")
             self.assertEqual(json.loads((project / "sessions").read_text().splitlines()[-1]), tmux)
 
     def test_entrypoint_registers_a_shell_at_a_custom_installation_path(self):

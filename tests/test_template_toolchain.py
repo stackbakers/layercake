@@ -57,6 +57,18 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
+    def test_make_generate_accepts_omitted_ref_but_release_requires_it(self):
+        env = self.env.copy()
+        del env["REF"]
+        for operation in ("generate", "release"):
+            result = subprocess.run(["make", operation], cwd=REPO, env=env, capture_output=True)
+            if operation == "generate":
+                self.assertEqual(result.returncode, 0, result.stderr)
+                args = self.calls()[-1]
+                self.assertEqual(args[args.index("--ref") + 1], "")
+            else:
+                self.assertNotEqual(result.returncode, 0)
+
     def ssh_fixture(self):
         agent = self.root / 'agent, "quote" $(shell false);`'
         agent_socket = socket.socket(socket.AF_UNIX)

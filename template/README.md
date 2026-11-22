@@ -13,6 +13,10 @@ Der Linux-Host braucht Git, Docker Compose mit Buildx, Make und Python ab
 | `make config` | Prüft die effektive Compose-Konfiguration. |
 | `make stop` und `make down` | Stoppen oder entfernen Container. Das Home bleibt im benannten Volume. |
 
+Sind die ausgewählten Dienste bereits aktiv, verbinden sich `make shell` und
+`make mux` direkt. Nach Änderungen an Images oder Diensten wende sie mit
+`make up` an. Interaktive Sitzungen übernehmen `TERM` und `COLORTERM` vom Aufrufer.
+
 Bash und tmux sind die Vorgaben. tmux lässt sich mit `Ctrl-b d` verlassen,
 Screen mit `Ctrl-a d`. `make mux` verbindet die Sitzung erneut. Für
 „Reopen in Container“ startet VS Code dieselben Dienste über `make editor`.
@@ -164,9 +168,16 @@ Runtime-Tokens können in der ignorierten `secrets.env` stehen.
 
 Setze für OpenSpec `OPENSPEC_TOOLS` unter `services.dev.environment`
 in einem Compose-Beitrag. `make openspec-init` richtet die ausgewählten
-Adapter ein. `make openspec-update` aktualisiert sie.
+Adapter und ihre Projekt-Skills unter `.agents/skills/` für Codex ein. `make openspec-update` aktualisiert sie.
 
 Der mitgelieferte Skill `provision-vm` bietet eine Vorschau per
 `--dry-run`. Für einen tatsächlichen VM-Start beschreibt seine
 [Anleitung](.agents/skills/provision-vm/SKILL.md) den lokalen Docker-Socket,
-KVM, TUN und die notwendigen Freigaben.
+KVM, TUN und die notwendigen Freigaben. Der Hoststarter bindet den Socket
+bei gesetztem `DEVENV_DOCKER_SOCKET` ein und ergänzt dessen Gruppen-ID.
+Die Gastinstallation erfolgt über die VM-Konsole.
+
+Die Basis-Images enthalten Bubblewrap. Ob ein Agent seine Sandbox anlegen
+kann, hängt zusätzlich von den Namespace- und Sicherheitsregeln des Hosts
+und des äußeren Containers ab. Ein lokaler Funktionstest als `dev` ist
+`bwrap --unshare-user --ro-bind / / -- /bin/true`.

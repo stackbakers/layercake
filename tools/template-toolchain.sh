@@ -2,7 +2,7 @@
 # Host-only POSIX entrypoint. Never evaluate caller values as shell code.
 set -eu
 fail() { printf 'template-toolchain: %s\n' "$*" >&2; exit 1; }
-usage() { fail 'Aufruf: make generate|release NAME=mein-projekt REF=v1.0.0 OUT=/vorhandener/parent/neues-projekt [SOURCE=Quelle]'; }
+usage() { fail 'Aufruf: make generate|release NAME=mein-projekt [REF=v1.0.0; Pflicht für release] OUT=/vorhandener/parent/neues-projekt [SOURCE=Quelle]'; }
 [ "$#" -ge 1 ] || usage
 operation=$1
 shift
@@ -118,7 +118,8 @@ $common"
 case "$operation" in
     generate|release)
         case "${VARIANT:-debian}" in debian|alpine) ;; *) fail 'Unknown VARIANT; choose debian or alpine' ;; esac
-        [ -n "${NAME:-}" ] && [ -n "${REF:-}" ] && [ -n "${OUT:-}" ] || usage
+        [ -n "${NAME:-}" ] && [ -n "${OUT:-}" ] || usage
+        [ "$operation" = generate ] || [ -n "${REF:-}" ] || usage
         # Make assignments can retain a literal tilde. Expand only the current
         # user's home prefix; never evaluate caller input as shell code.
         case "$OUT" in
@@ -234,7 +235,7 @@ mount_spec() {
 case "$operation" in
     generate|release)
         set -- python "$checkout/tools/template-release.py" "$operation" \
-            --source "$source" --ref "$REF" --project-name "$NAME" --output "$output"
+            --source "$source" --ref "${REF:-}" --project-name "$NAME" --output "$output"
         if [ -n "${VARIANT:-}" ]; then set -- "$@" --variant "$VARIANT"; fi
         if [ -n "$profile" ]; then set -- "$@" --profile "$profile"; fi
         ;;

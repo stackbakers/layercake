@@ -260,6 +260,9 @@ def session(action, compose, mux="tmux"):
         authority = SESSION_X11 / f"Xauthority-{os.getuid()}-{number}"
         upload_cookie(compose, authority, cookie)
         options = ["-e", f"DISPLAY={display}", "-e", f"XAUTHORITY={authority}"]
+    for key in ("TERM", "COLORTERM"):
+        if os.environ.get(key):
+            options.extend(["-e", f"{key}={os.environ[key]}"])
     if action == "shell":
         command = ["sh", "-c", 'exec "$SHELL" -i']
     elif mux == "screen":

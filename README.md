@@ -15,7 +15,8 @@ leeren Verzeichnis außerhalb der Quell-Checkouts. Er erzeugt ein eigenes
 Git-Repository mit Manifest, Lock und Copier-Metadaten im Initialcommit.
 Jedes so erzeugte Projekt kann erneut als Elternprofil dienen.
 
-- `REF` wählt ein stabiles Template-Tag. `SOURCE` wählt einen vorliegenden
+- Ohne `REF` verwendet `make generate` das numerisch höchste stabile Release-Tag der Quelle.
+  `REF` wählt ein stabiles Template-Tag. `SOURCE` wählt einen vorliegenden
   Template-Checkout oder eine Git-URL. `VARIANT=alpine` wählt Alpine.
 - `PROFILE` nimmt eine Git-Quelle und optional einen Manifestpfad, zum Beispiel
   `PROFILE="$HOME/profiles/anna#debug/workspace.yaml"`. Der Generator sperrt

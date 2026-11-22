@@ -22,7 +22,10 @@ prepare:
 	python3 .devenv/prepare.py prepare $(COMPOSE)
 up build rebuild config:
 	python3 .devenv/prepare.py $@ $(COMPOSE)
+ifeq ($(wildcard workspace.yaml),)
 tmux mux shell: up
+endif
+tmux mux shell:
 	python3 .devenv/prepare.py $@ $(COMPOSE)
 ifneq ($(wildcard workspace.yaml),)
 stop down:

@@ -1,5 +1,6 @@
 """Resolve and update real local Git graphs with portable profile locks."""
 
+from contextlib import chdir
 import io
 import json
 import os
@@ -37,6 +38,24 @@ class WorkspaceProfileTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.sources = profiles.GitSources(self.root / "objects", self.root / "exports")
+
+    def test_session_skips_build_only_when_all_runtime_services_are_running(self):
+        config = {"services": {"dev": {}, "db": {}, "base": {"profiles": [runtime.BUILD_PROFILE]}}}
+        compose = ["docker", "compose"]
+        with (chdir(self.root), patch.object(runtime, "compose_config", return_value="base h1\ndev h2\ndb h3"),
+              patch.object(runtime.subprocess, "check_output") as status,
+              patch.object(runtime.subprocess, "run") as run,
+              patch.object(runtime, "remove_inactive"), patch.object(runtime.prepare, "cleanup_x11")):
+            (self.root / ".local").mkdir()
+            status.return_value = "dev h2\ndb h3\n"
+            runtime.start(compose, "app", config, session=True)
+            run.assert_not_called()
+            for rows in ("dev h2\n", "dev old\ndb h3\n"):
+                with self.subTest(rows=rows):
+                    status.return_value = rows
+                    runtime.start(compose, "app", config, session=True)
+                    run.assert_called_once_with([*compose, "up", "-d", "--build", "dev", "db"], check=True)
+                    run.reset_mock()
 
     def repo(self, name):
         path = self.root / name

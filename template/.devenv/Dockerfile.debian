@@ -3,7 +3,7 @@ FROM node:lts-trixie-slim
 ARG DEV_UID=1000
 ARG DEV_GID=1000
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends bash ca-certificates git openssh-client python3 python3-yaml sudo tmux \
+    && apt-get install -y --no-install-recommends bash bubblewrap ca-certificates git openssh-client python3 python3-yaml sudo tmux \
     && rm -rf /var/lib/apt/lists/* \
     && userdel node \
     && if getent group node >/dev/null; then groupdel node; fi \

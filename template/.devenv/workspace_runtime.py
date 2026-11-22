@@ -697,14 +697,23 @@ def remove_inactive(name, services):
         subprocess.run(["docker", "rm", *obsolete], check=True)
 
 
-def start(compose, name, config):
+def start(compose, name, config, *, session=False):
     legacy = Path(".local/desktop")
     if legacy.is_symlink():
         raise ValueError("Der bisherige X11-Pfad darf kein Symlink sein")
     legacy.mkdir(exist_ok=True)
-    active = compose_config(compose, "--services", app=Path.cwd()).splitlines()
-    services = [service for service in active if BUILD_PROFILE not in config["services"].get(
-        service, {}).get("profiles", [])]
+    hashes = compose_config(compose, "--hash", "*", app=Path.cwd()).splitlines()
+    expected = {service: digest for service, digest in (row.split() for row in hashes)
+                if BUILD_PROFILE not in config["services"][service].get("profiles", [])}
+    services = list(expected)
+    if session:
+        rows = subprocess.check_output(
+            ["docker", "ps", "--filter", f"label=com.docker.compose.project={name}",
+             "--filter", "label=com.docker.compose.oneoff=False", "--format",
+             '{{.Label "com.docker.compose.service"}} {{.Label "com.docker.compose.config-hash"}}'],
+            text=True).splitlines()
+        if expected and set(rows) == {f"{service} {digest}" for service, digest in expected.items()}:
+            return
     remove_inactive(name, services)
     subprocess.run([*compose, "up", "-d", "--build", *services], check=True)
     prepare.cleanup_x11(compose)
@@ -737,14 +746,13 @@ def run(action, compose):
     if local.is_symlink():
         raise ValueError(".local darf kein Symlink sein")
     path = local / "compose.json"
-    mux = None
+    interactive = action in ("shell", "mux", "tmux")
     with locked_directory(local):
-        if action in ("shell", "mux", "tmux", "stop", "down", "openspec-init", "openspec-update"):
+        if action in ("stop", "down", "openspec-init", "openspec-update"):
             if not path.is_file() and action in ("stop", "down"):
                 return
             model = json.loads(path.read_text())
             name = model["name"]
-            mux = model["services"]["dev"]["environment"]["DEVENV_MULTIPLEXER"]
         else:
             selected = checkout_selection(app, scope)
             profile = local_profile(selected) if selected else Profile(app, Origin(str(app)))
@@ -776,11 +784,11 @@ def run(action, compose):
                               'openspec init --scope project --no-animation --tools "$OPENSPEC_TOOLS"'],
             "openspec-update": ["exec", "-T", "dev", "openspec", "update"],
         }
-        if action == "up":
-            start(compose, name, model)
+        if interactive or action == "up":
+            start(compose, name, model, session=interactive)
         elif action == "config":
             compose_config(compose, "--quiet", app=app)
         elif action in actions:
             subprocess.run([*compose, *actions[action]], check=True)
-    if action in ("shell", "mux", "tmux"):
-        prepare.session(action, compose, mux)
+    if interactive:
+        prepare.session(action, compose, model["services"]["dev"]["environment"]["DEVENV_MULTIPLEXER"])

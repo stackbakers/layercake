@@ -176,6 +176,13 @@ def create_output(command, source, ref, project_name, output, variant="debian", 
     if variant not in ("debian", "alpine"):
         raise ValueError("Choose debian or alpine")
     output = Path(output).absolute()
+    if command == "generate" and not ref:
+        refs = GitSources.list_refs(source_location(source), "refs/tags/v*")
+        tags = [name.removeprefix("refs/tags/") for name in refs]
+        stable = [tag for tag in tags if RELEASE.fullmatch(tag)]
+        if not stable:
+            raise ValueError("Kein stabiles Release-Tag in der Template-Quelle vorhanden.")
+        ref = max(stable, key=lambda tag: tuple(map(int, tag[1:].split("."))))
     source = validate_inputs(source, ref, project_name, output)
     # Complete profile validation before publishing files to the target.
     with tempfile.TemporaryDirectory(prefix='template-render-') as temporary:
@@ -224,7 +231,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('generate', 'release'))
     parser.add_argument('--source', required=True, help='Git-Quelle, lokal oder URL ohne Credentials')
-    parser.add_argument('--ref', required=True, help='Explizites vMAJOR.MINOR.PATCH-Release-Tag')
+    parser.add_argument('--ref', default='', help='Explizites vMAJOR.MINOR.PATCH-Release-Tag')
     parser.add_argument('--project-name', required=True)
     parser.add_argument('--output', required=True, type=Path, help='Neuer oder leerer Ausgabeordner; Parent muss existieren')
     parser.add_argument('--variant', choices=('debian', 'alpine'), default='debian')
