@@ -43,10 +43,18 @@ Updates und gemeinsames Release. [Beispiele](examples/README.md) zeigen
 wiederverwendbare Layer. Im Template-Repository erzeugt `make release`
 weiterhin ein Vorlagenbundle aus `SOURCE` und `REF`.
 
-`make check` prüft Generator, Auflösung und Updatepfade. `make acceptance`
-führt die Live-Abnahme auf einem Linux-Runner mit Docker Engine,
-Compose, Buildx, Git, Make, Python 3.11+ mit PyYAML, OpenSSH-Client und
--Agent, Xvfb, xauth sowie xdpyinfo aus. Das Elternverzeichnis des Checkouts
-oder `ACCEPTANCE_TMPDIR` muss für den Runner und den Docker-Daemon unter
-demselben Pfad erreichbar sein. Für Docker außerhalb des Runner-Netzes
-setzt `ACCEPTANCE_DOCKER_HOST` die Adresse der veröffentlichten Testports.
+`make check` prüft Generator, Auflösung und Updatepfade in der Toolchain.
+`make acceptance` startet die Live-Abnahme im Toolchain-Container. Xvfb,
+xauth und xdpyinfo sind dort installiert. Ein eigenes Testvolume stellt
+Checkout, SSH-Agent und X11-Socket unter Pfaden bereit, die auch der lokale
+Docker-Daemon für die Testcontainer auflösen kann. Der Runner nutzt den
+Docker-Socket und das Hostnetz für die Prüfung veröffentlichter Ports.
+Auf dem Linux-Host genügen für diesen Einstieg Docker mit Compose und Buildx,
+Git, Make und Python 3.11+. `ACCEPTANCE_DOCKER_HOST` überschreibt die
+Zieladresse für veröffentlichte Testports.
+
+`make acceptance-vm` prüft in einem generierten Workspace den Start eines
+QEMU-Testcontainers, dessen Konsole und die Bereinigung nach dem Test.
+Als kleine Boot-Fixture dient das Alpine-Kürzel des QEMU-Images. Der Test
+verwendet zwei vCPUs, 4 GiB RAM, eine wachsende 64-GiB-Disk, KVM, TUN,
+`NET_ADMIN` und einen dynamischen lokalen Konsolenport.

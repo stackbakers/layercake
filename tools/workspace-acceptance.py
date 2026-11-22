@@ -36,9 +36,9 @@ ENV.update(GIT_AUTHOR_NAME="Workspace Acceptance", GIT_COMMITTER_NAME="Workspace
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def command(*args, cwd=ROOT, env=None, failure=False):
+def command(*args, cwd=ROOT, env=None, failure=False, timeout=900):
     result = subprocess.run(list(map(str, args)), cwd=cwd, env=ENV if env is None else env,
-                            text=True, capture_output=True, timeout=900)
+                            text=True, capture_output=True, timeout=timeout)
     if (result.returncode != 0) != failure:
         log = (result.stdout + result.stderr)[-12000:]
         raise RuntimeError(f"{cwd}: {args[:5]} (Status {result.returncode})\n{log}")
@@ -862,6 +862,30 @@ def adjacent_sources(fixture):
     note("Commit A aus benachbarter Quelle, Ausfall und fehlendes Git-Objekt im flachen Klon geprüft")
 
 
+def vm_acceptance(fixture):
+    app = fixture.generate("vm")
+    fixture.cleanup.callback(fixture.down, app)
+    make(app, "up")
+    dev(app, "sh", "-ec", "test -S /var/run/docker.sock && test -r /dev/kvm && test -w /dev/kvm && docker info >/dev/null")
+    script = ".agents/skills/provision-vm/scripts/provision-vm.py"
+    # The probe runs inside the development container; the published loopback
+    # address belongs to the host. Check QEMU and the console from its sibling.
+    probe = ('docker exec "$PROVISION_VM_CONTAINER" sh -ec '
+             "'until pgrep -f \"^qemu-system-\" >/dev/null && curl -fsS -o /dev/null "
+             "http://127.0.0.1:8006/; do sleep 2; done'")
+    output = command("docker", "compose", "--project-directory", ".", "-f", ".local/compose.json",
+                     "exec", "-T", "dev", "python3", script, "alpine", "--test-command",
+                     "timeout", "600", "sh", "-ec", probe, cwd=app)
+    project = json.JSONDecoder().raw_decode(output.lstrip())[0]["name"]
+    for kind in ("container", "network", "volume"):
+        options = ["-a"] if kind == "container" else []
+        remaining = command("docker", kind, "ls", *options, "-q", "--filter",
+                            f"label=com.docker.compose.project={project}")
+        check(not remaining, f"Testressource nach Bereinigung vorhanden: {kind} {remaining}")
+    check(not any((app / ".local/vm-tests").iterdir()), "Lokale Testkonfiguration übrig")
+    note("QEMU-Prozess, Webkonsole und Bereinigung des Testprojekts geprüft")
+
+
 def main():
     require()
     base = Path(os.environ.get("ACCEPTANCE_TMPDIR", ROOT.parent)).resolve()
@@ -870,6 +894,9 @@ def main():
     host = os.environ.get("ACCEPTANCE_DOCKER_HOST", "127.0.0.1")
     with tempfile.TemporaryDirectory(prefix="wa-", dir=base) as temporary, ExitStack() as cleanup:
         fixture = Fixtures(Path(temporary), cleanup)
+        if sys.argv[1:] == ["--vms"]:
+            vm_acceptance(fixture)
+            return
         with ssh_fixture(fixture) as (parent, env, fingerprint):
             ssh_generation(fixture, parent, env)
             app = lifecycle(fixture, host, env, fingerprint)

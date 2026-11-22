@@ -7,7 +7,10 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -56,13 +59,17 @@ def project_name(root):
     return value
 
 
-def iso_url(value):
+def boot_url(value):
     parsed = urlsplit(value)
-    if (parsed.scheme != "https" or not parsed.hostname
-            or parsed.username or parsed.password or parsed.query or parsed.fragment
-            or not parsed.path.lower().endswith(".iso")
-            or any(char.isspace() for char in value)):
-        raise argparse.ArgumentTypeError("ISO benötigt eine HTTPS-URL ohne Zugangsdaten, Query oder Fragment.")
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+            or parsed.query or parsed.fragment or any(char.isspace() or ord(char) < 32 for char in value)):
+        raise argparse.ArgumentTypeError("HTTPS-URL ohne Zugangsdaten, Query oder Fragment erwartet.")
+    return value
+
+
+def iso_url(value):
+    if not urlsplit(boot_url(value)).path.lower().endswith(".iso"):
+        raise argparse.ArgumentTypeError("--iso erwartet eine ISO-Datei.")
     return value
 
 
@@ -74,7 +81,7 @@ def configuration(args, project, image):
                 "image": image,
                 "container_name": project,
                 "environment": {
-                    "BOOT": args.iso or args.os, "CPU_CORES": str(args.cpus),
+                    "BOOT": (args.boot_url or args.os).replace("$", "$$"), "CPU_CORES": str(args.cpus),
                     "RAM_SIZE": args.ram, "DISK_SIZE": args.disk,
                 },
                 "devices": ["/dev/kvm:/dev/kvm", "/dev/net/tun:/dev/net/tun"],
@@ -165,23 +172,67 @@ def provision_lock(path):
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
+def run_test_vm(args, project, path, config):
+    command = ["docker", "compose", "-p", project, "-f", str(path)]
+    # A fresh project and directory per invocation, even for two identical tests.
+    ensure_resources(project, existing_config=False)
+    path.parent.mkdir(parents=True, exist_ok=False, mode=0o700)
+    save_config(path, config)
+    cleanup = [*command, "down", "--volumes"]
+    print("Bereinigung dieser Test-VM mit " + shlex.join(cleanup), flush=True)
+    try:
+        subprocess.run([*command, "up", "-d"], check=True)
+        address = docker("port", project, "8006/tcp").stdout.strip()
+        env = {**os.environ, "PROVISION_VM_CONTAINER": project,
+               "PROVISION_VM_CONSOLE": f"http://{address}/", "PROVISION_VM_COMPOSE_FILE": str(path)}
+        result = subprocess.run(args.test_command, env=env)
+        return result.returncode if result.returncode >= 0 else 128 - result.returncode
+    finally:
+        # Compose may already have created the network or disk when up fails.
+        try:
+            ensure_resources(project, existing_config=True)
+            # Use the original model even if the test edited its local Compose file.
+            subprocess.run(["docker", "compose", "-p", project, "-f", "-", "down", "--volumes"],
+                           input=json.dumps(config), text=True, check=True)
+        except (ValueError, OSError, subprocess.CalledProcessError):
+            save_config(path, config)
+            raise
+        shutil.rmtree(path.parent)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("os", choices=sorted(OPERATING_SYSTEMS))
-    parser.add_argument("--iso", type=iso_url, help="Festes HTTPS-Installationsmedium statt automatischer OS-Auswahl")
+    parser.add_argument("os", type=name, help="QEMU-Bootkürzel, bei Image-URL ein Name für den Gast")
+    media = parser.add_mutually_exclusive_group()
+    media.add_argument("--boot-url", type=boot_url, help="HTTPS-Bootmedium für qemux/qemu, etwa ein QCOW2-Image")
+    media.add_argument("--iso", dest="boot_url", type=iso_url, help="Festes HTTPS-Installationsmedium statt automatischer OS-Auswahl")
     parser.add_argument("--name", type=name)
     parser.add_argument("--cpus", type=positive, default=2)
     parser.add_argument("--ram", type=size, default="4G")
     parser.add_argument("--disk", type=size, default="64G")
-    parser.add_argument("--port", type=positive, default=8006)
+    parser.add_argument("--port", type=positive)
+    parser.add_argument("--test-command", nargs=argparse.REMAINDER,
+                        help="Testprogramm mit Argumenten; entfernt die eigene VM auch bei Testfehlern")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
-    if args.port > 65535:
+    if not args.boot_url and args.os not in OPERATING_SYSTEMS and not os.environ.get("QEMU_IMAGE"):
+        parser.error("Unbekanntes Bootkürzel des Standardimages. Für andere Gäste --boot-url verwenden.")
+    if args.test_command == []:
+        parser.error("--test-command benötigt ein Testprogramm")
+    if args.port is None:
+        args.port = "" if args.test_command else 8006
+    if args.port and args.port > 65535:
         parser.error("Port muss zwischen 1 und 65535 liegen")
     root = globals().get('PROJECT_ROOT', Path(os.environ.get('DEVENV_PROJECT_ROOT', Path(__file__).absolute().parents[4])))
     try:
-        project = f"{project_name(root)}-vm-{args.name or args.os}"
-        path = root / ".local" / "vms" / (args.name or args.os) / "compose.json"
+        prefix = project_name(root)
+        if args.test_command:
+            run_id = secrets.token_hex(10)
+            project = f"{prefix}-vmtest-{run_id}"
+            path = root / ".local" / "vm-tests" / run_id / "compose.json"
+        else:
+            project = f"{prefix}-vm-{args.name or args.os}"
+            path = root / ".local" / "vms" / (args.name or args.os) / "compose.json"
         image = os.environ.get("QEMU_IMAGE", DEFAULT_IMAGE)
         if not image or any(char.isspace() for char in image):
             raise ValueError("QEMU_IMAGE muss eine gültige, nicht leere Image-Referenz sein.")
@@ -194,6 +245,8 @@ def main(argv=None):
             print("Voraussetzung: lokaler Linux-x86_64-Daemon mit /dev/kvm und /dev/net/tun.")
             return 0
         ensure_daemon()
+        if args.test_command:
+            return run_test_vm(args, project, path, config)
         with provision_lock(path):
             # Recheck after acquiring the lock; another invocation may have saved
             # a configuration while this one was checking the daemon.
@@ -205,15 +258,20 @@ def main(argv=None):
             if result.returncode:
                 raise ValueError("VM-Start fehlgeschlagen. Host-Geräte, freien Port und Compose-Logs prüfen; Speicher bleibt erhalten.")
         print(f"VM-Container gestartet. Konsole nach Abschluss der Downloads: http://127.0.0.1:{args.port}/ (auf dem Host).")
-        print("Das Betriebssystem anschließend über die Browser-Konsole installieren.")
+        print("Gast über die Konsole prüfen; Installationsmedien benötigen eine Gastinstallation.")
         for action in ("ps", "logs", "stop", "down"):
             print(shlex.join([*command, action]))
         print("down erhält das Datenvolume; kein down -v ohne Löschfreigabe.")
         return 0
-    except (ValueError, OSError, json.JSONDecodeError) as error:
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f"Fehler: {error}", file=sys.stderr)
         return 1
 
 
 if __name__ == "__main__":
+    # Allow CI cancellation to unwind the test fixture and run its finally block.
+    def terminate(signum, frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, terminate)
     sys.exit(main())

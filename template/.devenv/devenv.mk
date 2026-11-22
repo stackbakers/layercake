@@ -36,7 +36,3 @@ stop down:
 endif
 update release:
 	python3 .devenv/prepare.py $@ $(COMPOSE)
-
-.PHONY: openspec-init openspec-update
-openspec-init openspec-update: up
-	python3 .devenv/prepare.py $@ $(COMPOSE)

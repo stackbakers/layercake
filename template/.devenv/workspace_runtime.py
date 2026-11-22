@@ -748,8 +748,8 @@ def run(action, compose):
     path = local / "compose.json"
     interactive = action in ("shell", "mux", "tmux")
     with locked_directory(local):
-        if action in ("stop", "down", "openspec-init", "openspec-update"):
-            if not path.is_file() and action in ("stop", "down"):
+        if action in ("stop", "down"):
+            if not path.is_file():
                 return
             model = json.loads(path.read_text())
             name = model["name"]
@@ -777,12 +777,6 @@ def run(action, compose):
             "rebuild": ["build", "--pull", "--no-cache", "dev"],
             "stop": ["stop"],
             "down": ["down"],
-            "openspec-init": ["exec", "-T", "dev", "sh", "-ec",
-                              'openspec config set profile custom; '
-                              'openspec config set workflows '
-                              '\'["propose","explore","apply","verify","sync","archive"]\'; '
-                              'openspec init --scope project --no-animation --tools "$OPENSPEC_TOOLS"'],
-            "openspec-update": ["exec", "-T", "dev", "openspec", "update"],
         }
         if interactive or action == "up":
             start(compose, name, model, session=interactive)

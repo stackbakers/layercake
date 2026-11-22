@@ -61,17 +61,29 @@ class DesktopPreparationTests(unittest.TestCase):
             agent_path = local / "agent.sock"
             agent.bind(str(agent_path))
             agent.listen()
-            with patch.dict(os.environ, {"SSH_AUTH_SOCK": str(agent_path)}, clear=True):
+            with patch.dict(os.environ, {"SSH_AUTH_SOCK": str(agent_path), "DEVENV_DOCKER_SOCKET": ""}, clear=True):
                 prepare.prepare(local)
                 dev = json.loads((local / "compose.json").read_text())["services"]["dev"]
                 self.assertEqual(dev["environment"], {"SSH_AUTH_SOCK": "/run/host-ssh-agent"})
                 self.assertEqual(dev["volumes"], [prepare.bind(agent_path, "/run/host-ssh-agent")])
 
-            with patch.dict(os.environ, {"SSH_AUTH_SOCK": str(local / "missing.sock")}, clear=True):
+            with patch.dict(os.environ, {"SSH_AUTH_SOCK": str(local / "missing.sock"), "DEVENV_DOCKER_SOCKET": ""}, clear=True):
                 prepare.prepare(local)
                 dev = json.loads((local / "compose.json").read_text())["services"]["dev"]
                 self.assertEqual(dev["environment"], {})
                 self.assertEqual(dev["volumes"], [])
+
+    def test_standard_runtime_maps_socket_and_kvm_with_supplementary_groups(self):
+        with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as sock:
+            path = Path(directory, "docker.sock")
+            sock.bind(str(path))
+            with (patch.dict(os.environ, {"DOCKER_HOST": "unix://" + str(path)}, clear=True),
+                  patch.object(Path, "is_char_device", return_value=True),
+                  patch.object(prepare, "KVM_DEVICE", path)):
+                settings = prepare.host_settings()
+            self.assertIn(prepare.bind(path, "/var/run/docker.sock", read_only=False), settings["volumes"])
+            self.assertEqual(settings["devices"], ["/dev/kvm:/dev/kvm"])
+            self.assertEqual(settings["group_add"], [str(path.stat().st_gid)])
 
     def test_project_compose_command_and_generated_inputs(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -300,7 +312,7 @@ class DesktopPreparationTests(unittest.TestCase):
             override = project / ".local/compose.json"
             with (
                 patch.dict(os.environ, {"DISPLAY": ":99"}, clear=True),
-                patch.object(prepare.Path, "is_socket", return_value=True),
+                patch.object(prepare.Path, "is_socket", lambda path: path == Path("/tmp/.X11-unix/X99")),
                 patch.object(prepare.subprocess, "run", side_effect=xauth),
             ):
                 prepare.run("prepare", [])

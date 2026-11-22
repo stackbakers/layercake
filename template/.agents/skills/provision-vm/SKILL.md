@@ -1,46 +1,72 @@
 ---
 name: provision-vm
-description: Provisioniere persistente Linux-VMs als QEMU-Container auf dem lokalen Docker-Host, etwa mit $provision-vm ubuntu. Verwende diesen Skill für VM-Erstellung und deren Status, Logs oder Stoppen in diesem Projekt.
+description: Richte eine gewünschte VM im QEMU-Container ein. Kläre Betriebssystem und Einsatz im Dialog, prüfe den Gastzugang und räume automatisch erzeugte Test-VMs nach ihrem Test auf.
 ---
 
 # VM provisionieren
 
-Der Docker-Daemon muss lokal auf Linux x86_64 laufen und `/dev/kvm` sowie
-`/dev/net/tun` bereitstellen. Der Entwicklungscontainer benötigt diese Geräte
-nicht. Grundlage ist [qemus/qemu](https://github.com/qemus/qemu).
+### Gast auswählen
 
-1. Nutze `scripts/provision-vm.py` relativ zu diesem Skill. Erzeuge zuerst mit
-   `--dry-run` eine Vorschau. Ohne weitere Angaben bedeutet `ubuntu` Ubuntu
-   Desktop zur interaktiven Installation; `ubuntus` bedeutet Ubuntu Server.
-2. Nenne dem Nutzer die konkrete Konfiguration und den Startbefehl, einschließlich
-   Image/Download, CPUs, RAM, Disk, Host-Geräten, `NET_ADMIN` und lokalem Port.
-   Hole vor dem Start die Freigabe gemäß geltender `AGENTS.md` im Projektroot ein, sofern keine
-   ausdrückliche passende Freigabe vorliegt. Ein bloßes `$provision-vm ubuntu`
-   ersetzt diese konkrete Freigabe nicht. Bei Ablehnung oder fehlender
-   Freigabemöglichkeit nicht starten und keine Umgehung versuchen.
-3. Führe nach Freigabe denselben Aufruf ohne `--dry-run` aus. Das Skript prüft den
-   Docker-Daemon und erhält bestehende VM-Daten. Es installiert das Gast-OS nicht.
-4. Prüfe mit den ausgegebenen Compose-Befehlen Status und Logs. Melde einen
-   laufenden Container nicht als fertig installierte VM. Prüfe die Erreichbarkeit
-   der Konsole vom Host oder bitte den Nutzer, die angegebene URL dort zu öffnen.
-   Image- und ISO-Downloads können länger dauern; bei Fehlern Logs prüfen und
-   keine Volumes löschen oder automatischen Emulations-Fallback aktivieren.
+Übernimm alle Angaben aus Auftrag und Gespräch. Bei `$provision-vm` ohne Kontext
+frage zuerst „Welches Betriebssystem soll die VM haben?“. Bei „Ubuntu“ kläre
+eine offene Versionswahl mit einem konkreten Vorschlag, etwa „Soll ich die
+aktuelle LTS-Version nehmen?“. Frage nach Server oder Desktop, wenn beides
+plausibel ist und den gewünschten Zugang verändert. Ist zum Beispiel eine
+grafische Anwendung zu testen, ergibt sich der Desktop bereits aus dem Zweck.
+Liegen mehrere Angaben bereits vor, frage nur nach der verbleibenden
+Entscheidung. Bei einem vollständigen Auftrag gehe direkt zur Vorschau.
 
-Beispiel:
+Leite CPU, RAM, Disk und Port aus Einsatz und verfügbaren Ressourcen ab.
+Die Standardwerte sind 2 vCPUs, 4 GiB RAM, eine wachsende
+64-GiB-Disk und Port 8006 auf Host-Loopback. Wähle für eine zusätzliche VM einen eigenen Namen und freien Port. Nenne
+relevante Annahmen kurz.
+Eine vom Operator bestellte VM bleibt erhalten, auch wenn er darin Software
+testen will. Eine VM, die du als Fixture für einen automatisierten Test
+anlegst, gehört nur diesem Testlauf.
 
-```sh
-python3 .agents/skills/provision-vm/scripts/provision-vm.py ubuntu --dry-run
-python3 .agents/skills/provision-vm/scripts/provision-vm.py ubuntu
-```
+### Medium und Start
 
-Optionen: `--name`, `--cpus`, `--ram`, `--disk`, `--port`, `--dry-run`.
-Default: 2 CPUs, 4G RAM, 64G virtuelle Disk, Port 8006. Für mehrere VMs einen
-eigenen Namen und freien Port wählen. Die Konsole ist nur über Host-Loopback
-erreichbar. `QEMU_IMAGE` überschreibt das festgehaltene Image; Änderungen daran
-gehören in die Vorschau und Freigabe.
+Nutze den mitgelieferten Starter `scripts/provision-vm.py` in der normalen
+Entwicklungsumgebung. Er startet einen QEMU-Geschwistercontainer auf dem
+lokalen Linux-x86_64-Docker-Host mit KVM und TUN.
 
-Konfiguration: `.local/vms/<name>/compose.json`; Speicher: separates benanntes
-Docker-Volume. Stoppen mit dem ausgegebenen `stop`-Befehl. `down` entfernt die
-Container, erhält aber den Speicher. Niemals `down -v` ohne ausdrückliche
-Löschfreigabe verwenden. Geänderte Konfiguration bei gleichem Namen wird
-abgelehnt; keine bestehenden Ressourcen automatisch ersetzen.
+Wähle ein Bootkürzel des verwendeten QEMU-Images, wenn dessen tatsächlicher
+Inhalt zu Version und Edition passt. Für einen genauer bezeichneten Gast
+ermittle ein passendes offizielles Bootmedium und übergib es mit
+`--boot-url URL`. Ein bootfertiges Disk-Image kann eine Installation ersparen.
+QEMU unterstützt unter anderem QCOW2, Raw und Installations-ISOs. `--iso URL`
+funktioniert weiterhin. Beachte die Hinweise des Herausgebers zur ersten
+Anmeldung und Initialisierung. [Bootquellen von qemux/qemu](https://github.com/qemus/qemu/blob/v7.50/readme.md#how-can-i-use-my-own-image)
+
+Erzeuge mit `--dry-run` eine Vorschau. Nenne den konkreten Startbefehl,
+QEMU-Image, Download, Ressourcen, Geräte, Netzwerkrechte und Ports. Für den
+tatsächlichen Start gelten die Projektfreigaben. Eine bereits erteilte passende
+Freigabe gilt weiter.
+
+### Gast bereitstellen
+
+Führe nach Freigabe den gewählten Aufruf aus. Warte auf den Bootvorgang,
+initialisiere den Gast passend zum Medium und prüfe den gewünschten Zugang.
+Verwende bei einem Installer die für das Gast-OS vorgesehene unbeaufsichtigte
+Einrichtung oder bediene die grafische Konsole. Für Agenten ist auch der
+QEMU-Monitor im Container nutzbar (beim mitgelieferten Image unter
+`/run/shm/monitor.sock`), etwa für Bildschirmabzüge und Tastatureingaben.
+Prüfe bei einem Server die Anmeldung und die Betriebssystemkennung, bei einem
+Desktop die grafische Anmeldung oder Sitzung. Berichte den tatsächlich
+geprüften Zugang. Wenn nur der Installer läuft, ist die Gastinstallation offen.
+
+### Lebensdauer
+
+- **Operator-VM:** Nutze einen stabilen Namen. Die Konfiguration liegt unter
+  `.local/vms/<name>/compose.json`. Ein identischer Aufruf kann die VM erneut
+  starten. `stop` und `down` erhalten die Disk. Änderungen an bestehenden
+  Datenträgern und deren Löschung brauchen einen passenden Auftrag.
+- **Automatisierter Test:** Übergib zuletzt `--test-command PROGRAMM ARGUMENTE…`.
+  Das Programm läuft in der aufrufenden Umgebung. Es erhält
+  `PROVISION_VM_CONTAINER`, `PROVISION_VM_CONSOLE` (Host-Loopback) und
+  `PROVISION_VM_COMPOSE_FILE`. Sein Setup wartet auf das für den Test nötige
+  Gastsignal. Der Starter vergibt ein eigenes Compose-Projekt und standardmäßig
+  einen dynamischen lokalen Port. Er entfernt dessen Container, Netzwerk,
+  Disk und lokale Konfiguration bei Erfolg, Testfehler und regulärem Abbruch.
+  Ist Docker beim Aufräumen unerreichbar, nutze die erhaltene Konfiguration
+  und den zu Beginn ausgegebenen Bereinigungsbefehl für genau diesen Lauf.

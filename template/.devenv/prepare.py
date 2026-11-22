@@ -13,6 +13,7 @@ import tempfile
 
 
 DESKTOP_AUTHORITY = Path("/run/devenv-x11/Xauthority")
+KVM_DEVICE = Path("/dev/kvm")
 SESSION_X11 = Path("/run/devenv-ssh-x11")
 
 
@@ -143,20 +144,33 @@ def host_settings():
             credentials.mkdir(mode=0o700, exist_ok=True)
             private_directory(credentials, uid)
             atomic_write(credentials / "Xauthority", cookie)
-            volumes.extend([bind("/tmp/.X11-unix", "/tmp/.X11-unix"),
+            volumes.extend([bind(os.environ.get("DEVENV_X11_BIND_SOURCE", "/tmp/.X11-unix"), "/tmp/.X11-unix"),
                             bind(credentials, "/run/devenv-x11")])
             env.update(DISPLAY=f":{desktop[1]}{desktop[2] or ''}",
                        XAUTHORITY=str(DESKTOP_AUTHORITY))
 
-    docker = os.environ.get("DEVENV_DOCKER_SOCKET", "")
-    if docker:
-        path = socket_path(docker)
-        if path is None:
+    override = os.environ.get("DEVENV_DOCKER_SOCKET")
+    if override is None:
+        endpoint = os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock")
+        if os.environ.get("DOCKER_CONTEXT"):
+            endpoint = subprocess.check_output(
+                ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], text=True).strip()
+        path = socket_path(endpoint.removeprefix("unix://")) if endpoint.startswith("unix://") else None
+    else:
+        path = socket_path(override)
+        if override and not path:
             raise ValueError("DEVENV_DOCKER_SOCKET muss auf einen lokalen Docker-Socket zeigen")
+    if path:
         volumes.append(bind(path, "/var/run/docker.sock", read_only=False))
         dev["group_add"] = [str(path.stat().st_gid)]
         env["DEVENV_PROVISION_VM"] = "1"
 
+    if KVM_DEVICE.is_char_device():
+        dev["devices"] = ["/dev/kvm:/dev/kvm"]
+        groups = dev.setdefault("group_add", [])
+        gid = str(KVM_DEVICE.stat().st_gid)
+        if gid not in groups:
+            groups.append(gid)
     return dev
 
 

@@ -136,6 +136,12 @@ Prüfe den ausgegebenen Revisionswechsel und committe den Lock beim
 Eigentümer. Ein Kind übernimmt einen neuen Elterncommit mit seinem
 eigenen Update. Build und Rebuild verwenden die vorhandenen Locks.
 
+Nach einem Template-Update im Elternprofil übernimmt `make update` dessen
+neue Profilrevision. Die Dateien unter `.devenv/` und die Template-Skills
+gehören zu jedem Checkout. Aktualisiere sie im jeweiligen Kindprojekt
+ebenfalls mit `template-update`. Danach wendet `make up` auf dem Host die
+neuen Image- und Laufzeitdefinitionen an.
+
 Template-Releases übernimmst du mit dem Skill `template-update` und
 Copier 9.19.1. Seine [Anleitung](.agents/skills/template-update/SKILL.md)
 beschreibt den geprüften Updatebranch, die gemeinsame Lockauflösung und
@@ -166,16 +172,17 @@ eingebunden, wenn `DISPLAY`, Socket und `xauth` vorhanden sind. Für
 Cookie pro Einstieg. Der Editorstarter verwendet das lokale Desktop-Display.
 Runtime-Tokens können in der ignorierten `secrets.env` stehen.
 
-Setze für OpenSpec `OPENSPEC_TOOLS` unter `services.dev.environment`
-in einem Compose-Beitrag. `make openspec-init` richtet die ausgewählten
-Adapter und ihre Projekt-Skills unter `.agents/skills/` für Codex ein. `make openspec-update` aktualisiert sie.
-
-Der mitgelieferte Skill `provision-vm` bietet eine Vorschau per
-`--dry-run`. Für einen tatsächlichen VM-Start beschreibt seine
-[Anleitung](.agents/skills/provision-vm/SKILL.md) den lokalen Docker-Socket,
-KVM, TUN und die notwendigen Freigaben. Der Hoststarter bindet den Socket
-bei gesetztem `DEVENV_DOCKER_SOCKET` ein und ergänzt dessen Gruppen-ID.
-Die Gastinstallation erfolgt über die VM-Konsole.
+Beim normalen Start bindet die Umgebung den vorhandenen lokalen Docker-Socket
+und das Hostgerät `/dev/kvm` mit ihren Gruppen-IDs ein. Prozesse im
+Entwicklungscontainer können über den Socket den Host-Daemon steuern.
+`DEVENV_DOCKER_SOCKET` überschreibt den Socketpfad, ein explizit leerer Wert
+deaktiviert die Einbindung. Der VM-Skill startet Geschwistercontainer auf dem
+Linux-x86_64-Host. Mit `$provision-vm` beginnt der Dialog bei der
+Wahl des Betriebssystems. Bekannte Wünsche wie Release oder Desktop kannst
+du direkt mitgeben. Der Skill wählt ein geeignetes Bootmedium, schlägt passende
+Ressourcen vor und prüft den Gastzugang. Operator-VMs behalten ihre Disk.
+Automatisierte Testläufe erhalten eine eigene temporäre VM mit Bereinigung.
+[VM-Anleitung](.agents/skills/provision-vm/SKILL.md)
 
 Die Basis-Images enthalten Bubblewrap. Ob ein Agent seine Sandbox anlegen
 kann, hängt zusätzlich von den Namespace- und Sicherheitsregeln des Hosts
