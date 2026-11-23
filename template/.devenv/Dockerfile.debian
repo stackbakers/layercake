@@ -1,5 +1,6 @@
 FROM docker:29-cli AS docker-cli
 FROM node:lts-trixie-slim
+ENV LANG=C.UTF-8
 ARG DEV_UID=1000
 ARG DEV_GID=1000
 RUN apt-get update \

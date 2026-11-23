@@ -167,7 +167,7 @@ class DesktopPreparationTests(unittest.TestCase):
                                stdout=subprocess.DEVNULL)
 
             override = project / ".local/compose.json"
-            run(compose, "tmux", TERM="xterm-256color", COLORTERM="truecolor")
+            run(compose, "tmux", TERM="unknown-client", DEVENV_TERM="", COLORTERM="truecolor")
             before = override.read_bytes()
             self.assertEqual(json.loads(before)["services"]["dev"]["environment"], {})
             self.assertEqual(json.loads(before)["services"]["dev"]["volumes"], [])
@@ -177,7 +177,7 @@ class DesktopPreparationTests(unittest.TestCase):
             self.assertEqual(first.read_bytes(), b"ffff unix:10.0\n")
             run(compose, "config", DISPLAY="localhost:11.0")
             self.assertFalse(second.exists())
-            run(compose, "shell", DISPLAY="localhost:11.0", TERM="vt100", COLORTERM="")
+            run(compose, "shell", DISPLAY="localhost:11.0", DEVENV_TERM="vt100", COLORTERM="")
             run(compose, "editor", DISPLAY="localhost:12.0")
             self.assertEqual(override.read_bytes(), before)
             self.assertFalse(staging.exists())
@@ -205,8 +205,9 @@ class DesktopPreparationTests(unittest.TestCase):
             run("editor")
             self.assertFalse(old_cookie.exists())
 
-            run("tmux", DISPLAY="localhost:13.0", TERM="", COLORTERM="")
-            self.assertEqual(json.loads((project / "sessions").read_text().splitlines()[-1]), tmux)
+            run("tmux", DISPLAY="localhost:13.0", TERM="", DEVENV_TERM="", COLORTERM="")
+            self.assertEqual(json.loads((project / "sessions").read_text().splitlines()[-1]),
+                             ["-e", "TERM=xterm-256color", *tmux])
 
     def test_entrypoint_registers_a_shell_at_a_custom_installation_path(self):
         adapter = json.loads((runtime.parent / ".devcontainer/devcontainer.json").read_text())

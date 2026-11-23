@@ -274,9 +274,10 @@ def session(action, compose, mux="tmux"):
         authority = SESSION_X11 / f"Xauthority-{os.getuid()}-{number}"
         upload_cookie(compose, authority, cookie)
         options = ["-e", f"DISPLAY={display}", "-e", f"XAUTHORITY={authority}"]
-    for key in ("TERM", "COLORTERM"):
-        if os.environ.get(key):
-            options.extend(["-e", f"{key}={os.environ[key]}"])
+    term = os.environ.get("DEVENV_TERM") or "xterm-256color"
+    options.extend(["-e", f"TERM={term}"])
+    if os.environ.get("COLORTERM"):
+        options.extend(["-e", f"COLORTERM={os.environ['COLORTERM']}"])
     if action == "shell":
         command = ["sh", "-c", 'exec "$SHELL" -i']
     elif mux == "screen":

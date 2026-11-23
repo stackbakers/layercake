@@ -74,3 +74,8 @@ layers:
 Erlaube dem Terminal für OSC 52 das Schreiben in seine Zwischenablage.
 `Ctrl-b ]` fügt den letzten tmux-Puffer ein. Bei einem Terminal mit eigenem
 `TERM`-Wert kann dessen Terminfo-Eintrag im Entwicklungsimage nötig sein.
+
+Für englische Meldungen und US-Formate auf Debian verwende im selben
+Profil einen Layer mit dem Manifest `examples/layers/locale-en-us/layer.yaml`.
+Sein Dockerfile generiert `en_US.UTF-8`. Prüfe nach `make up` in einer
+neuen Shell mit `locale` die Kategorien und mit `locale charmap` die Kodierung.

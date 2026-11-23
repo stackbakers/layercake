@@ -1,5 +1,6 @@
 FROM docker:29-cli AS docker-cli
 FROM node:lts-alpine
+ENV LANG=C.UTF-8
 ARG DEV_UID=1000
 ARG DEV_GID=1000
 RUN apk add --no-cache bash bubblewrap ca-certificates git openssh-client python3 py3-yaml sudo tmux \

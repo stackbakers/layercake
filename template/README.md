@@ -15,7 +15,16 @@ Der Linux-Host braucht Git, Docker Compose mit Buildx, Make und Python ab
 
 Sind die ausgewählten Dienste bereits aktiv, verbinden sich `make shell` und
 `make mux` direkt. Nach Änderungen an Images oder Diensten wende sie mit
-`make up` an. Interaktive Sitzungen übernehmen `TERM` und `COLORTERM` vom Aufrufer.
+`make up` an. `make mux` und `make shell` verwenden für das äußere Terminal
+`TERM=xterm-256color`. Ist der passende terminfo-Eintrag im Container installiert,
+kannst du mit `DEVENV_TERM="$TERM" make mux` die Fähigkeiten deines Terminals
+nutzen. `COLORTERM` wird vom Aufrufer übernommen.
+
+Die Basis setzt `LANG=C.UTF-8` für UTF-8 mit sprachneutralen Meldungen.
+Weitere Sprachen lassen sich in einem Profil-Layer installieren. Das Beispiel
+`examples/layers/locale-en-us` im Template-Repository erzeugt auf Debian
+`en_US.UTF-8` und setzt `LANG` und `LC_ALL`. POSIX verwendet `LANG`
+als Vorgabe. `LC_ALL` überschreibt alle einzelnen Locale-Kategorien.
 
 Bash und tmux sind die Vorgaben. tmux lässt sich mit `Ctrl-b d` verlassen,
 Screen mit `Ctrl-a d`. `make mux` verbindet die Sitzung erneut. Für
