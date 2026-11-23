@@ -18,8 +18,10 @@ def run(*args, **kwargs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--vms", action="store_true")
-    args = parser.parse_args()
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--vms", dest="mode", action="store_const", const=("--vms",), default=())
+    checks.add_argument("--sandbox", dest="mode", action="store_const", const=("--sandbox",))
+    mode = parser.parse_args().mode
     endpoint = os.environ.get("DOCKER_HOST")
     if os.environ.get("DOCKER_CONTEXT") or not endpoint:
         endpoint = subprocess.check_output(
@@ -57,7 +59,7 @@ def main():
             "-v", f"{volume}:{shared}", "--mount", f"type=volume,src={volume},dst=/tmp/.X11-unix,volume-subpath=x11",
             "-e", f"ACCEPTANCE_TMPDIR={shared}", "-e", f"DEVENV_X11_BIND_SOURCE={shared}/x11",
             "-e", "ACCEPTANCE_DOCKER_HOST", "-w", f"{shared}/src", IMAGE, "python3", "tools/workspace-acceptance.py",
-            *(["--vms"] if args.vms else []))
+            *mode)
     finally:
         run("docker", "volume", "rm", volume)
 

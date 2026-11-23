@@ -58,3 +58,11 @@ QEMU-Testcontainers, dessen Konsole und die Bereinigung nach dem Test.
 Als kleine Boot-Fixture dient das Alpine-Kürzel des QEMU-Images. Der Test
 verwendet zwei vCPUs, 4 GiB RAM, eine wachsende 64-GiB-Disk, KVM, TUN,
 `NET_ADMIN` und einen dynamischen lokalen Konsolenport.
+
+`make acceptance-sandbox` prüft Bubblewrap und die Codex-Sandbox im
+generierten Workspace über die normalen Einstiegspunkte. Der
+Linux-`amd64`-Docker-Host benötigt das geladene
+[AppArmor-Profil](template/README.md#bubblewrap-und-codex-sandbox).
+Die Abnahme nutzt denselben lokalen Docker-Runner wie `make acceptance`.
+Sie installiert `@openai/codex@0.171.0` im Testimage und führt lokale
+Sandbox-Kommandos ohne Modellaufruf aus.

@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ENV = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "COMPOSE_ANSI": "never", "BUILDKIT_PROGRESS": "plain"}
 for name in ("COMPOSE_PROJECT_NAME", "COMPOSE_PROFILES", "COMPOSE_FILE", "DISPLAY", "XAUTHORITY",
              "SSH_AUTH_SOCK", "SCOPE", "LAYER", "OUT", "PROFILE", "PROFILE_ROOTS", "PROFILE_SSH",
-             "DEVENV_DOCKER_SOCKET"):
+             "DEVENV_DOCKER_SOCKET", "DEVENV_SANDBOX"):
     ENV.pop(name, None)
 ENV.update(GIT_AUTHOR_NAME="Workspace Acceptance", GIT_COMMITTER_NAME="Workspace Acceptance",
            GIT_AUTHOR_EMAIL="acceptance@example.invalid", GIT_COMMITTER_EMAIL="acceptance@example.invalid")
@@ -309,7 +309,7 @@ def sessions(app, mux, shell):
     else:
         identity = ("sh", "-ec", "screen -ls | grep '[.]dev[[:space:]]' | awk '{print $1}'")
         detach = "\x01d"
-    with attached(app, {"ACCEPTANCE_SESSION": "shell", "ACCEPTANCE_DETACH": "\x04"}) as output:
+    with attached(app, {"ACCEPTANCE_SESSION": "shell", "ACCEPTANCE_DETACH": "exit\n"}) as output:
         output(("ACCEPTANCE-SHELL=" + shell).encode(), b"printf 'ACCEPTANCE-SHELL=%s\\n' \"$0\"\n")
     previous = None
     for _ in range(2):
@@ -886,6 +886,67 @@ def vm_acceptance(fixture):
     note("QEMU-Prozess, Webkonsole und Bereinigung des Testprojekts geprüft")
 
 
+def sandbox_acceptance(fixture):
+    app = fixture.generate("sandbox")
+    fixture.cleanup.callback(fixture.down, app)
+    with (app / "Dockerfile").open("a") as dockerfile:
+        dockerfile.write("\nUSER root\nRUN npm install --global @openai/codex@0.171.0\nUSER dev\n")
+    (app / "compose.yaml").write_text(yaml.safe_dump({"services": {
+        "dev": {"depends_on": ["helper"]},
+        "helper": {"image": "alpine:3.22", "command": ["sleep", "infinity"]},
+    }}))
+    commit(app, "Sandbox acceptance fixture")
+    (app / ".local").mkdir(exist_ok=True)
+    mode = app / ".local/sandbox"
+    mode.write_text("on\n")
+    make(app, "up")
+    dev(app, "sh", "-ec", 'test "$(id -un)" = dev && echo live > "$HOME/.sandbox-proof"')
+    dev(app, "bwrap", "--unshare-user", "--unshare-pid", "--unshare-net", "--ro-bind", "/", "/",
+        "--dev", "/dev", "--proc", "/proc", "--", "/bin/true")
+    dev(app, "codex", "sandbox", "--", "/bin/true")
+    dev(app, "codex", "sandbox", "-c", 'sandbox_mode="read-only"', "--",
+        "/bin/sh", "-ec", "if touch /workspace/.sandbox-write; then exit 1; fi")
+    check(not (app / ".sandbox-write").exists(), "Codex-Sandbox ließ einen Schreibzugriff zu")
+
+    container = compose(app, "ps", "-q", "dev")
+    helper = compose(app, "ps", "-q", "helper")
+    info, other = json.loads(command("docker", "inspect", container, helper))
+    profile = "devenv-agent-delivery-v1"
+    check(info["AppArmorProfile"] == profile and other["AppArmorProfile"] != profile,
+          "AppArmor-Profil gilt nicht ausschließlich für dev")
+    check(not info["HostConfig"]["Privileged"] and not info["HostConfig"]["CapAdd"],
+          "Workspace-Sandbox wurde mit Privilegien oder zusätzlichen Capabilities gestartet")
+    check(any(option.startswith("seccomp={") for option in info["HostConfig"]["SecurityOpt"]),
+          "Seccomp-Profil wurde nicht übernommen")
+    for key in ("MaskedPaths", "ReadonlyPaths"):
+        expected = [path for path in other["HostConfig"][key]
+                    if path != "/proc" and not path.startswith("/proc/")]
+        check(info["HostConfig"][key] == expected, f"Docker-Vorgaben für {key} wurden unerwartet verändert")
+
+    make(app, "editor")
+    container = compose(app, "ps", "-q", "dev")
+    sessions(app, "tmux", "/bin/bash")
+    check(compose(app, "ps", "-q", "dev") == container, "Einstiege verwenden unterschiedliche Dev-Container")
+    make(app, "stop")
+    make(app, "up")
+    check(compose(app, "ps", "-q", "dev") == container, "Neustart änderte den Dev-Container")
+    mode.write_text("off\n")
+    make(app, "up")
+    portable = compose(app, "ps", "-q", "dev")
+    check(portable != container and compose(app, "ps", "-q", "helper") == helper,
+          "Sandbox-Wechsel erstellte unerwartete Dienste neu")
+    portable_info, = json.loads(command("docker", "inspect", portable))
+    check(portable_info["AppArmorProfile"] == other["AppArmorProfile"],
+          "Portable Konfiguration verwendet ein Sandbox-Profil")
+    for key in ("MaskedPaths", "ReadonlyPaths"):
+        check(portable_info["HostConfig"][key] == other["HostConfig"][key],
+              f"Portable Konfiguration weicht für {key} vom Docker-Standard ab")
+    check(dev(app, "cat", "/home/dev/.sandbox-proof") == "live", "Home-Volume ging beim Sandbox-Wechsel verloren")
+    make(app, "down")
+    check(not compose(app, "ps", "-a", "-q"), "Container nach make down übrig")
+    note("Bubblewrap, Codex-Dateisystemschutz, Dienstisolierung und Workspace-Einstiege geprüft")
+
+
 def main():
     require()
     base = Path(os.environ.get("ACCEPTANCE_TMPDIR", ROOT.parent)).resolve()
@@ -896,6 +957,9 @@ def main():
         fixture = Fixtures(Path(temporary), cleanup)
         if sys.argv[1:] == ["--vms"]:
             vm_acceptance(fixture)
+            return
+        if sys.argv[1:] == ["--sandbox"]:
+            sandbox_acceptance(fixture)
             return
         with ssh_fixture(fixture) as (parent, env, fingerprint):
             ssh_generation(fixture, parent, env)

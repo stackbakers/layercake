@@ -697,7 +697,7 @@ def remove_inactive(name, services):
         subprocess.run(["docker", "rm", *obsolete], check=True)
 
 
-def start(compose, name, config, *, session=False):
+def start(compose, name, config, *, session=False, sandbox=None):
     legacy = Path(".local/desktop")
     if legacy.is_symlink():
         raise ValueError("Der bisherige X11-Pfad darf kein Symlink sein")
@@ -713,9 +713,17 @@ def start(compose, name, config, *, session=False):
              '{{.Label "com.docker.compose.service"}} {{.Label "com.docker.compose.config-hash"}}'],
             text=True).splitlines()
         if expected and set(rows) == {f"{service} {digest}" for service, digest in expected.items()}:
+            if sandbox:
+                sandbox.verify(compose)
             return
     remove_inactive(name, services)
-    subprocess.run([*compose, "up", "-d", "--build", *services], check=True)
+    command = [*compose, "up", "-d", "--build", *services]
+    if sandbox:
+        with sandbox.engine_environment(name, config["services"]["dev"]) as env:
+            subprocess.run(command, env=env, check=True)
+        sandbox.verify(compose)
+    else:
+        subprocess.run(command, check=True)
     prepare.cleanup_x11(compose)
 
 
@@ -741,12 +749,16 @@ def run(action, compose):
         team_build(app, compose)
         return
 
+    # The trusted template updater extracts only the profile resolver.
+    from workspace_sandbox import select as select_sandbox
+
     local = app / ".local"
     local.mkdir(exist_ok=True)
     if local.is_symlink():
         raise ValueError(".local darf kein Symlink sein")
     path = local / "compose.json"
     interactive = action in ("shell", "mux", "tmux")
+    sandbox = None
     with locked_directory(local):
         if action in ("stop", "down"):
             if not path.is_file():
@@ -765,6 +777,9 @@ def run(action, compose):
             if selected:
                 verify_team_ancestry(stack, app)
             model, name, _ = compose_model(app, stack, local / CONTEXTS, compose)
+            sandbox = select_sandbox(compose[0], local)
+            if sandbox:
+                sandbox.configure(model["services"]["dev"])
             write_json(path, model)
             path.chmod(0o600)
 
@@ -779,7 +794,7 @@ def run(action, compose):
             "down": ["down"],
         }
         if interactive or action == "up":
-            start(compose, name, model, session=interactive)
+            start(compose, name, model, session=interactive, sandbox=sandbox)
         elif action == "config":
             compose_config(compose, "--quiet", app=app)
         elif action in actions:

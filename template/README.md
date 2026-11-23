@@ -193,7 +193,55 @@ Ressourcen vor und prüft den Gastzugang. Operator-VMs behalten ihre Disk.
 Automatisierte Testläufe erhalten eine eigene temporäre VM mit Bereinigung.
 [VM-Anleitung](.agents/skills/provision-vm/SKILL.md)
 
-Die Basis-Images enthalten Bubblewrap. Ob ein Agent seine Sandbox anlegen
-kann, hängt zusätzlich von den Namespace- und Sicherheitsregeln des Hosts
-und des äußeren Containers ab. Ein lokaler Funktionstest als `dev` ist
-`bwrap --unshare-user --ro-bind / / -- /bin/true`.
+## Bubblewrap und Codex-Sandbox
+
+Beide Basis-Images enthalten Bubblewrap. Die Workspace-Sandbox unterstützt
+einen Linux-`amd64`-Host mit lokalem rootful Docker, Seccomp, AppArmor mit
+ABI 4 und verfügbaren User-Namespaces. Der Hostadministrator kann nach
+Prüfung das mitgelieferte Profil installieren und laden.
+
+```sh
+sudo sh .devenv/sandbox/install-host.sh
+```
+
+Der Installer schreibt `/etc/apparmor.d/devenv-agent-delivery-v1` und
+lädt dieses Profil. Docker-Standardprofile und globale Kernel-Einstellungen
+bleiben erhalten. Die gestartete Entwicklungsumgebung verwendet dann für
+`dev` das benannte Enforce-Profil, das mitgelieferte Seccomp-Profil und
+die Docker-Pfadmasken außerhalb von `/proc`. Diese Ausnahme ermöglicht
+Bubblewrap, ein eigenes Procfs im neuen PID-Namespace einzuhängen.
+Andere Compose-Dienste behalten ihre jeweiligen Sicherheitseinstellungen.
+
+Standardmäßig erkennt `make` das geladene Enforce-Profil, wenn der
+Host die AppArmor-Liste lesbar macht. Andernfalls erkennt es die
+mitgelieferte Profildatei unter `/etc/apparmor.d`. Für den Aufruf aus
+einem anderen Container am lokalen Docker-Socket ist die Hostdatei
+oft unsichtbar. Setze dort die Auswahl einmal im Projekt.
+
+```sh
+mkdir -p .local
+printf '%s\n' on > .local/sandbox
+make up
+```
+
+`DEVENV_SANDBOX=on` setzt die Auswahl für einen Aufruf.
+`DEVENV_SANDBOX` hat Vorrang vor `.local/sandbox`. `off` wählt die
+normale Docker-Konfiguration, `auto` verwendet die Erkennung. Auf
+anderen Hosts kann der Workspace im Standardmodus weiterlaufen.
+`make up`, `make shell`, `make mux` und der VS-Code-Einstieg über
+`make editor` wenden die Auswahl beim Start an. Für Neuerstellung
+und Änderung der Auswahl verwende `make up`.
+
+```sh
+make shell
+bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --dev /dev --proc /proc -- /bin/true
+codex sandbox -- /bin/true
+```
+
+Der zweite Test benötigt die separat in einem Profil oder im Home
+installierte Codex-CLI. Die Befehle prüfen die Sandbox ohne Modellaufruf.
+Bei einem AppArmor-Fehler prüfe auf dem Docker-Host das geladene Profil.
+Bei einem Bubblewrap-Fehler prüfe die Ausgabe von `make up` und die
+Hostregeln für User-Namespaces. Falls ein direktes Compose-Kommando
+den Container neu erstellt hat, verwende `make down` gefolgt von
+`make up`. Das Home-Volume bleibt dabei erhalten.
