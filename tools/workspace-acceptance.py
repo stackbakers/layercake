@@ -889,10 +889,21 @@ def vm_acceptance(fixture):
 def sandbox_acceptance(fixture):
     app = fixture.generate("sandbox")
     fixture.cleanup.callback(fixture.down, app)
+    endpoint = command("docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+    docker_config = str(fixture.root / "sandbox-docker-config")
+    context = "sandbox-acceptance"
+    command("docker", "context", "create", context, "--docker", f"host={endpoint}",
+            env={**ENV, "DOCKER_CONFIG": docker_config})
+    # An explicitly empty TLS flag must still interpolate as empty. The
+    # local plain Unix endpoint uses no TLS client configuration.
+    docker_values = {"DOCKER_HOST": endpoint, "DOCKER_CONTEXT": context, "DOCKER_TLS": "",
+                     "DOCKER_TLS_VERIFY": "", "DOCKER_CERT_PATH": "/fixture-missing-certificates"}
+    ENV.update(DOCKER_CONFIG=docker_config, **docker_values)
     with (app / "Dockerfile").open("a") as dockerfile:
         dockerfile.write("\nUSER root\nRUN npm install --global @openai/codex@0.171.0\nUSER dev\n")
     (app / "compose.yaml").write_text(yaml.safe_dump({"services": {
-        "dev": {"depends_on": ["helper"]},
+        "dev": {"depends_on": ["helper"], "environment": {
+            f"INTERPOLATED_{key}": "${" + key + "-missing}" for key in docker_values}},
         "helper": {"image": "alpine:3.22", "command": ["sleep", "infinity"]},
     }}))
     commit(app, "Sandbox acceptance fixture")
@@ -900,6 +911,8 @@ def sandbox_acceptance(fixture):
     mode = app / ".local/sandbox"
     mode.write_text("on\n")
     make(app, "up")
+    for key, value in docker_values.items():
+        check(dev(app, "printenv", f"INTERPOLATED_{key}") == value, f"Compose änderte den Wert von {key}")
     dev(app, "sh", "-ec", 'test "$(id -un)" = dev && echo live > "$HOME/.sandbox-proof"')
     dev(app, "bwrap", "--unshare-user", "--unshare-pid", "--unshare-net", "--ro-bind", "/", "/",
         "--dev", "/dev", "--proc", "/proc", "--", "/bin/true")
@@ -930,6 +943,25 @@ def sandbox_acceptance(fixture):
     make(app, "stop")
     make(app, "up")
     check(compose(app, "ps", "-q", "dev") == container, "Neustart änderte den Dev-Container")
+
+    editor = json.loads((app / ".devcontainer/devcontainer.json").read_text())
+    hooks = [editor[name] for name in ("postStartCommand", "postAttachCommand")]
+    for hook in hooks:
+        dev(app, *hook)
+    # Simulate an editor rebuilding the Compose service after initializeCommand.
+    compose(app, "up", "-d", "--no-build", "--no-deps", "--force-recreate", "dev")
+    check(compose(app, "ps", "-q", "dev") != container, "Editor-Fixture hat dev nicht neu erstellt")
+    for hook in hooks:
+        diagnosis = compose(app, "exec", "-T", "--user", editor["remoteUser"], "dev", *hook, failure=True)
+        check(all(part in diagnosis for part in ("make down", "make up", "Reopen in Container")),
+              "Editor-Hook nennt keinen Wiederherstellungsweg")
+    make(app, "down")
+    make(app, "editor")
+    container = compose(app, "ps", "-q", "dev")
+    helper = compose(app, "ps", "-q", "helper")
+    for hook in hooks:
+        dev(app, *hook)
+
     mode.write_text("off\n")
     make(app, "up")
     portable = compose(app, "ps", "-q", "dev")
@@ -941,6 +973,8 @@ def sandbox_acceptance(fixture):
     for key in ("MaskedPaths", "ReadonlyPaths"):
         check(portable_info["HostConfig"][key] == other["HostConfig"][key],
               f"Portable Konfiguration weicht für {key} vom Docker-Standard ab")
+    for hook in hooks:
+        dev(app, *hook)
     check(dev(app, "cat", "/home/dev/.sandbox-proof") == "live", "Home-Volume ging beim Sandbox-Wechsel verloren")
     make(app, "down")
     check(not compose(app, "ps", "-a", "-q"), "Container nach make down übrig")

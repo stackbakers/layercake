@@ -10,3 +10,4 @@
 - [x] 2.1 Moduswahl, Sicherheitsoptionen, Pfadmasken und parallele Engine-Anfragen lokal prüfen.
 - [x] 2.2 `make check` mit 123 Tests und vier optionalen Docker-Tests übersprungen. Strikte OpenSpec-Validierung erfolgreich.
 - [x] 2.3 `make acceptance-sandbox` prüft Bubblewrap, Codex-Dateisystemschutz, Dienstisolierung und normale Workspace-Einstiege live.
+- [x] 2.4 Docker-Variablen für Compose, expliziten Probe-Benutzer und Editor-Hooks bei externer Neuerstellung prüfen. Die Liveabnahme bestätigt fehlgeschlagene Hooks bei fehlenden Procfs-Ausnahmen und erfolgreiche Wiederherstellung.

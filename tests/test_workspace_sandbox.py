@@ -10,6 +10,7 @@ from pathlib import Path
 import socket
 from socketserver import ThreadingMixIn, UnixStreamServer
 import stat
+import subprocess
 import sys
 import tempfile
 from threading import Thread
@@ -119,6 +120,7 @@ class WorkspaceSandboxTests(unittest.TestCase):
         self.assertIn("apparmor=" + sandbox.PROFILE, conf["security_opt"])
         self.assertTrue(conf["security_opt"][-1].endswith("/sandbox/seccomp.json"))
         self.assertIn(sandbox.LABEL, conf["labels"])
+        self.assertEqual(conf["environment"]["DEVENV_SANDBOX_PROFILE"], sandbox.PROFILE)
         self.assertEqual(conf["labels"]["project"], "keep")
         for options in ({"pid": "host"}, {"privileged": True}, {"cap_add": ["CAP_SYS_ADMIN"]},
                         {"security_opt": ["systempaths=unconfined"]}, {"security_opt": ["seccomp:custom.json"]}):
@@ -148,8 +150,9 @@ class WorkspaceSandboxTests(unittest.TestCase):
                 "NetworkingConfig": {"EndpointsConfig": {"test_default": {"Aliases": ["dev"]}}},
             }
             with (patch.object(sandbox.Sandbox, "default_masks", return_value=masks) as defaults,
-                  selected.engine_environment("test", {"labels": {sandbox.LABEL: "value"}}) as environment):
-                path = environment["DOCKER_HOST"].removeprefix("unix://")
+                  selected.engine_command(["docker", "compose"], "test",
+                                          {"labels": {sandbox.LABEL: "value"}}) as command):
+                path = command[2].removeprefix("unix://")
                 self.assertEqual(stat.S_IMODE(Path(path).parent.stat().st_mode), 0o700)
 
                 def request_create(document):
@@ -192,3 +195,40 @@ class WorkspaceSandboxTests(unittest.TestCase):
                 self.assertIn(b"101 Switching Protocols", response)
                 self.assertTrue(response.endswith(b"LIVE"))
             self.assertFalse(Path(path).exists())
+
+    def test_compose_sees_docker_client_variables_with_the_private_endpoint(self):
+        env = {"DOCKER_HOST": "unix:///original.sock", "DOCKER_CONTEXT": "original",
+               "DOCKER_TLS": "1", "DOCKER_TLS_VERIFY": "1", "DOCKER_CERT_PATH": "/nonexistent"}
+        with engine() as endpoint, tempfile.TemporaryDirectory() as directory:
+            compose = Path(directory, "compose.json")
+            compose.write_text(json.dumps({"services": {"dev": {
+                "image": "scratch", "environment": {key: "${" + key + "}" for key in env},
+            }}}))
+            args = ["docker", "compose", "-f", str(compose), "config", "--format", "json"]
+            selected = sandbox.Sandbox("docker", endpoint)
+            with (patch.dict(os.environ, env),
+                  selected.engine_command(args, "test", {"labels": {sandbox.LABEL: "value"}}) as command):
+                # Docker must select this endpoint without reading the fake
+                # client certificate directory in the shared environment.
+                actual = subprocess.check_output(
+                    [*command[:6], "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], text=True)
+                self.assertEqual(actual.strip(), command[2])
+                model = json.loads(subprocess.check_output(command, text=True))
+                self.assertEqual(model["services"]["dev"]["environment"], env)
+
+    def test_host_verification_uses_dev_even_when_the_container_user_is_overridden(self):
+        with patch.object(sandbox.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            selected = sandbox.Sandbox("docker", "/tmp/docker.sock")
+            selected.verify(["docker", "compose"])
+        run.assert_called_once_with([
+            "docker", "compose", "exec", "-T", "--user", "dev", "dev", sandbox.CHECK, sandbox.PROFILE,
+        ])
+
+    def test_editor_checks_the_running_container_and_keeps_portable_mode(self):
+        adapter = json.loads((sandbox.POLICY.parent.parent / ".devcontainer/devcontainer.json").read_text())
+        self.assertEqual(adapter["remoteUser"], "dev")
+        self.assertEqual(adapter["waitFor"], "postStartCommand")
+        self.assertEqual(adapter["postStartCommand"], [sandbox.CHECK])
+        self.assertEqual(adapter["postAttachCommand"], [sandbox.CHECK])
+        self.assertEqual(subprocess.run(["/bin/sh", str(sandbox.POLICY / "check.sh")], env={}).returncode, 0)

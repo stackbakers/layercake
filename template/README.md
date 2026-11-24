@@ -242,6 +242,9 @@ Der zweite Test benötigt die separat in einem Profil oder im Home
 installierte Codex-CLI. Die Befehle prüfen die Sandbox ohne Modellaufruf.
 Bei einem AppArmor-Fehler prüfe auf dem Docker-Host das geladene Profil.
 Bei einem Bubblewrap-Fehler prüfe die Ausgabe von `make up` und die
-Hostregeln für User-Namespaces. Falls ein direktes Compose-Kommando
-den Container neu erstellt hat, verwende `make down` gefolgt von
-`make up`. Das Home-Volume bleibt dabei erhalten.
+Hostregeln für User-Namespaces. VS Code prüft den tatsächlich gestarteten
+Container bei jedem Start und beim Verbinden. Ein nativer „Rebuild
+Container“ kann den vorbereiteten Container über Compose neu erstellen.
+Wenn der Sandbox-Check danach fehlschlägt, führe auf dem Docker-Host
+`make down` gefolgt von `make up` aus. Öffne anschließend
+„Reopen in Container“. Das Home-Volume bleibt dabei erhalten.

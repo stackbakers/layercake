@@ -38,6 +38,17 @@ anwenden und sämtliche Docker-Pfadmasken außerhalb von `/proc` erhalten.
 - **THEN** verwendet der Starter die gewählte Richtlinie und prüft bei aktiver Sandbox AppArmor und Bubblewrap.
 - **AND** Compose verwaltet Container, Mounts, Netzwerke und das persistente Home-Volume.
 
+#### Scenario: Compose verwendet Docker-Clientvariablen
+
+- **WHEN** ein Workspace-Beitrag Docker-Clientvariablen für die Interpolation verwendet
+- **THEN** verwendet Compose beim Sandbox-Start die ursprünglichen Werte.
+
+#### Scenario: VS Code ersetzt den vorbereiteten Container
+
+- **WHEN** VS Code den vorbereiteten Container über seinen Compose-Lebenszyklus neu erstellt oder sich später wieder verbindet
+- **THEN** prüfen die Editor-Hooks als `dev` den tatsächlich verwendeten Container bei aktiver Sandbox.
+- **AND** ein fehlgeschlagener Check nennt den Wiederherstellungsweg auf dem Docker-Host.
+
 #### Scenario: Liveabnahme der Sandbox
 
 - **WHEN** die Liveabnahme auf einem unterstützten Host mit geladenem Profil ausgeführt wird

@@ -719,8 +719,8 @@ def start(compose, name, config, *, session=False, sandbox=None):
     remove_inactive(name, services)
     command = [*compose, "up", "-d", "--build", *services]
     if sandbox:
-        with sandbox.engine_environment(name, config["services"]["dev"]) as env:
-            subprocess.run(command, env=env, check=True)
+        with sandbox.engine_command(command, name, config["services"]["dev"]) as proxied:
+            subprocess.run(proxied, check=True)
         sandbox.verify(compose)
     else:
         subprocess.run(command, check=True)

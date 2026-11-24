@@ -22,12 +22,7 @@ LABEL = "io.devenv.sandbox"
 POLICY = Path(__file__).resolve().parent / "sandbox"
 CREATE = re.compile(r"(?:/v[0-9]+\.[0-9]+)?/containers/create")
 MASKS = ("MaskedPaths", "ReadonlyPaths")
-PROBE = """test "$(cat /proc/self/attr/current)" = "$1 (enforce)" || {
-    echo "AppArmor-Profil $1 ist im Dev-Container nicht im Enforce-Modus." >&2
-    exit 1
-}
-exec bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --dev /dev --proc /proc -- /bin/true
-"""
+CHECK = "/usr/local/libexec/devenv/sandbox-check"
 
 
 def loaded_profile():
@@ -113,6 +108,7 @@ class Sandbox:
         digest = hashlib.sha256((POLICY / "apparmor.profile").read_bytes())
         digest.update((POLICY / "seccomp.json").read_bytes())
         dev.setdefault("labels", {})[LABEL] = f"v1-{digest.hexdigest()}"
+        dev.setdefault("environment", {})["DEVENV_SANDBOX_PROFILE"] = PROFILE
 
     @staticmethod
     def require_private_pid(privileged, pid, capabilities):
@@ -133,13 +129,13 @@ class Sandbox:
         return scoped_masks(defaults)
 
     def verify(self, compose):
-        result = subprocess.run([*compose, "exec", "-T", "dev", "sh", "-ec", PROBE, "sh", PROFILE])
+        result = subprocess.run([*compose, "exec", "-T", "--user", "dev", "dev", CHECK, PROFILE])
         if result.returncode:
-            raise ValueError("Workspace-Sandbox fehlgeschlagen. AppArmor-Hostprofil und Bubblewrap prüfen. "
-                             "Nach einem externen Compose-Recreate mit make down und make up neu erstellen.")
+            raise ValueError("Workspace-Sandbox fehlgeschlagen. Den Dev-Container auf dem Host "
+                             "mit make down und make up neu erstellen. Siehe README.md.")
 
     @contextmanager
-    def engine_environment(self, project, service):
+    def engine_command(self, command, project, service):
         # Avoid the checkout mount and the Unix socket's short path limit.
         with tempfile.TemporaryDirectory(prefix="devenv-engine-", dir="/tmp") as directory:
             path = str(Path(directory, "engine.sock"))
@@ -147,9 +143,10 @@ class Sandbox:
                 worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
                 worker.start()
                 try:
-                    env = {key: value for key, value in os.environ.items()
-                           if key not in ("DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")}
-                    yield {**env, "DOCKER_HOST": f"unix://{path}"}
+                    # Keep Compose's interpolation environment untouched. The
+                    # private Unix connection has no client certificate files.
+                    yield [command[0], "--host", f"unix://{path}", "--tlscacert=", "--tlscert=", "--tlskey=",
+                           *command[1:]]
                 finally:
                     server.shutdown()
                     worker.join()

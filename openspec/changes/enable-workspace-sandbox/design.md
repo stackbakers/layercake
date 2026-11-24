@@ -21,13 +21,18 @@ in Compose 5.7.1 ausschließlich über die Docker-Engine-API konfigurierbar.
 - Ein temporärer Unix-Socket für den Compose-Start reicht Engine-Anfragen
   weiter. Er ergänzt die unveränderte Compose-Create-Anfrage des
   ausgewählten `dev`-Dienstes um die gefilterten Pfadlisten.
+  Der Docker-CLI-Parameter für den Socket erhält die Aufrufumgebung für
+  Compose-Interpolation, einschließlich `DOCKER_HOST`, `DOCKER_CONTEXT`
+  und der TLS-Variablen.
   Ein ungestarteter, temporärer Container liefert die tatsächlichen
   Daemon-Vorgaben, einschließlich dynamischer `/sys`-Masken.
   Compose bleibt Eigentümer des Entwicklungscontainers und seiner Ressourcen.
 - AppArmor- und Seccomp-Auswahl erscheinen in der Compose-Konfiguration.
   Ein Richtlinien-Fingerprint nimmt an der Compose-Konfigurationsidentität
   teil. Der Starter prüft im gestarteten Container den AppArmor-Modus und
-  eine tatsächliche Bubblewrap-Ausführung als Entwicklungsbenutzer.
+  eine tatsächliche Bubblewrap-Ausführung als Benutzer `dev`. Die
+  Dev-Container-Hooks prüfen beim Start und Anhängen den Container, den
+  VS Code tatsächlich verwendet.
 - Die Liveabnahme installiert Codex ausschließlich im Testimage. Sie
   prüft einen erlaubten Befehl und einen verweigerten Schreibzugriff.
 
