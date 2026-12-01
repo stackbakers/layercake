@@ -691,6 +691,29 @@ class TemplateUpdateTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)['metadata_state'], 'target')
 
+    def test_update_preserves_existing_copier_answers(self):
+        state = self.plan()
+        self.start(state)
+        path = self.project / '.copier-answers.yml'
+        original = yaml.safe_load(path.read_text())
+        path.write_text(yaml.safe_dump(dict(original, new_answer='new default')))
+        check.inspect(state, ready=True)
+        for key, changed in (('variant', 'alpine'), ('profile_source', '/tmp/other-profile'),
+                             ('profile_manifest', 'other.yaml')):
+            with self.subTest(key=key):
+                path.write_text(yaml.safe_dump({**original, key: changed}))
+                for ready in (False, True):
+                    self.assert_unchanged_failure(
+                        lambda: check.inspect(state, ready=ready), f'Copier answer {key!r}')
+        path.write_text(yaml.safe_dump(dict(original, variant='alpine')))
+        git(self.project, 'add', path.name)
+        path.write_text(yaml.safe_dump(original))
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'variant')
+        git(self.project, 'add', path.name)
+        del original['profile_manifest']
+        path.write_text(yaml.safe_dump(original))
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'profile_manifest')
+
     def test_wrong_tool_version_stops_before_changes(self):
         with patch.object(check, 'version', return_value='10.0.0'):
             self.assert_unchanged_failure(self.plan, 'Exactly Copier')

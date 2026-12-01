@@ -29,6 +29,18 @@ def marker_conflict(data):
                for match in MARKER.finditer(data))
 
 
+def read_blob(batch, oid):
+    batch.stdin.write(oid + b'\n')
+    batch.stdin.flush()
+    header = batch.stdout.readline().split()
+    if len(header) != 3 or header[:2] != [oid, b'blob']:
+        raise ValueError('Git could not read a blob while checking for conflict markers.')
+    content = batch.stdout.read(int(header[2]))
+    if batch.stdout.read(1) != b'\n':
+        raise ValueError('Git returned an incomplete blob while checking for conflict markers.')
+    return content
+
+
 def diff_check(root, *args):
     result = subprocess.run(['git', '-C', str(root), 'diff', *args, '--check'],
                             capture_output=True, env={**os.environ, 'LC_ALL': 'C'})
@@ -323,6 +335,15 @@ def verify_profile_lock(root, base_commit, revision=None):
     run_profile_resolver(root, base_commit, revision=revision)
 
 
+def verify_existing_answers(base, current, retired):
+    for key, value in base.items():
+        if key in retired and key not in current:
+            continue
+        if isinstance(key, str) and not key.startswith('_') and (
+                key not in current or type(current[key]) is not type(value) or current[key] != value):
+            raise ValueError(f'The update changed the existing Copier answer {key!r}.')
+
+
 def inspect(state, ready=False, *, verify_lock=True):
     tools()
     root, branch = repository(state['project'])
@@ -360,6 +381,11 @@ def inspect(state, ready=False, *, verify_lock=True):
             raise ValueError('The source or answers do not match the recorded update.')
     if (base['_commit'], base['_source_commit']) != (state['source_ref'], state['source_commit']):
         raise ValueError('Baseline does not match the update record.')
+    interface_migration = (state.get('source_interface'), state.get('target_interface')) == (1, 2)
+    # Interface 2 moves these settings from Copier to Compose and Dockerfiles.
+    retired_answers = {'container_command', 'container_home', 'container_shell', 'custom_build',
+                       'custom_image', 'custom_user', 'personal_enabled'} if interface_migration else set()
+    verify_existing_answers(base, current, retired_answers)
     pair = current['_commit'], current['_source_commit']
     target = state['target_ref'], state['target_commit']
     # Copier describes a commit with Git's preferred tag, which can differ
@@ -382,25 +408,27 @@ def inspect(state, ready=False, *, verify_lock=True):
     conflicts = git(root, 'ls-files', '--unmerged')
     # An integrated update is checked from its exact committed tree, even when
     # the untouched original feature branch has already been restored.
-    names_command = (['ls-tree', '-rz', target_head] if integrated else
-                     ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])
-    names = subprocess.run(['git', '-C', str(root), *names_command], check=True,
-                           capture_output=True).stdout.split(b'\0')
+    git_command = ['git', '-C', str(root)]
+    blobs = {}
     if integrated:
         # Gitlinks identify submodule commits, not readable file blobs.
         # Keep file and symlink blobs, but never treat a gitlink as a file.
-        names = [entry.split(b'\t', 1)[1] for entry in filter(None, names)
-                 if entry.split(b' ', 2)[1] == b'blob']
-    index = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--stage'],
-                           check=True, capture_output=True).stdout.split(b'\0')
-    staged = {}
-    if not integrated:
+        tree = subprocess.check_output([*git_command, 'ls-tree', '-rz', target_head]).split(b'\0')
+        for entry in filter(None, tree):
+            info, name = entry.split(b'\t', 1)
+            _, kind, oid = info.split()
+            if kind == b'blob':
+                blobs[name] = oid
+        names = blobs
+    else:
+        names = subprocess.check_output(
+            [*git_command, 'ls-files', '-z', '--cached', '--others', '--exclude-standard']).split(b'\0')
+        index = subprocess.check_output([*git_command, 'ls-files', '-z', '--stage']).split(b'\0')
         for entry in filter(None, index):
             info, name = entry.split(b'\t', 1)
-            mode, blob, stage = info.split()
+            mode, oid, stage = info.split()
             if stage == b'0' and mode in (b'100644', b'100755'):
-                staged[name] = subprocess.run(['git', '-C', str(root), 'cat-file', 'blob',
-                                              blob.decode()], check=True, capture_output=True).stdout
+                blobs[name] = oid
     reviews = state.get('literal_marker_reviews', [])
     if not isinstance(reviews, list):
         raise ValueError('Literal markers require review records tied to a path and hash.')
@@ -415,26 +443,32 @@ def inspect(state, ready=False, *, verify_lock=True):
         approved[review['path']] = review
     used_reviews = set()
     suspicious = []
-    for name in set(filter(None, names)):
-        relative = name.decode(errors='surrogateescape')
-        path = root / relative
-        if integrated:
-            versions = [subprocess.run(['git', '-C', str(root), 'show', f'{target_head}:{relative}'],
-                                       check=True, capture_output=True).stdout]
-        else:
-            versions = [path.read_bytes()] if path.is_file() and not path.is_symlink() else []
-            if name in staged:
-                versions.append(staged[name])
-        if path.suffix == '.rej':
-            suspicious.append(relative)  # Never exempt rejected patches or unmerged index entries.
-        for data in versions:
-            if not marker_conflict(data):
-                continue
-            proof = approved.get(relative)
-            if proof and hashlib.sha256(data).hexdigest() == proof['sha256']:
-                used_reviews.add(relative)
-            else:
-                suspicious.append(relative)
+    with subprocess.Popen([*git_command, 'cat-file', '--batch'], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as batch:
+        for name in set(filter(None, names)):
+            relative = name.decode(errors='surrogateescape')
+            path = root / relative
+            versions = []
+            if not integrated and path.is_file() and not path.is_symlink():
+                versions.append(path.read_bytes())
+            if name in blobs:
+                data = read_blob(batch, blobs[name])
+                if not integrated and name == b'.copier-answers.yml':
+                    verify_existing_answers(base, answers(data), retired_answers)
+                versions.append(data)
+            if path.suffix == '.rej':
+                suspicious.append(relative)  # Never exempt rejected patches or unmerged index entries.
+            for data in versions:
+                if not marker_conflict(data):
+                    continue
+                proof = approved.get(relative)
+                if proof and hashlib.sha256(data).hexdigest() == proof['sha256']:
+                    used_reviews.add(relative)
+                else:
+                    suspicious.append(relative)
+        batch.stdin.close()
+        if batch.wait():
+            raise ValueError('Git could not check blobs for conflict markers.')
     if set(approved) != used_reviews:
         raise ValueError('Stale or unmatched review record for literal markers.')
     # A .gitignore rule must not conceal rejected patches. Do not read ignored
@@ -449,7 +483,7 @@ def inspect(state, ready=False, *, verify_lock=True):
         if snapshot is not None:
             actual = ownership_tree(root, target_head if integrated else 'HEAD')
             migration_paths = ()
-            if (state.get('source_interface'), state.get('target_interface')) == (1, 2):
+            if interface_migration:
                 migration_paths = ('compose.yaml', 'Dockerfile')
                 compose = (git(root, 'show', f'{target_head}:compose.yaml') if integrated
                            else (root / 'compose.yaml').read_text())

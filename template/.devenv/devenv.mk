@@ -13,9 +13,12 @@ export SCOPE LAYER OUT
 
 .PHONY: tmux mux shell editor up prepare build rebuild config stop down update release
 editor: up
+# Profile-aware actions prepare and use their model under the same runtime lock.
+ifeq ($(wildcard workspace.yaml),)
 up rebuild config: prepare
 ifneq ($(SCOPE),team)
 build: prepare
+endif
 endif
 
 prepare:

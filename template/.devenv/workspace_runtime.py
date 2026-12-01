@@ -563,7 +563,7 @@ def compose_model(app, stack, contexts, command, *, team_commit=None):
     name = f"{project}-team" if team_commit else f"{project}-{checkout}"
     profile = hashlib.sha256(repr(stack.profiles[-1].identity).encode()).hexdigest()[:16]
     image = f"{name}:{team_commit}" if team_commit else f"{name}-dev:{profile}"
-    settings = team_settings() if team_commit else prepare.host_settings()
+    settings = team_settings() if team_commit else prepare.host_settings(command[0])
     models = compose_inputs(app, stack, name, variant, settings, image)
     with compose_files(command, app, name, contexts, models) as args:
         result = compose_json(args, "--no-interpolate", "--no-env-resolution", app=app)
@@ -681,34 +681,39 @@ def project_release(app, raw_output):
     print(f"Project release {output} ({commit})")
 
 
-def remove_inactive(name, services):
+def remove_inactive(name, services, *, docker="docker", remove=True):
     rows = subprocess.check_output(
-        ["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={name}",
+        [docker, "ps", *(["-a"] if remove else []), "--filter", f"label=com.docker.compose.project={name}",
          "--filter", f"label={MANAGED}=true", "--format",
          '{{.ID}} {{.Label "com.docker.compose.service"}} {{.Label "com.docker.compose.oneoff"}}'],
         text=True).splitlines()
     obsolete = []
     for row in rows:
-        container, service, oneoff = row.split()
-        if service not in services and oneoff.lower() != "true":
+        container, _, labels = row.partition(" ")
+        service, _, oneoff = labels.partition(" ")
+        if service not in services and oneoff.lower() == "false":
             obsolete.append(container)
     if obsolete:
-        subprocess.run(["docker", "stop", *obsolete], check=True)
-        subprocess.run(["docker", "rm", *obsolete], check=True)
+        subprocess.run([docker, "stop", *obsolete], check=True)
+        if remove:
+            subprocess.run([docker, "rm", *obsolete], check=True)
 
 
-def start(compose, name, config, *, session=False, sandbox=None):
+def start(compose, config, *, session=False, sandbox=None):
     legacy = Path(".local/desktop")
     if legacy.is_symlink():
         raise ValueError("The existing X11 path cannot be a symlink")
     legacy.mkdir(exist_ok=True)
-    hashes = compose_config(compose, "--hash", "*", app=Path.cwd()).splitlines()
+    app = Path.cwd()
+    effective = compose_json(compose, "--no-env-resolution", app=app)
+    name = effective["name"]
+    hashes = compose_config(compose, "--hash", "*", app=app).splitlines()
     expected = {service: digest for service, digest in (row.split() for row in hashes)
-                if BUILD_PROFILE not in config["services"][service].get("profiles", [])}
+                if BUILD_PROFILE not in effective["services"][service].get("profiles", [])}
     services = list(expected)
     if session:
         rows = subprocess.check_output(
-            ["docker", "ps", "--filter", f"label=com.docker.compose.project={name}",
+            [compose[0], "ps", "--filter", f"label=com.docker.compose.project={name}",
              "--filter", "label=com.docker.compose.oneoff=False", "--format",
              '{{.Label "com.docker.compose.service"}} {{.Label "com.docker.compose.config-hash"}}'],
             text=True).splitlines()
@@ -716,7 +721,7 @@ def start(compose, name, config, *, session=False, sandbox=None):
             if sandbox:
                 sandbox.verify(compose)
             return
-    remove_inactive(name, services)
+    remove_inactive(name, services, docker=compose[0])
     command = [*compose, "up", "-d", "--build", *services]
     if sandbox:
         with sandbox.engine_command(command, name, config["services"]["dev"]) as proxied:
@@ -749,9 +754,6 @@ def run(action, compose):
         team_build(app, compose)
         return
 
-    # The trusted template updater extracts only the profile resolver.
-    from workspace_sandbox import select as select_sandbox
-
     local = app / ".local"
     local.mkdir(exist_ok=True)
     if local.is_symlink():
@@ -766,6 +768,9 @@ def run(action, compose):
             model = json.loads(path.read_text())
             name = model["name"]
         else:
+            # The trusted template updater extracts only the profile resolver.
+            from workspace_sandbox import select as select_sandbox
+
             selected = checkout_selection(app, scope)
             profile = local_profile(selected) if selected else Profile(app, Origin(str(app)))
             sources = GitSources(local / OBJECTS, local / EXPORTS)
@@ -794,10 +799,14 @@ def run(action, compose):
             "down": ["down"],
         }
         if interactive or action == "up":
-            start(compose, name, model, session=interactive, sandbox=sandbox)
+            start(compose, model, session=interactive, sandbox=sandbox)
         elif action == "config":
             compose_config(compose, "--quiet", app=app)
         elif action in actions:
+            if action in ("stop", "down"):
+                effective = compose_json(compose, "--no-env-resolution", app=app)
+                remove_inactive(effective["name"], effective["services"], docker=compose[0],
+                                remove=action == "down")
             subprocess.run([*compose, *actions[action]], check=True)
     if interactive:
         prepare.session(action, compose, model["services"]["dev"]["environment"]["DEVENV_MULTIPLEXER"])

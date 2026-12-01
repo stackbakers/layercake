@@ -222,8 +222,23 @@ EOF
     *) fail "Unknown operation: $operation" ;;
 esac
 
-docker build --file "$checkout/tools/toolchain.Dockerfile" --tag "$image" "$checkout"
-[ "$operation" != bootstrap ] || exit 0
+if [ "$operation" = bootstrap ]; then
+    case "$#" in
+        0) ;;
+        2) [ "$1" = --iidfile ] && [ -n "$2" ] || fail 'Expected bootstrap [--iidfile FILE]' ;;
+        *) fail 'Expected bootstrap [--iidfile FILE]' ;;
+    esac
+    exec docker build --file "$checkout/tools/toolchain.Dockerfile" --tag "$image" "$@" "$checkout"
+fi
+# Keep the public bootstrap tag while using this build's image for the run.
+iid_dir=$(mktemp -d)
+trap 'rm -f -- "$iid_dir/image"; rmdir -- "$iid_dir"' EXIT
+docker build --file "$checkout/tools/toolchain.Dockerfile" --tag "$image" --iidfile "$iid_dir/image" "$checkout"
+image=$(cat -- "$iid_dir/image")
+[ -n "$image" ] || fail 'Docker build did not record an image ID'
+rm -f -- "$iid_dir/image"
+rmdir -- "$iid_dir"
+trap - EXIT
 # Docker --mount uses CSV. Quote fields and double embedded quotes so commas,
 # spaces, dollar signs and quotes remain literal path characters.
 mount_spec() {

@@ -68,10 +68,15 @@ def render(source, ref, project_name, destination, data=None):
     from copier import run_copy, Settings
     import yaml
 
+    tag = f'refs/tags/{ref}'
+    refs = GitSources.list_refs(source, tag + '*')
+    expected_commit = refs.get(tag + '^{}', refs.get(tag, ''))
+    if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', expected_commit):
+        raise ValueError(f'The source has no release tag {ref}.')
     previous_protocols = os.environ.get('GIT_ALLOW_PROTOCOL')
     os.environ['GIT_ALLOW_PROTOCOL'] = git_environment()['GIT_ALLOW_PROTOCOL']
     try:
-        run_copy(source, destination, vcs_ref=ref, data={'project_name': project_name, **(data or {})},
+        run_copy(source, destination, vcs_ref=expected_commit, data={'project_name': project_name, **(data or {})},
                  defaults=True, quiet=True, settings=Settings(), unsafe=False)
     finally:
         if previous_protocols is None:
@@ -87,6 +92,8 @@ def render(source, ref, project_name, destination, data=None):
     commit = answers.get('_source_commit', '')
     if not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', commit):
         raise ValueError('Copier metadata is missing the full source commit ID.')
+    if commit != expected_commit:
+        raise ValueError('Copier metadata does not identify the selected release commit.')
     if answers.get('_src_path') != source or answers.get('project_name') != project_name:
         raise ValueError('The source address or answers do not match the request.')
     return commit
@@ -175,6 +182,8 @@ def initial_commit(project):
 def create_output(command, source, ref, project_name, output, variant="debian", profile=None):
     if variant not in ("debian", "alpine"):
         raise ValueError("Choose debian or alpine")
+    if command != "generate" and profile is not None:
+        raise ValueError("PROFILE applies only to generation")
     output = Path(output).absolute()
     if command == "generate" and not ref:
         refs = GitSources.list_refs(source_location(source), "refs/tags/v*")

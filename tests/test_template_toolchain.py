@@ -15,6 +15,7 @@ import uuid
 
 REPO = Path(__file__).resolve().parents[1]
 RUNNER = REPO / 'tools/template-toolchain.sh'
+IMAGE_ID = 'sha256:' + 'f' * 64
 
 
 class ToolchainRunnerTests(unittest.TestCase):
@@ -28,11 +29,14 @@ class ToolchainRunnerTests(unittest.TestCase):
         docker = self.bin / 'docker'
         docker.write_text('''#!/usr/bin/env python3
 import json, os, sys
+from pathlib import Path
 if sys.argv[1] == 'run' and os.environ.get('RUN_WAIT'):
     import signal, time
     signal.signal(signal.SIGTERM, lambda *args: sys.exit(143))
 with open(os.environ['DOCKER_LOG'], 'a') as stream:
     stream.write(json.dumps(sys.argv[1:]) + '\\n')
+if sys.argv[1] == 'build' and '--iidfile' in sys.argv:
+    Path(sys.argv[sys.argv.index('--iidfile') + 1]).write_text(os.environ['IMAGE_ID'] + '\\n')
 if sys.argv[1] == 'run' and '/component-selections.json' in ' '.join(sys.argv):
     print(os.environ.get('COMPONENT_TRANSPORT', 'plain'))
 if sys.argv[1] == 'run' and os.environ.get('RUN_WAIT'):
@@ -46,7 +50,7 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
         self.source = self.root / 'source space, "quote" $;`'
         self.source.mkdir()
         self.env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}',
-                        DOCKER_LOG=str(self.log), NAME='sample', REF='v1.0.0',
+                        DOCKER_LOG=str(self.log), IMAGE_ID=IMAGE_ID, NAME='sample', REF='v1.0.0',
                         OUT=str(self.parent / 'new'), SOURCE=str(self.source),
                         HOME=str(self.root / 'home'), SSH_AUTH_SOCK='')
 
@@ -175,8 +179,10 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
         result = self.run_tool(REF='v1.0.0;$(touch SHOULD_NOT_EXIST)')
         self.assertEqual(result.returncode, 0, result.stderr)
         build, run = self.calls()
-        self.assertEqual(build, ['build', '--file', str(REPO / 'tools/toolchain.Dockerfile'),
-                                 '--tag', 'devenv-template:toolchain', str(REPO)])
+        self.assertEqual(build[:-2], ['build', '--file', str(REPO / 'tools/toolchain.Dockerfile'),
+                                     '--tag', 'devenv-template:toolchain', '--iidfile'])
+        self.assertEqual(build[-1], str(REPO))
+        self.assertFalse(Path(build[-2]).exists())
         self.assertIn('--rm', run)
         self.assertIn('--init', run)
         self.assertEqual(run[run.index('--user') + 1], f'{os.getuid()}:{os.getgid()}')
@@ -185,7 +191,7 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
             mount = next(item for item in mounts if f'source={path}' in item)
             self.assertIn(f'target={path}', mount)
             self.assertEqual('readonly' in mount, readonly)
-        command = run[run.index('devenv-template:toolchain') + 1:]
+        command = run[run.index(IMAGE_ID) + 1:]
         self.assertEqual(command, ['python', str(REPO / 'tools/template-release.py'), 'generate',
             '--source', str(self.source), '--ref', 'v1.0.0;$(touch SHOULD_NOT_EXIST)',
             '--project-name', 'sample', '--output', str(self.parent / 'new')])
@@ -403,7 +409,7 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
             self.log.unlink(missing_ok=True)
             self.assertEqual(self.run_tool(target).returncode, 0)
             command = self.calls()[1]
-            self.assertEqual(command[command.index('devenv-template:toolchain') + 1:],
+            self.assertEqual(command[command.index(IMAGE_ID) + 1:],
                 ['make', '--no-print-directory', '-f', 'tools/toolchain-checks.mk', target])
         self.log.unlink()
         self.assertEqual(self.run_tool('run', 'printf', '%s', 'space $;`').returncode, 0)
@@ -419,16 +425,21 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
 @unittest.skipUnless(os.environ.get('TOOLCHAIN_DOCKER_TESTS') == '1',
                      'Live toolchain integration requires TOOLCHAIN_DOCKER_TESTS=1 and matching local Docker host paths')
 class ToolchainDockerTests(unittest.TestCase):
+    def build_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            iid_file = Path(directory) / 'image'
+            build = subprocess.run(['sh', str(RUNNER), 'bootstrap', '--iidfile', str(iid_file)],
+                                   cwd=REPO, text=True, capture_output=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            return iid_file.read_text().strip()
+
     def test_agent_and_known_hosts_work_through_readonly_mount(self):
         def docker(*args):
             result = subprocess.run(['docker', *args], text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout.strip()
 
-        build = subprocess.run(['sh', str(RUNNER), 'bootstrap'], cwd=REPO,
-                               text=True, capture_output=True)
-        self.assertEqual(build.returncode, 0, build.stderr)
-        image = 'devenv-template:toolchain'
+        image = self.build_image()
         volume = docker('volume', 'create', f'toolchain-ssh-test-{uuid.uuid4().hex}')
         self.addCleanup(subprocess.run, ['docker', 'volume', 'rm', volume],
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -461,12 +472,9 @@ class ToolchainDockerTests(unittest.TestCase):
                                                '-f', '/run/host-ssh-known-hosts'))
 
     def test_ssh_client_is_available_to_host_user(self):
-        build = subprocess.run(['sh', str(RUNNER), 'bootstrap'], cwd=REPO,
-                               text=True, capture_output=True)
-        self.assertEqual(build.returncode, 0, build.stderr)
         result = subprocess.run([
             'docker', 'run', '--rm', '--init', '--user', f'{os.getuid()}:{os.getgid()}',
-            'devenv-template:toolchain', 'ssh', '-V',
+            self.build_image(), 'ssh', '-V',
         ], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('OpenSSH_', result.stderr)

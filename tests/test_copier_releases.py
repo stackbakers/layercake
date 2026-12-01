@@ -145,6 +145,26 @@ class CopierReleaseTests(unittest.TestCase):
         self.assertNotIn('_migrations', config)
         self.assertNotIn('_jinja_extensions', config)
 
+    def test_release_rejects_profile_option_without_creating_output(self):
+        output = self.case / 'bundle'
+        with self.assertRaisesRegex(ValueError, 'PROFILE applies only to generation'):
+            release.create_output('release', str(self.source), 'v1.0.0', 'sample', output,
+                                  profile=str(self.source))
+        self.assertFalse(output.exists())
+
+    def test_generation_rejects_incorrect_source_commit_in_rendered_answers(self):
+        source = self.case / 'incorrect-source'
+        git(self.case, 'clone', '--quiet', str(self.source), str(source))
+        path = source / 'template/.copier-answers.yml.jinja'
+        path.write_text(path.read_text().replace(
+            '{{ _copier_conf.vcs_ref_hash | to_json }}', json.dumps(self.commit_a)))
+        commit(source, 'Fixture with inconsistent release metadata')
+        git(source, 'tag', '-a', 'v1.2.0', '-m', 'Fixture annotated release')
+        output = self.case / 'project'
+        with self.assertRaisesRegex(ValueError, 'selected release commit'):
+            release.create_output('generate', str(source), 'v1.2.0', 'sample', output)
+        self.assertFalse(output.exists())
+
     def test_valid_names_record_origin_without_source_history_or_development_data(self):
         for name in ('a', '0', 'my-project', 'app_23', '42app-1'):
             with self.subTest(name=name):

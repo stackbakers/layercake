@@ -124,7 +124,7 @@ def running_bind_mounts(compose):
             for mount in json.loads(line) if mount["Type"] == "bind"]
 
 
-def host_settings():
+def host_settings(docker="docker"):
     uid, gid = os.getuid(), os.getgid()
     args = {"DEV_UID": str(uid), "DEV_GID": str(gid)}
     env = {}
@@ -151,10 +151,10 @@ def host_settings():
 
     override = os.environ.get("DEVENV_DOCKER_SOCKET")
     if override is None:
-        endpoint = os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock")
-        if os.environ.get("DOCKER_CONTEXT"):
+        endpoint = os.environ.get("DOCKER_HOST")
+        if os.environ.get("DOCKER_CONTEXT") or not endpoint:
             endpoint = subprocess.check_output(
-                ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], text=True).strip()
+                [docker, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], text=True).strip()
         path = socket_path(endpoint.removeprefix("unix://")) if endpoint.startswith("unix://") else None
     else:
         path = socket_path(override)
@@ -174,8 +174,8 @@ def host_settings():
     return dev
 
 
-def prepare(local):
-    dev = host_settings()
+def prepare(local, docker="docker"):
+    dev = host_settings(docker)
     args = dev["build"]["args"]
     override = {"services": {"base": {"build": {"args": args}}, "dev": dev}}
     atomic_write(local / "compose.json", (json.dumps(override, indent=2) + "\n").encode())
@@ -310,7 +310,7 @@ def run(action, compose):
     flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
     with os.fdopen(os.open(local / "compose.lock", flags, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        prepare(local)
+        prepare(local, compose[0] if compose else "docker")
         if action == "up":
             start(compose)
         elif not prepare_only:

@@ -55,6 +55,20 @@ The acceptance runner uses the local Docker socket and host networking. A tempor
 
 The generator always reads a *tagged* source. To exercise uncommitted changes, use the tests or acceptance targets above.
 
+### GitLab CI
+
+The pipeline runs the Python suite, shell syntax checks and strict OpenSpec validation for merge requests, branches and tags. The Python job uses Compose to validate configuration and runs as an unprivileged user in an isolated job container. It needs no Docker daemon. The checkout includes historical tags for the migration tests.
+
+The four live jobs run when `DEVENV_LIVE_TESTS=1` is set as a protected GitLab project variable and the ref is protected. They cover the opt-in toolchain Docker suite and all three acceptance targets. Use a protected, project-specific Linux amd64 shell runner tagged `devenv-live` on a dedicated host. The jobs run serially against its local daemon. Leave the variable unset until the runner is ready.
+
+The runner account needs Git, Make, Python 3.11 or newer with `venv`, and access to a local rootful Docker Engine with Compose and Buildx. Docker socket access grants control of the host. Restrict the runner to trusted project code and keep it off shared development or production hosts. The daemon must support host networking, local bind mounts and volume subpaths. Provision KVM, TUN and the VM capacity listed above. Load the workspace AppArmor profile in enforce mode, enable seccomp and make the required registries, package repositories and VM download sources reachable from the host.
+
+Run the Docker toolchain tests locally from a non-root Python environment with the development requirements installed. The Docker daemon must see the same checkout and temporary paths as the test process.
+
+```sh
+TOOLCHAIN_DOCKER_TESTS=1 python3 -m unittest -v tests.test_template_toolchain.ToolchainDockerTests
+```
+
 ## Packaging a template release
 
 From the template checkout, set `ref` to the existing release tag you want to package:

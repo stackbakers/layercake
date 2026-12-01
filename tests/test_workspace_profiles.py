@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import yaml
 
@@ -40,22 +40,65 @@ class WorkspaceProfileTests(unittest.TestCase):
         self.sources = profiles.GitSources(self.root / "objects", self.root / "exports")
 
     def test_session_skips_build_only_when_all_runtime_services_are_running(self):
-        config = {"services": {"dev": {}, "db": {}, "base": {"profiles": [runtime.BUILD_PROFILE]}}}
-        compose = ["docker", "compose"]
+        config = {"services": {"dev": {}, "base": {"profiles": [runtime.BUILD_PROFILE]}}}
+        effective = {"name": "override", "services": {**config["services"], "db": {}}}
+        compose = ["docker", "compose", "-p", "override"]
         with (chdir(self.root), patch.object(runtime, "compose_config", return_value="base h1\ndev h2\ndb h3"),
+              patch.object(runtime, "compose_json", return_value=effective),
               patch.object(runtime.subprocess, "check_output") as status,
               patch.object(runtime.subprocess, "run") as run,
-              patch.object(runtime, "remove_inactive"), patch.object(runtime.prepare, "cleanup_x11")):
+              patch.object(runtime, "remove_inactive") as cleanup, patch.object(runtime.prepare, "cleanup_x11")):
             (self.root / ".local").mkdir()
             status.return_value = "dev h2\ndb h3\n"
-            runtime.start(compose, "app", config, session=True)
+            runtime.start(compose, config, session=True)
             run.assert_not_called()
+            self.assertIn("label=com.docker.compose.project=override", status.call_args.args[0])
             for rows in ("dev h2\n", "dev old\ndb h3\n"):
                 with self.subTest(rows=rows):
                     status.return_value = rows
-                    runtime.start(compose, "app", config, session=True)
+                    runtime.start(compose, config, session=True)
+                    cleanup.assert_called_with("override", ["dev", "db"], docker="docker")
                     run.assert_called_once_with([*compose, "up", "-d", "--build", "dev", "db"], check=True)
                     run.reset_mock()
+
+    def test_stop_and_down_clean_up_deselected_managed_services(self):
+        app = self.repo("app")
+        local = app / ".local"
+        local.mkdir()
+        (local / "compose.json").write_text(json.dumps({
+            "name": "workspace", "services": {"dev": {"image": "scratch"},
+                                             "disabled": {"image": "scratch", "profiles": ["optional"]}}}))
+        (app / "extra.yaml").write_text("services:\n  extra:\n    image: scratch\n")
+        compose = ["docker", "compose", "-f", ".local/compose.json", "-f", "extra.yaml", "-p", "override"]
+        rows = ("active dev False\nstale old-service False\nmanual old-service True\n"
+                "override extra False\ninactive disabled False\n")
+        actual_run = subprocess.run
+        for action in ("stop", "down"):
+            expected = [call(["docker", "stop", "stale", "inactive"], check=True)]
+            if action == "down":
+                expected.append(call(["docker", "rm", "stale", "inactive"], check=True))
+            expected.append(call([*compose, "--profile", runtime.BUILD_PROFILE, action], check=True))
+            docker_run = Mock()
+
+            def run(args, **kwargs):
+                if args[:2] == ["docker", "compose"] and "config" in args:
+                    return actual_run(args, **kwargs)
+                return docker_run(args, **kwargs)
+
+            old_umask = os.umask(0o077)
+            try:
+                with (self.subTest(action=action), chdir(app), patch.dict(os.environ, COMPOSE_PROFILES=""),
+                      patch.object(runtime, "root_of", return_value=app),
+                      patch.object(runtime.subprocess, "check_output", return_value=rows) as containers,
+                      patch.object(runtime.subprocess, "run", side_effect=run)):
+                    runtime.run(action, compose)
+                    args = containers.call_args.args[0]
+                    self.assertIn("label=com.docker.compose.project=override", args)
+                    self.assertIn(f"label={runtime.MANAGED}=true", args)
+                    self.assertEqual("-a" in args, action == "down")
+                    self.assertEqual(docker_run.call_args_list, expected)
+            finally:
+                os.umask(old_umask)
 
     def repo(self, name):
         path = self.root / name

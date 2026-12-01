@@ -9,7 +9,6 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-IMAGE = "devenv-template:toolchain"
 
 
 def run(*args, **kwargs):
@@ -31,7 +30,12 @@ def main():
     socket = Path(endpoint.removeprefix("unix://"))
     if not socket.is_socket():
         raise SystemExit(f"Live acceptance tests require a Docker socket at {socket}")
-    run("make", "bootstrap", cwd=ROOT)
+    with tempfile.TemporaryDirectory(prefix="devenv-toolchain-") as directory:
+        iid_file = Path(directory) / "image"
+        run("sh", "tools/template-toolchain.sh", "bootstrap", "--iidfile", iid_file, cwd=ROOT)
+        image = iid_file.read_text().strip()
+        if not image:
+            raise SystemExit("Docker build did not record an image ID.")
     volume = "wa-" + secrets.token_hex(6)
     run("docker", "volume", "create", volume)
     try:
@@ -51,14 +55,14 @@ def main():
                         tar.add(path, arcname=path.relative_to(ROOT), recursive=False)
             archive.seek(0)
             run("docker", "run", "--rm", "-i", "-v", f"{volume}:/checks", "--entrypoint", "sh",
-                IMAGE, "-ec", 'cd /checks; mkdir src x11; chmod 1777 x11; tar -xf - -C src; chown -R "$1" .',
+                image, "-ec", 'cd /checks; mkdir src x11; chmod 1777 x11; tar -xf - -C src; chown -R "$1" .',
                 "sh", uid_gid, stdin=archive)
         device = ["--device", "/dev/kvm"] if Path("/dev/kvm").is_char_device() else []
         run("docker", "run", "--rm", "--init", "--network", "host", *device, "--user", uid_gid,
             "--group-add", str(socket.stat().st_gid), "-v", f"{socket}:{socket}", "-e", f"DOCKER_HOST=unix://{socket}",
             "-v", f"{volume}:{shared}", "--mount", f"type=volume,src={volume},dst=/tmp/.X11-unix,volume-subpath=x11",
             "-e", f"ACCEPTANCE_TMPDIR={shared}", "-e", f"DEVENV_X11_BIND_SOURCE={shared}/x11",
-            "-e", "ACCEPTANCE_DOCKER_HOST", "-w", f"{shared}/src", IMAGE, "python3", "tools/workspace-acceptance.py",
+            "-e", "ACCEPTANCE_DOCKER_HOST", "-w", f"{shared}/src", image, "python3", "tools/workspace-acceptance.py",
             *mode)
     finally:
         run("docker", "volume", "rm", volume)

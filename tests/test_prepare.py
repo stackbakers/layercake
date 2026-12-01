@@ -85,6 +85,22 @@ class DesktopPreparationTests(unittest.TestCase):
             self.assertEqual(settings["devices"], ["/dev/kvm:/dev/kvm"])
             self.assertEqual(settings["group_add"], [str(path.stat().st_gid)])
 
+    def test_prepare_uses_selected_docker_context(self):
+        with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as sock:
+            endpoint = Path(directory, "selected.sock")
+            sock.bind(str(endpoint))
+            for variables in ({}, {"DOCKER_CONTEXT": "selected", "DOCKER_HOST": "tcp://unused"}):
+                with (self.subTest(variables=variables),
+                      patch.dict(os.environ, variables, clear=True),
+                      patch.object(prepare.subprocess, "check_output",
+                                   return_value=f"unix://{endpoint}\n") as inspect):
+                    settings = prepare.host_settings("docker-wrapper")
+                    inspect.assert_called_once_with(
+                        ["docker-wrapper", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+                        text=True)
+                    self.assertIn(prepare.bind(endpoint, "/var/run/docker.sock", read_only=False),
+                                  settings["volumes"])
+
     def test_project_compose_command_and_generated_inputs(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)
@@ -115,6 +131,27 @@ class DesktopPreparationTests(unittest.TestCase):
                        DEVENV_DOCKER_SOCKET="", PATH=f"{project}:{os.environ['PATH']}")
             subprocess.run(["make", "-j2", "config", "export", "down"], cwd=project,
                            env=env, check=True)
+
+    def test_workspace_make_prepares_only_for_explicit_project_prerequisites(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary)
+            shutil.copytree(runtime, project / ".devenv")
+            shutil.copyfile(runtime.parent / "Makefile", project / "Makefile")
+            (project / "workspace.yaml").touch()
+            commands = project / "actions"
+            python = project / "python3"
+            python.write_text('#!/bin/sh\nprintf "%s\\n" "$2" >> "$ACTION_LOG"\n')
+            python.chmod(0o700)
+            env = dict(os.environ, PATH=f"{project}:{os.environ['PATH']}", ACTION_LOG=str(commands))
+            subprocess.run(["make", "up", "rebuild", "config", "build"], cwd=project, env=env, check=True)
+            self.assertEqual(commands.read_text().splitlines(), ["up", "rebuild", "config", "build"])
+
+            commands.unlink()
+            (project / "project.mk").write_text(
+                "config: generated.yaml\ngenerated.yaml: prepare\n\ttouch $@\n")
+            subprocess.run(["make", "-j2", "config"], cwd=project, env=env, check=True)
+            self.assertEqual(commands.read_text().splitlines(), ["prepare", "config"])
+            self.assertTrue((project / "generated.yaml").is_file())
 
     def test_ssh_x11_is_set_per_exec_and_uses_the_effective_compose_config(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -312,7 +349,7 @@ class DesktopPreparationTests(unittest.TestCase):
 
             override = project / ".local/compose.json"
             with (
-                patch.dict(os.environ, {"DISPLAY": ":99"}, clear=True),
+                patch.dict(os.environ, {"DISPLAY": ":99", "DEVENV_DOCKER_SOCKET": ""}, clear=True),
                 patch.object(prepare.Path, "is_socket", lambda path: path == Path("/tmp/.X11-unix/X99")),
                 patch.object(prepare.subprocess, "run", side_effect=xauth),
             ):
