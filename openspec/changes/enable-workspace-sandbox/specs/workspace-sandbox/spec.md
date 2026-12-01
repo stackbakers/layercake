@@ -1,56 +1,53 @@
 ## ADDED Requirements
 
-### Requirement: Auswahl der Workspace-Sandbox
+### Requirement: Workspace sandbox selection
 
-Der generierte Workspace MUST auf einem geeigneten Linux-amd64-Docker-Host
-das installierte AppArmor-Profil automatisch erkennen können und eine
-explizite lokale Auswahl unterstützen.
+The generated workspace MUST support automatic detection of the installed AppArmor profile on a suitable Linux amd64 Docker host and explicit local selection.
 
-#### Scenario: Profil auf dem Docker-Host geladen
+#### Scenario: Profile loaded on the Docker host
 
-- **WHEN** das Enforce-Profil erkennbar ist und die Voraussetzungen erfüllt sind
-- **THEN** wendet der reguläre Start die Sandbox-Richtlinien für `dev` an.
+- **WHEN** the named profile is visible in enforce mode and the prerequisites are met
+- **THEN** normal startup applies the sandbox policies to `dev`.
 
-#### Scenario: Profilstatus aus dem aufrufenden Container unsichtbar
+#### Scenario: Calling container cannot see host profile status
 
-- **WHEN** der Nutzer die Sandbox lokal einschaltet und Docker die Richtlinien unterstützt
-- **THEN** versucht der reguläre Start deren Anwendung und meldet einen fehlgeschlagenen Laufzeitcheck.
+- **WHEN** the user enables the sandbox locally and Docker supports the policies
+- **THEN** normal startup attempts to apply them and reports any runtime check failure.
 
-#### Scenario: Host ohne verfügbare Workspace-Sandbox
+#### Scenario: Host without an available workspace sandbox
 
-- **WHEN** die automatische Auswahl keine passende Hostkonfiguration erkennt oder der Nutzer sie ausschaltet
-- **THEN** startet der Workspace mit der normalen Docker-Konfiguration.
+- **WHEN** automatic selection finds no matching host configuration or the user disables the sandbox
+- **THEN** the workspace starts with the normal Docker configuration.
 
-### Requirement: Begrenzte und wirksame Sicherheitskonfiguration
+### Requirement: Effective, scoped security configuration
 
-Der Sandbox-Start MUST die AppArmor- und Seccomp-Richtlinien auf `dev`
-anwenden und sämtliche Docker-Pfadmasken außerhalb von `/proc` erhalten.
+Sandbox startup MUST apply the AppArmor and seccomp policies to `dev` and preserve all Docker path masks outside `/proc`.
 
-#### Scenario: Entwicklungscontainer mit Sandbox
+#### Scenario: Development container with sandbox
 
-- **WHEN** Compose den ausgewählten Entwicklungscontainer erstellt
-- **THEN** erhält `dev` das benannte Enforce-Profil, das Seccomp-Profil und die auf `/proc` begrenzten Ausnahmen.
-- **AND** weitere Compose-Dienste behalten ihre jeweiligen Sicherheitseinstellungen.
+- **WHEN** Compose creates the selected development container
+- **THEN** `dev` receives the named profile in enforce mode, the seccomp profile and the exceptions limited to `/proc`.
+- **AND** other Compose services retain their respective security settings.
 
-#### Scenario: Normaler Workspace-Einstieg
+#### Scenario: Normal workspace entry
 
-- **WHEN** ein Nutzer `make up`, `make shell`, `make mux` oder den Editor verwendet
-- **THEN** verwendet der Starter die gewählte Richtlinie und prüft bei aktiver Sandbox AppArmor und Bubblewrap.
-- **AND** Compose verwaltet Container, Mounts, Netzwerke und das persistente Home-Volume.
+- **WHEN** a user runs `make up`, `make shell`, `make mux` or uses the editor
+- **THEN** the starter uses the selected policy and checks AppArmor and Bubblewrap when the sandbox is active.
+- **AND** Compose manages containers, mounts, networks and the persistent home volume.
 
-#### Scenario: Compose verwendet Docker-Clientvariablen
+#### Scenario: Compose uses Docker client variables
 
-- **WHEN** ein Workspace-Beitrag Docker-Clientvariablen für die Interpolation verwendet
-- **THEN** verwendet Compose beim Sandbox-Start die ursprünglichen Werte.
+- **WHEN** a workspace contribution uses Docker client variables for interpolation
+- **THEN** Compose uses the original values during sandbox startup.
 
-#### Scenario: VS Code ersetzt den vorbereiteten Container
+#### Scenario: VS Code replaces the prepared container
 
-- **WHEN** VS Code den vorbereiteten Container über seinen Compose-Lebenszyklus neu erstellt oder sich später wieder verbindet
-- **THEN** prüfen die Editor-Hooks als `dev` den tatsächlich verwendeten Container bei aktiver Sandbox.
-- **AND** ein fehlgeschlagener Check nennt den Wiederherstellungsweg auf dem Docker-Host.
+- **WHEN** VS Code recreates the prepared container through its Compose lifecycle or reconnects later
+- **THEN** with the sandbox active, the editor hooks run as `dev` and check the container actually used.
+- **AND** a failed check identifies the recovery procedure on the Docker host.
 
-#### Scenario: Liveabnahme der Sandbox
+#### Scenario: Live sandbox acceptance
 
-- **WHEN** die Liveabnahme auf einem unterstützten Host mit geladenem Profil ausgeführt wird
-- **THEN** laufen Bubblewrap und `codex sandbox -- /bin/true` im generierten Entwicklungscontainer erfolgreich.
-- **AND** der Abnahmetest prüft den verweigerten Codex-Schreibzugriff und den Compose-Lebenszyklus.
+- **WHEN** live acceptance runs on a supported host with the profile loaded
+- **THEN** Bubblewrap and `codex sandbox -- /bin/true` succeed in the generated development container.
+- **AND** acceptance checks that Codex denies the write and verifies the Compose lifecycle.

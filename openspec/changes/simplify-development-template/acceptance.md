@@ -1,26 +1,19 @@
-# Abnahme
+# Acceptance record
 
-| Prüfung | Ergebnis |
+| Check | Result |
 | --- | --- |
-| Generierung, Build und Shell aus frischem Projekt | Debian und Alpine mit Compose 5.0.0 und 5.7.1 |
-| Host-Anbindung | Test-SSH-Agent, lokales X11 mit Xvfb, Reattach und alternatives `/bin/sh`. |
-| Zwischenablage | Text im tmux-Kopiermodus per OSC 52 an ein kompatibles Terminal senden. Über die Einfügefunktion des Terminals in das aktive Pane einfügen. Dieselben Schritte in einer SSH-Sitzung ohne X11 prüfen. |
-| X11 über SSH | Mit Linux-Hostnetz zwei SSH-Sitzungen mit unterschiedlichen Loopback-Displays öffnen. Mit `make shell` oder einem neuen tmux-Pane X11-Clients am jeweiligen Display starten. Der VS-Code-Einstieg über SSH verwendet keine SSH-X11-Cookies. Die automatisierte Prüfung verwendet synthetische Displays und Cookies. |
-| Persistenz | Bearbeitete tmux-Konfiguration nach Container-Recreate erhalten. |
-| Editoreinstieg | Dev Containers CLI startet ein frisches Projekt und erreicht denselben Compose-Dienst als `dev` in `/workspace` mit `/home/dev`. |
-| Werkzeuge | Cached Build behält npm-Testpaket 1.0.0, Rebuild übernimmt 2.0.0. Zusätzlicher Dockerfile-Kontext und Personal-Stufe mit zehn vcsh-Quellen geprüft. |
-| OpenSpec und VM | Adapter ohne Agent-Vorgabe und mit vier ausgewählten IDs geprüft. OpenSpec 2.1.0, VM-Vorschau im Dev-Dienst. |
-| Agentenstart | Debian und Alpine. Codex 0.170.0 und Claude Code 2.1.327 bis zur Willkommensoberfläche, OpenCode 2.3.2 bis zum Eingabefeld, DSH 0.2.2-rc.1 mit Web-Oberfläche auf Container-Loopback. |
-| Vorlagenupdate | v1-Layout samt eigenen Paketen, Mounts, Skills und lokalen Secrets migriert. Im separaten Fixture Update von `v1.0.3` auf `v1.1.0` (Quellcommit `3e84944`) lokal integriert (Projektcommit `fba63ad`). Compose geprüft. Zur Übernahme der Image-Änderungen folgen `make rebuild` und `make up`. |
-| Automatisierte Prüfungen | 68 Tests, davon 4 zusätzliche Toolchain-Docker-Tests mit eigenem Opt-in übersprungen. OpenSpec-Validierung mit `--strict`. |
+| Generate, build and enter the shell in a fresh project | Debian and Alpine with Compose 5.0.0 and 5.7.1. |
+| Host integration | Test SSH agent, local X11 with Xvfb, reattachment and alternative `/bin/sh`. |
+| Clipboard | Send text from tmux copy mode to a compatible terminal via OSC 52. Paste into the active pane using the terminal's paste function. Check the same steps in an SSH session without X11. |
+| X11 over SSH | Open two SSH sessions with different loopback displays using Linux host networking. Start X11 clients on each display with `make shell` or a new tmux pane. VS Code entry over SSH does not use SSH X11 cookies. The automated test uses synthetic displays and cookies. |
+| Persistence | Edited tmux configuration preserved after container recreation. |
+| Editor entry | Dev Containers CLI starts a fresh project and reaches the same Compose service as `dev` in `/workspace` with home `/home/dev`. |
+| Tools | Cached build retains npm test package 1.0.0, rebuild adopts 2.0.0. Additional Dockerfile context and personal stage with ten vcsh sources verified. |
+| OpenSpec and VM | Adapters checked without an agent preset and with four selected IDs. OpenSpec 2.1.0, VM preview in the dev service. |
+| Agent startup | Debian and Alpine. Codex 0.170.0 and Claude Code 2.1.327 reached their welcome screens, OpenCode 2.3.2 the input field, and DSH 0.2.2-rc.1 the web interface on container loopback. |
+| Template update | Migrated the v1 layout including custom packages, mounts, skills and local secrets. In a separate fixture, locally integrated an update from `v1.0.3` to `v1.1.0` (source commit `3e84944`, project commit `fba63ad`). Verified Compose. Apply the image changes with `make rebuild` and `make up`. |
+| Automated checks | 68 tests, including four additional opt-in toolchain Docker tests skipped. OpenSpec validation with `--strict`. |
 
-Vor der Umstellung auf OSC 52 hat der Betreiber Copy/Paste über die
-X11-Selektionen PRIMARY und CLIPBOARD mit der damaligen tmux-Konfiguration,
-SSH und VS Code auf dem Linux-Desktop im Projekt
-`.local/desktop-acceptance` bestätigt.
+Before the transition to OSC 52, the operator confirmed copy/paste through the X11 PRIMARY and CLIPBOARD selections using the tmux configuration then in place, SSH and VS Code on the Linux desktop in the `.local/desktop-acceptance` project.
 
-Die abschließende Containerprüfung auf Debian und Alpine hat das Laden der
-Image-Vorgabe, die konfigurierte Shell und die Mausbindungen verifiziert.
-Eine eigene `~/.tmux.conf` blieb bytegleich. Eine vorhandene Konfiguration
-unter `XDG_CONFIG_HOME` wurde geladen, ohne dass eine Datei im Home sie
-verdeckte.
+The final Debian and Alpine container checks verified that the image default loaded, the configured shell worked and the mouse bindings were present. An existing `~/.tmux.conf` remained byte-for-byte identical. The system loaded an existing configuration from `XDG_CONFIG_HOME` without a file in the home directory masking it.

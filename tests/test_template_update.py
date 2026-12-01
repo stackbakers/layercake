@@ -63,7 +63,7 @@ class TemplateUpdateTests(unittest.TestCase):
             git(self.root,'clone','--quiet',str(self.source),str(mirror))
             path=mirror/'copier.yml';document=yaml.safe_load(path.read_text());document['_devenv_interface']=999;document['_min_copier_version']='9.19.1';document['_subdirectory']='template';path.write_text(yaml.safe_dump(document));commit(mirror,'incompatible interface fixture')
             before=contents(self.project)
-            with self.assertRaisesRegex(ValueError,'Schnittstelle'):
+            with self.assertRaisesRegex(ValueError,'interface'):
                 check.compatible(mirror,git(mirror,'rev-parse','HEAD'))
             self.assertEqual(contents(self.project),before)
 
@@ -130,7 +130,7 @@ class TemplateUpdateTests(unittest.TestCase):
         commit(self.project, 'Invalid inspected lock')
         bad_commit = git(self.project, 'rev-parse', 'HEAD')
         git(self.project, 'switch', 'main')
-        with self.assertRaisesRegex(ValueError, 'Lockversion'):
+        with self.assertRaisesRegex(ValueError, 'lock version'):
             check.verify_profile_lock(self.project, state['base_commit'], bad_commit)
         self.assertFalse(sentinel.exists())
 
@@ -191,7 +191,7 @@ class TemplateUpdateTests(unittest.TestCase):
         self.assertEqual(check.inspect(state, ready=True)['phase'], 'updating')
         refusal = subprocess.run(pending, cwd=self.project, capture_output=True, text=True)
         self.assertNotEqual(refusal.returncode, 0)
-        self.assertIn('Stand erhalten', refusal.stderr)
+        self.assertIn('Preserve the current lock', refusal.stderr)
         self.assertFalse(sentinel.exists())
 
     def test_legacy_mapping_guard_preserves_security_image_home_and_secret_sources(self):
@@ -335,7 +335,7 @@ class TemplateUpdateTests(unittest.TestCase):
         self.assertEqual(data['_commit'], 'v1.1.0')
         self.assertEqual(data['_source_commit'], state['target_commit'])
         for ready in (False, True):
-            self.assert_unchanged_failure(lambda: check.inspect(state, ready=ready), 'Major-Grenze')
+            self.assert_unchanged_failure(lambda: check.inspect(state, ready=ready), 'major version boundary')
         self.assertEqual(git(self.project, 'rev-parse', 'main'), state['base_commit'])
         self.assertEqual(git(self.project, 'symbolic-ref', '--short', 'HEAD'), state['update_branch'])
 
@@ -362,7 +362,7 @@ class TemplateUpdateTests(unittest.TestCase):
         self.assertEqual(state['target_ref'], 'v2.0.0')
         self.assertEqual(state['target_commit'], self.source_b)
         self.assertEqual(release.COPIER_VERSION, check.COPIER_VERSION)
-        self.assert_unchanged_failure(lambda: self.plan('v1.2.0'), 'inkompatibel')
+        self.assert_unchanged_failure(lambda: self.plan('v1.2.0'), 'incompatible')
         for ref in ('HEAD', 'main', 'v1.9.0-rc1', 'v9.0.0'):
             self.assert_unchanged_failure(lambda: self.plan(ref))
 
@@ -379,7 +379,7 @@ class TemplateUpdateTests(unittest.TestCase):
         path = self.project / '.copier-answers.yml'
         path.unlink()
         commit(self.project, 'Legacy project without Copier basis')
-        self.assert_unchanged_failure(self.plan, 'Migration')
+        self.assert_unchanged_failure(self.plan, '[Mm]igration')
         for text in ('[]', 'bad: [', '_src_path: 17', yaml.safe_dump(dict(
                 _src_path=str(self.source), _commit='v1.0.0',
                 _source_commit='a' * 40, project_name='sample'))):
@@ -401,7 +401,7 @@ class TemplateUpdateTests(unittest.TestCase):
         data['_src_path'] = str(moved)
         path.write_text(yaml.safe_dump(data))
         commit(self.project, 'Moved source tag fixture')
-        self.assert_unchanged_failure(self.plan, 'Basis-Tag verändert')
+        self.assert_unchanged_failure(self.plan, 'Base tag changed')
 
     def test_detached_foreign_operations_and_ambiguous_main_abort(self):
         git(self.project, 'switch', '--detach')
@@ -412,10 +412,10 @@ class TemplateUpdateTests(unittest.TestCase):
             path = self.project / '.git' / name
             path.write_text(git(self.project, 'rev-parse', 'HEAD') + '\n')
             with self.subTest(operation=name):
-                self.assert_unchanged_failure(self.plan, 'Git-Vorgang')
+                self.assert_unchanged_failure(self.plan, 'Git operation')
             path.unlink()
         git(self.project, 'branch', 'master')
-        self.assert_unchanged_failure(self.plan, 'mehrdeutig')
+        self.assert_unchanged_failure(self.plan, 'ambiguous')
         self.assertEqual(check.plan(self.project, target_branch='main', ref='v1.1.0')['target_branch'], 'main')
         git(self.project, 'update-ref', 'refs/remotes/origin/main', 'main')
         git(self.project, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
@@ -445,13 +445,13 @@ class TemplateUpdateTests(unittest.TestCase):
         self.assertIn('local conflicting decision', text)
         self.assertIn('upstream B', text)
         self.assertTrue(check.inspect(state)['unmerged'])
-        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'conflicts')
         # Even a content-bound literal review can never waive an unmerged index.
         literal = dict(path='infra/fixture/conflict.txt',
                        sha256=hashlib.sha256(text.encode()).hexdigest(),
                        reason='Deliberate negative test; index conflict must remain blocked.')
         self.assert_unchanged_failure(
-            lambda: check.inspect(dict(state, literal_marker_reviews=[literal]), ready=True), 'Konflikte')
+            lambda: check.inspect(dict(state, literal_marker_reviews=[literal]), ready=True), 'conflicts')
         self.assertEqual(git(self.project, 'rev-parse', 'main'), state['base_commit'])
         (self.project / 'infra/fixture/conflict.txt').write_text('reviewed local decision plus B\n')
         git(self.project, 'add', 'infra/fixture/conflict.txt')
@@ -470,23 +470,23 @@ class TemplateUpdateTests(unittest.TestCase):
         path = self.project / 'infra/fixture/unresolved.txt'
         path.write_text('<<<<<<< ours\nold\n=======\nnew\n>>>>>>> theirs\n')
         git(self.project, 'add', 'infra/fixture/unresolved.txt')
-        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'conflicts')
         path.write_text('resolved\n')
         git(self.project, 'add', 'infra/fixture/unresolved.txt')
         reject = self.project / 'infra/fixture/leftover.rej'
         reject.write_text('rejected hunk\n')
-        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'conflicts')
         reject.write_text('<<<<<<< rejected\nold\n=======\nnew\n>>>>>>> patch\n')
         literal = dict(path='infra/fixture/leftover.rej',
                        sha256=hashlib.sha256(reject.read_bytes()).hexdigest(),
                        reason='Deliberate negative test; rejected patches cannot be exempted.')
         self.assert_unchanged_failure(
-            lambda: check.inspect(dict(state, literal_marker_reviews=[literal]), ready=True), 'Konflikte')
+            lambda: check.inspect(dict(state, literal_marker_reviews=[literal]), ready=True), 'conflicts')
         reject.unlink()
         check.inspect(state, ready=True)
         (self.project / '.gitignore').write_text('*.rej\n')
         reject.write_text('ignored rejected hunk\n')
-        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'conflicts')
 
     def test_rst_underlines_preserve_unchanged_docs_and_allow_local_integration(self):
         text = 'Heading\n=======\nOrdinary project documentation.\n'
@@ -500,7 +500,7 @@ class TemplateUpdateTests(unittest.TestCase):
         # marker warning; that must not hide a real whitespace error.
         (self.project / 'new-manual.rst').write_text(text + 'trailing whitespace \n')
         git(self.project, 'add', 'new-manual.rst')
-        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Whitespace')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'whitespace')
         (self.project / 'new-manual.rst').write_text(text)
         git(self.project, 'add', 'new-manual.rst')
         check.inspect(state, ready=True)
@@ -516,7 +516,7 @@ class TemplateUpdateTests(unittest.TestCase):
         text = '<<<<<<< ours\nold\n||||||| base\nbase\n=======\nnew\n>>>>>>> theirs\n'
         path.write_text(text)
         git(self.project, 'add', path.name)
-        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'conflicts')
         proof = dict(path=path.name, sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                      reason='Reviewed teaching example; these are intentional literal markers.')
         state['literal_marker_reviews'] = [proof]
@@ -527,14 +527,14 @@ class TemplateUpdateTests(unittest.TestCase):
             self.assert_unchanged_failure(
                 lambda: check.inspect(dict(state, literal_marker_reviews=[invalid]), ready=True))
         path.write_text(text + 'changed after review\n')
-        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'conflicts')
         # Reviewing the worktree version must not approve different staged markers.
         state['literal_marker_reviews'] = [dict(proof, sha256=hashlib.sha256(path.read_bytes()).hexdigest())]
-        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'conflicts')
         path.write_text(text + 'trailing whitespace \n')
         git(self.project, 'add', path.name)
         state['literal_marker_reviews'] = [dict(proof, sha256=hashlib.sha256(path.read_bytes()).hexdigest())]
-        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Whitespace')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'whitespace')
         path.write_text(text)
         git(self.project, 'add', path.name)
         state['literal_marker_reviews'] = [proof]
@@ -550,7 +550,7 @@ class TemplateUpdateTests(unittest.TestCase):
         git(self.project, 'add', path.name)
         path.write_text('resolved only in worktree\n')
         self.assertIn(path.name, check.inspect(state)['suspicious_paths'])
-        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Konflikte')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'conflicts')
         git(self.project, 'add', path.name)
         check.inspect(state, ready=True)
 
@@ -587,7 +587,7 @@ class TemplateUpdateTests(unittest.TestCase):
                         moved = git(self.project, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
                                     'commit-tree', tree, '-p', state['original_commit'], '-m', 'Concurrent feature work')
                         git(self.project, 'update-ref', f'refs/heads/{original}', moved)
-                        self.assert_unchanged_failure(lambda: check.inspect(state), 'Originalbranch verändert')
+                        self.assert_unchanged_failure(lambda: check.inspect(state), 'Original branch changed')
                         git(self.project, 'update-ref', f'refs/heads/{original}', state['original_commit'])
                     git(self.project, 'branch', '-d', state['update_branch'])
                     git(self.project, 'switch', original)
@@ -612,20 +612,20 @@ class TemplateUpdateTests(unittest.TestCase):
         recorded = git(self.project, 'rev-parse', 'HEAD')
         git(self.project, 'switch', 'main')
         git(self.project, 'merge', '--ff-only', state['update_branch'])
-        self.assert_unchanged_failure(lambda: check.inspect(state), 'Hauptbranch verändert')
+        self.assert_unchanged_failure(lambda: check.inspect(state), 'Main branch changed')
         state['integration_commit'] = recorded
         self.assert_unchanged_failure(lambda: check.inspect(dict(state, integration_commit='0' * 40)),
-                                      'Hauptbranch verändert')
+                                      'Main branch changed')
         (self.project / 'untracked.txt').write_text('new unrelated work\n')
-        self.assert_unchanged_failure(lambda: check.inspect(state), 'sauberen')
+        self.assert_unchanged_failure(lambda: check.inspect(state), 'clean worktree')
         (self.project / 'untracked.txt').unlink()
         # A repointed update branch must not be interpreted as the reviewed update.
         git(self.project, 'update-ref', f"refs/heads/{state['update_branch']}", state['base_commit'])
-        self.assert_unchanged_failure(lambda: check.inspect(state), 'Updatebranch passt nicht')
+        self.assert_unchanged_failure(lambda: check.inspect(state), 'Update branch does not match')
         git(self.project, 'update-ref', f"refs/heads/{state['update_branch']}", recorded)
         (self.project / 'later.txt').write_text('later unchecked work\n')
         commit(self.project, 'Unreviewed commit after integration')
-        self.assert_unchanged_failure(lambda: check.inspect(state), 'Hauptbranch verändert')
+        self.assert_unchanged_failure(lambda: check.inspect(state), 'Main branch changed')
 
     def test_failed_project_check_resume_and_moved_main_preserve_update(self):
         state = self.plan()
@@ -649,17 +649,17 @@ class TemplateUpdateTests(unittest.TestCase):
         tree = git(self.project, 'rev-parse', 'main^{tree}')
         advanced = git(self.project, 'commit-tree', tree, '-p', state['base_commit'], '-m', 'Concurrent main')
         git(self.project, 'update-ref', 'refs/heads/main', advanced, state['base_commit'])
-        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Hauptbranch verändert')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Main branch changed')
         self.assertEqual(git(self.project, 'symbolic-ref', '--short', 'HEAD'), state['update_branch'])
 
     def test_resume_rejects_wrong_branch_state_and_incomplete_render(self):
         state = self.plan()
-        self.assert_unchanged_failure(lambda: check.inspect(state), 'Updatebranch')
+        self.assert_unchanged_failure(lambda: check.inspect(state), 'update branch')
         git(self.project, 'switch', '-c', state['update_branch'], state['base_commit'])
         self.assertEqual(check.inspect(state)['metadata_state'], 'base')
-        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Zielmetadaten fehlen')
+        self.assert_unchanged_failure(lambda: check.inspect(state, ready=True), 'Target metadata is missing')
         invalid = dict(state, source_commit='a' * 40)
-        self.assert_unchanged_failure(lambda: check.inspect(invalid), 'Ausgangsbasis')
+        self.assert_unchanged_failure(lambda: check.inspect(invalid), 'Baseline')
 
     def test_already_current_and_downgrade_leave_project_unchanged(self):
         state = self.plan()
@@ -693,7 +693,7 @@ class TemplateUpdateTests(unittest.TestCase):
 
     def test_wrong_tool_version_stops_before_changes(self):
         with patch.object(check, 'version', return_value='10.0.0'):
-            self.assert_unchanged_failure(self.plan, 'Copier exakt')
+            self.assert_unchanged_failure(self.plan, 'Exactly Copier')
 
     def test_explicit_legacy_migration_then_update_retains_domain_and_approvals(self):
         # Old Git-merge style source: one independently versioned old template tree.
@@ -715,7 +715,7 @@ class TemplateUpdateTests(unittest.TestCase):
         commit(legacy, 'Legacy domain work and local approval')
         base = git(legacy, 'rev-parse', 'HEAD')
         before = contents(legacy)
-        with self.assertRaisesRegex(ValueError, 'Migration'):
+        with self.assertRaisesRegex(ValueError, '[Mm]igration'):
             check.plan(legacy)
         self.assertEqual(contents(legacy), before)
         # Actual old tree export and ancestry evidence, not guessed metadata.
@@ -774,7 +774,7 @@ class TemplateUpdateTests(unittest.TestCase):
         answers_path = self.project / '.copier-answers.yml'
         answers_path.unlink()
         commit(self.project, 'Legacy with unknown origin')
-        self.assert_unchanged_failure(self.plan, 'Migration')
+        self.assert_unchanged_failure(self.plan, '[Mm]igration')
         for unproven in (None, 'HEAD', 'f' * 40):
             self.assert_unchanged_failure(lambda: check.legacy_basis(self.project, unproven))
         self.assertFalse(answers_path.exists())
@@ -842,7 +842,7 @@ class TemplateUpdateTests(unittest.TestCase):
         current['services']['dev']['volumes'] = ['./data:/data']
         compose_path.write_text(yaml.safe_dump(current))
         dockerfile_path.unlink()
-        with self.assertRaisesRegex(ValueError, 'Dockerfile fehlt'):
+        with self.assertRaisesRegex(ValueError, 'Dockerfile is missing'):
             check.inspect(state, ready=True)
         dockerfile_path.write_text(dockerfile)
         check.inspect(state, ready=True)

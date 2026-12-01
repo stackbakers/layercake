@@ -1,4 +1,4 @@
 interface:
   display_name: "Provision VM"
-  short_description: "Eine passende VM im QEMU-Container bereitstellen"
-  default_prompt: "Nutze $provision-vm, um die gewünschte VM bereitzustellen. Kläre offene Angaben und schlage passende Standardwerte vor."
+  short_description: "Provision a guest VM in a QEMU container"
+  default_prompt: "Use $provision-vm to provision the requested VM. Clarify missing details and suggest appropriate defaults."

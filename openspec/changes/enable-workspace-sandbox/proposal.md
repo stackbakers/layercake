@@ -1,29 +1,20 @@
 ## Why
 
-Die Basis-Images enthalten Bubblewrap. Die Docker-Standardeinstellungen
-verhindern auf dem vorgesehenen AppArmor-Host das Einrichten der für die
-Codex-Sandbox erforderlichen Namespaces und Mounts.
+The base images include Bubblewrap. Docker defaults on the intended AppArmor host prevent setup of the namespaces and mounts required by the Codex sandbox.
 
 ## What Changes
 
-- Das geprüfte AppArmor-Profil und das zugehörige Seccomp-Profil mit dem
-  Template ausliefern. Die Installation des AppArmor-Profils bleibt eine
-  ausdrückliche Hostaktion.
-- Die Workspace-Sandbox beim regulären Start des Dienstes `dev`
-  auswählen und wirksam prüfen. Für den neuen Procfs-Mount die Docker-Pfadmasken
-  unter `/proc` gezielt ausnehmen.
-- Auf anderen Hosts den Standardstart ermöglichen. Einen lokalen Modus
-  für Start, Konfiguration und Fehlerdiagnose dokumentieren.
-- Eine Liveabnahme für Bubblewrap, Codex und den Compose-Lebenszyklus ergänzen.
+- Ship the tested AppArmor profile and corresponding seccomp profile with the template. Installing the AppArmor profile remains an explicit host action.
+- Select and verify the workspace sandbox during ordinary startup of the `dev` service. Exempt Docker path masks specifically under `/proc` for the new procfs mount.
+- Support standard startup on other hosts. Document a local mode for startup, configuration and troubleshooting.
+- Add live acceptance coverage for Bubblewrap, Codex and the Compose lifecycle.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `workspace-sandbox` beschreibt Sandbox-Auswahl, Containererstellung und Laufzeitprüfung.
+- `workspace-sandbox` describes sandbox selection, container creation and runtime checks.
 
 ## Impact
 
-Betroffen sind die generierte Compose-Konfiguration, die Laufzeitvorbereitung,
-die Hostdokumentation und der Abnahme-Runner. Der Sandbox-Start benötigt ein
-geladenes Hostprofil. Codex bleibt ein separat installierbares Werkzeug.
+This change affects generated Compose configuration, runtime preparation, host documentation and the acceptance runner. Sandbox startup requires a loaded host profile. Codex remains a separately installable tool.

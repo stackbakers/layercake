@@ -59,8 +59,8 @@ def compose_config(command, *options, app, workdir=None, input_text=None):
         location = re.search(r"(?m)^failed to read ([^\r\n]+?): line (\d+):", error)
         if location:
             path, line = location.groups()
-            error = f"{path}: Zeile {line}: ungültige Compose-Umgebungszuweisung"
-        raise ValueError(error or "Compose-Konfiguration fehlgeschlagen")
+            error = f"{path}: line {line}: invalid Compose environment assignment"
+        raise ValueError(error or "Compose configuration failed")
     return result.stdout
 
 
@@ -375,10 +375,10 @@ def effective_mounts(stack, mount_sources, defaults):
         target = mount["target"]
         rule = target if service == "dev" else f"{service}:{target}"
         if service == "dev" and target in reserved:
-            raise ValueError(f"{item.origin}: Mountziel gehört zum Workspace: {target}")
+            raise ValueError(f"{item.origin}: mount target belongs to the workspace: {target}")
         options = candidates.setdefault((service, target, rule), {})
         if item.name in options and options[item.name][1] != mount:
-            raise ValueError(f"{item.origin}: Layer {item.name!r} definiert Mountziel {rule} mehrfach")
+            raise ValueError(f"{item.origin}: layer {item.name!r} defines mount target {rule} more than once")
         options[item.name] = (item.origin, mount)
 
     for item, sources in mount_sources:
@@ -397,7 +397,7 @@ def effective_mounts(stack, mount_sources, defaults):
             chosen = options[rules[rule]][1]
         else:
             names = ", ".join(f"{name}: {origin}" for name, (origin, _) in options.items())
-            raise ValueError(f"Konflikt für Mount {rule}: {names}; Layer ausdrücklich wählen")
+            raise ValueError(f"Conflict for mount {rule}: {names}. Select a layer explicitly")
         selected.setdefault(service, []).append(chosen)
     return selected
 
@@ -424,10 +424,10 @@ def compose_contributions(stack, name, defaults, app):
                         model.setdefault(kind, {}).update(found)
         services = model.get("services", {})
         if any(key == "base" or key.startswith("devenv-layer-") for key in services):
-            raise ValueError(f"{item.origin}: Compose-Dienstname ist für Baustufen reserviert")
+            raise ValueError(f"{item.origin}: Compose service name is reserved for build stages")
         options = services.get("dev", {}).pop("build", None)
         if options and not item.dockerfile:
-            raise ValueError(f"{item.origin}: Build-Optionen für dev benötigen einen Dockerfile-Beitrag")
+            raise ValueError(f"{item.origin}: build options for dev require a Dockerfile contribution")
         volumes = {service: settings["volumes"] for service, settings in services.items() if settings.get("volumes")}
         prior = [earlier for _, earlier, _ in fragments if earlier]
         if item.compose and prior and has_merge_directives(item.compose):
@@ -444,12 +444,12 @@ def compose_contributions(stack, name, defaults, app):
 
 def writable_copy(source, state):
     if state.is_symlink():
-        raise ValueError(f"Symlink für schreibbare Layerdaten unzulässig: {state}")
+        raise ValueError(f"Symlinks are not allowed for writable layer data: {state}")
     state.mkdir(parents=True, exist_ok=True)
     key = hashlib.sha256(os.fsencode(source)).hexdigest()
     target = state / key
     if target.is_symlink():
-        raise ValueError(f"Symlink für schreibbare Layerdaten unzulässig: {target}")
+        raise ValueError(f"Symlinks are not allowed for writable layer data: {target}")
     if not target.exists():
         with tempfile.TemporaryDirectory(dir=state) as temporary:
             prepared = Path(temporary) / "source"
@@ -466,7 +466,7 @@ def protect_git_mounts(model, expanded, state):
     for name, settings in model["services"].items():
         volumes = expanded["services"][name].get("volumes", [])
         if len(settings.get("volumes", [])) != len(volumes):
-            raise ValueError(f"{name}: Mountziele nach Variablenauflösung nicht eindeutig")
+            raise ValueError(f"{name}: mount targets are ambiguous after variable expansion")
         if not volumes:
             continue
         settings["volumes"] = [dict(entry) for entry in volumes]
@@ -483,7 +483,7 @@ def protect_git_mounts(model, expanded, state):
                 if protected.is_relative_to(source):
                     mask = target / protected.relative_to(source)
                     if any(Path(other["target"].replace("$$", "$")).is_relative_to(mask) for other in volumes):
-                        raise ValueError(f"{name}: Mountziel liegt im internen Workspace-Cache: {mask}")
+                        raise ValueError(f"{name}: mount target is inside the internal workspace cache: {mask}")
                     masks.append({"type": "tmpfs", "target": path_value(mask), "read_only": True})
         settings["volumes"].extend(masks)
 
@@ -492,9 +492,9 @@ def paths_and_metadata(app):
     answers = load_mapping(app / ".copier-answers.yml")
     project, variant = answers.get("project_name"), answers.get("variant", "debian")
     if not isinstance(project, str) or not COMPOSE_PROJECT.fullmatch(project):
-        raise ValueError("Ungültiger Projektname in .copier-answers.yml")
+        raise ValueError("Invalid project name in .copier-answers.yml")
     if variant not in ("debian", "alpine"):
-        raise ValueError("Ungültige Basisvariante in .copier-answers.yml")
+        raise ValueError("Invalid base variant in .copier-answers.yml")
     return project, variant
 
 
@@ -531,7 +531,7 @@ def compose_files(command, app, name, contexts, models):
     # Compose merges fragments after their paths have been resolved at source.
     if contexts is not None:
         if contexts.is_symlink():
-            raise ValueError(f"Symlink für Compose-Kontexte unzulässig: {contexts}")
+            raise ValueError(f"Symlinks are not allowed for Compose contexts: {contexts}")
         contexts.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=contexts) as temporary:
         args = [*command[:2], "--project-directory", str(app), "--project-name", name, "--profile", "*"]
@@ -581,10 +581,10 @@ def compose_model(app, stack, contexts, command, *, team_commit=None):
 
 def checkout_selection(app, scope):
     if scope not in ("", "local", "team"):
-        raise ValueError(f"Ungültiger SCOPE: {scope!r}; erwartet team oder local")
+        raise ValueError(f"Invalid SCOPE {scope!r}. Expected team or local")
     selected = local_selection(app) if scope != "team" else None
     if scope == "local" and selected is None:
-        raise ValueError("Für SCOPE=local wurde kein lokales Profil ausgewählt")
+        raise ValueError("SCOPE=local requires a selected local profile")
     return selected
 
 
@@ -636,18 +636,18 @@ def team_build(app, compose):
         command = [*compose[:2], "--project-directory", str(source), "-f", str(path)]
         subprocess.run([*with_build_profile(command, source), "build", "dev"], cwd=source,
                        env={**git_environment(), "PWD": str(source)}, check=True)
-        print(f"Teamimage {image} ({commit})")
+        print(f"Team image {image} ({commit})")
 
 
 def output_directory(raw):
     if not raw:
-        raise ValueError("Ausgabe mit make release OUT=<Verzeichnis> angeben")
+        raise ValueError("Specify an output directory with make release OUT=<directory>")
     output = Path(raw).expanduser().absolute()
     if (output.is_symlink() or output.exists() and
             (not output.is_dir() or any(output.iterdir()))):
-        raise ValueError(f"Ausgabe muss ein neues oder leeres Verzeichnis sein: {output}")
+        raise ValueError(f"Output must be a new or empty directory: {output}")
     if not output.parent.is_dir():
-        raise ValueError(f"Ausgabeparent fehlt: {output.parent}")
+        raise ValueError(f"Output parent directory is missing: {output.parent}")
     return output
 
 
@@ -678,7 +678,7 @@ def project_release(app, raw_output):
                     output_hashes.write(f"{digest}  {path.name}\n")
             output_directory(raw_output)
             bundle.replace(output)
-    print(f"Projektrelease {output} ({commit})")
+    print(f"Project release {output} ({commit})")
 
 
 def remove_inactive(name, services):
@@ -700,7 +700,7 @@ def remove_inactive(name, services):
 def start(compose, name, config, *, session=False, sandbox=None):
     legacy = Path(".local/desktop")
     if legacy.is_symlink():
-        raise ValueError("Der bisherige X11-Pfad darf kein Symlink sein")
+        raise ValueError("The existing X11 path cannot be a symlink")
     legacy.mkdir(exist_ok=True)
     hashes = compose_config(compose, "--hash", "*", app=Path.cwd()).splitlines()
     expected = {service: digest for service, digest in (row.split() for row in hashes)
@@ -729,7 +729,7 @@ def start(compose, name, config, *, session=False, sandbox=None):
 
 def run(action, compose):
     if os.getuid() == 0:
-        raise ValueError("Bitte als normaler Entwicklungsbenutzer ausführen")
+        raise ValueError("Run as a regular development user")
     os.umask(0o077)
     app = root_of(Path.cwd())
     scope = os.environ.get("SCOPE", "")
@@ -755,7 +755,7 @@ def run(action, compose):
     local = app / ".local"
     local.mkdir(exist_ok=True)
     if local.is_symlink():
-        raise ValueError(".local darf kein Symlink sein")
+        raise ValueError(".local cannot be a symlink")
     path = local / "compose.json"
     interactive = action in ("shell", "mux", "tmux")
     sandbox = None
@@ -771,7 +771,7 @@ def run(action, compose):
             sources = GitSources(local / OBJECTS, local / EXPORTS)
             for directory in (sources.cache, sources.exports):
                 if directory.is_symlink():
-                    raise ValueError(f"Symlink für Workspace-Git-Cache unzulässig: {directory}")
+                    raise ValueError(f"Symlinks are not allowed in the workspace Git cache path: {directory}")
                 directory.mkdir(exist_ok=True)
             stack = resolve(profile, sources)
             if selected:

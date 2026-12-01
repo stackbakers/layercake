@@ -2,26 +2,26 @@
 
 ## Why
 
-Teams brauchen einen gemeinsam prüfbaren Workspace, Entwickler eigene Werkzeuge und Dotfiles. Heute lassen sich Dockerfile und Compose pro Projekt anpassen. Wer dieselbe Anpassung über mehrere Projekte pflegt, muss deren Herkunft, Reihenfolge und Updates selbst koordinieren.
+Teams need a workspace they can review together. Developers need their own tools and dotfiles. Each project can already customize its Dockerfile and Compose configuration, but anyone maintaining a customization across projects has to coordinate its source, order and updates.
 
 ## What Changes
 
-- Profile mit einem Elternprofil und beliebig vielen geordneten, unabhängig versionierten Layern einführen. Jedes Profil kann Ausgangspunkt für weitere Profile und Projekte sein.
-- Pro Checkout das aktive Profil auswählen. Auch persönliche Profile können beliebig viele Kinder und weitere Nachfahren besitzen. Jedes Profil kann sein Manifest und seine Lockdatei im eigenen Git-Repository versionieren.
-- **BREAKING** Der Multiplexer wird wählbar. Jedes Profil aktualisiert seine direkten Abhängigkeiten unabhängig von seinen Nachfahren. Eine Migration früherer Projektformate gehört nicht zur Lieferung.
-- Die vollständige Nutzung an zwei Entwickler-Checkouts und einem unabhängigen CI-Checkout automatisch abnehmen. Zusätzlich gemeinsamen Build und Release aus einem persönlich konfigurierten Checkout prüfen.
+- Introduce profiles with one parent and any number of ordered, independently versioned layers. Any profile can serve as the starting point for more profiles and projects.
+- Select the active profile per checkout. Personal profiles can have any number of children and descendants. Each profile can track its manifest and lock file in its own Git repository.
+- **BREAKING** Make the multiplexer selectable. Each profile updates its direct dependencies independently of its descendants. Migration of older project formats is outside this change.
+- Automate end-to-end acceptance in two developer checkouts and an independent CI checkout. Also test a shared build and release from a checkout with personal settings.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `workspace-profiles` definiert Ableitung, Beiträge, Einstieg und die automatische Abnahme.
-- `workspace-profile-updates` definiert Herkunft, private Auswahl und getrennte Aktualisierung.
+- `workspace-profiles` defines inheritance, contributions, entry points and automated acceptance.
+- `workspace-profile-updates` defines provenance, private profile selection and independent updates.
 
 ### Modified Capabilities
 
-Keine bereits archivierte Fähigkeit betroffen.
+No archived capability is affected.
 
 ## Impact
 
-Betroffen sind das eigenständige Template, Copier-Generierung, Updatewerkzeug und Skill, Make-, Compose- und Editor-Einstiege sowie Tests und Dokumentation. Das Produkt liefert die Schnittstellen und öffentliche Testbeispiele. Persönliche Profile, Unternehmensfreigaben und Umbauten anderer Repositories gehören ihren jeweiligen Betreibern.
+This change affects the standalone template, Copier generation, the update tool and skill, Make, Compose and editor entry points, tests and documentation. The product supplies the interfaces and public test examples. Their respective operators manage personal profiles, company shares and changes to other repositories.

@@ -29,7 +29,7 @@ def socket_path(value):
 
 def atomic_write(path, contents):
     if path.is_symlink() or (path.exists() and not path.is_file()):
-        raise ValueError(f"Unerwarteter lokaler Pfad: {path}")
+        raise ValueError(f"Unexpected local path: {path}")
     if path.is_file() and path.read_bytes() == contents:
         return
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
@@ -44,14 +44,14 @@ def atomic_write(path, contents):
 def private_directory(path, uid):
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077:
-        raise ValueError(f"Unsicheres X11-Verzeichnis: {path}")
+        raise ValueError(f"Unsafe X11 directory: {path}")
 
 
 def outside_workspace(path):
     project = Path.cwd()
     resolved = path.resolve()
     if resolved == project or project in resolved.parents:
-        raise ValueError("Das X11-Verzeichnis muss außerhalb des Projekts liegen")
+        raise ValueError("The X11 directory must be outside the project")
     return path
 
 
@@ -72,7 +72,7 @@ def legacy_editor_directory(uid):
 def cleanup_x11(compose):
     legacy = Path(".local/desktop")
     if legacy.parent.is_symlink() or legacy.is_symlink():
-        raise ValueError("Der bisherige X11-Pfad darf kein Symlink sein")
+        raise ValueError("The existing X11 path cannot be a symlink")
     uid = os.getuid()
     credentials = desktop_directory(uid)
     if credentials.exists() or credentials.is_symlink():
@@ -159,7 +159,7 @@ def host_settings():
     else:
         path = socket_path(override)
         if override and not path:
-            raise ValueError("DEVENV_DOCKER_SOCKET muss auf einen lokalen Docker-Socket zeigen")
+            raise ValueError("DEVENV_DOCKER_SOCKET must point to a local Docker socket")
     if path:
         volumes.append(bind(path, "/var/run/docker.sock", read_only=False))
         dev["group_add"] = [str(path.stat().st_gid)]
@@ -185,7 +185,7 @@ def start(compose):
     # The nested mount needs a directory in the host workspace.
     legacy = Path(".local/desktop")
     if legacy.is_symlink():
-        raise ValueError("Der bisherige X11-Pfad darf kein Symlink sein")
+        raise ValueError("The existing X11 path cannot be a symlink")
     legacy.mkdir(exist_ok=True)
     image = subprocess.check_output([*compose, "config", "--images", "dev"], text=True).strip()
     inspect = subprocess.run(["docker", "image", "inspect", image],
@@ -289,14 +289,14 @@ def session(action, compose, mux="tmux"):
 
 def run(action, compose):
     if os.getuid() == 0:
-        raise ValueError("Bitte als normaler Entwicklungsbenutzer ausführen")
+        raise ValueError("Run as a regular development user")
     os.umask(0o077)
     if action in ("tmux", "shell") and compose:
         session(action, compose)
         return
     local = Path(".local")
     if local.is_symlink():
-        raise ValueError(".local darf kein Symlink sein")
+        raise ValueError(".local cannot be a symlink")
     local.mkdir(exist_ok=True)
     commands = {
         "build": ["build", "dev"],
@@ -305,7 +305,7 @@ def run(action, compose):
     }
     prepare_only = action == "prepare"
     if not prepare_only and (action not in ("up", *commands) or not compose):
-        raise ValueError("Ungültiger Aufruf für die Compose-Vorbereitung")
+        raise ValueError("Invalid invocation for Compose preparation")
     # Keep the lock file in place so all invocations lock the same inode.
     flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
     with os.fdopen(os.open(local / "compose.lock", flags, 0o600), "r+") as lock:
@@ -328,7 +328,7 @@ if __name__ == "__main__":
                     from workspace_runtime import run as run_workspace
                 except ModuleNotFoundError as error:
                     if error.name == "yaml":
-                        raise ValueError("PyYAML fehlt im Host-Python (Paket python3-yaml)") from None
+                        raise ValueError("Host Python is missing PyYAML (package python3-yaml)") from None
                     raise
                 run_workspace(action, sys.argv[2:])
             else:

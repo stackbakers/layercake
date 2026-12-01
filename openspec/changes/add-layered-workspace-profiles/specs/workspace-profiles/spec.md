@@ -2,62 +2,75 @@
 
 ## Purpose
 
-Profile ermöglichen Teams und Einzelpersonen, aus derselben Grundumgebung eigenständige Entwicklungsumgebungen abzuleiten.
+Profiles allow teams and individuals to derive independent development environments from the same base.
 
 ## ADDED Requirements
 
-### Requirement: Lineare Ableitung
-Ein Profil MUST höchstens ein Elternprofil und eine geordnete Liste wiederverwendbarer Layer unterstützen. Jedes Profil MUST als Generatorquelle und als Elternprofil beliebig vieler weiterer Profile verwendbar sein, auch nach einer persönlichen Ableitung.
+### Requirement: Linear inheritance
 
-#### Scenario: Projekt aus einem Enkelprofil
-- **WHEN** ein Teamprofil ein Organisationsprofil mit Volume erweitert und selbst eine Toolchain ergänzt
-- **THEN** enthält ein daraus erzeugtes eigenständiges Git-Projekt beide Beiträge in Eltern-Kind-Reihenfolge und kann erneut als Profilbasis dienen.
+A profile MUST support at most one parent profile and an ordered list of reusable layers. Each profile MUST be usable as a generator source and as the parent of any number of further profiles, including descendants of personal profiles.
 
-#### Scenario: Verzweigung und Profilwechsel
-- **WHEN** Anna vom Teamprofil ableitet, Laptop und Debug als Kinder ihres Profils definiert und Kunde-A von Debug ableitet
-- **THEN** kann sie im selben App-Checkout zwischen Laptop und Kunde-A wechseln. Der effektive Stack enthält die Beiträge des jeweils gewählten Elternpfads. App-Quellen, Branch und Teammanifest bleiben beim Wechsel erhalten.
+#### Scenario: Project from a grandchild profile
 
-### Requirement: Eindeutige Beiträge
-Das System MUST Docker-Buildstufen, Compose-Dienste und Mounts unabhängig kombinieren. Zyklen, Mehrfacheltern, widersprüchliche Revisionen und ungeklärte Zielkonflikte MUST vor dem Build mit Herkunft gemeldet werden.
+- **WHEN** a team profile extends an organization profile with a volume and adds a toolchain
+- **THEN** an independent Git project generated from it contains both contributions in parent-to-child order and can serve as the base for another profile.
 
-#### Scenario: Konkurrierende Mounts
-- **WHEN** zwei Layer verschiedene Quellen für denselben Zielpfad wählen
-- **THEN** benennt die Prüfung beide Beiträge und verlangt eine ausdrückliche Auswahl im abgeleiteten Profil.
+#### Scenario: Branching and profile selection
 
-### Requirement: Terminalunabhängiger Einstieg
-Die Basis MUST Git, Containerbetrieb, persistentes Home, die Skills provision-vm und template-update, optionale SSH-Agent- und lokale X11-Anbindung sowie konfigurierbare Shell- und Multiplexer-Einstiege bereitstellen.
+- **WHEN** Anna derives from the team profile, defines Laptop and Debug as children of her profile, and derives Customer-A from Debug
+- **THEN** she can switch between Laptop and Customer-A in the same app checkout. The effective stack contains the contributions along the selected parent chain. Switching preserves app sources, branch and team manifest.
 
-#### Scenario: Entwickler wechselt Multiplexer
-- **WHEN** ein Layer Zsh und Screen installiert und auswählt
-- **THEN** öffnet make shell Zsh und make mux verbindet nach Detach erneut dieselbe Screen-Sitzung, auch ohne DISPLAY und SSH-Agent.
+### Requirement: Unambiguous contributions
 
-### Requirement: Automatische Abnahme
-make acceptance MUST auf einem geeigneten Linux-Runner Generierung, echte Builds und Laufzeit, SSH, lokales X11, Headless-Betrieb, Konflikte und persistente Homes prüfen. Fehlende Pflichtvoraussetzungen MUST einen nicht erfolgreichen Status ergeben.
+The system MUST independently combine Docker build stages, Compose services and mounts. It MUST report cycles, multiple parents, inconsistent revisions and unresolved target conflicts with their origin before the build.
 
-#### Scenario: Drei unabhängige Checkouts
-- **WHEN** zwei Entwickler unterschiedliche private Einstellungen nutzen und CI ausschließlich das Teamprofil baut
-- **THEN** prüft die Suite Shell, Sitzung und Toolchain im Container, die Erreichbarkeit des Teamdienstes, den Inhalt des Mounts und die Abwesenheit privater Testmarker im gemeinsamen Image und Releasearchiv.
+#### Scenario: Competing mounts
 
-### Requirement: Profilidentität und externe Quellen
+- **WHEN** two layers select different sources for the same target path
+- **THEN** validation identifies both contributions and requires an explicit selection in the derived profile.
 
-Der Generator MUST Profilreferenzen über Git-Quelle, repositoryrelativen Manifestpfad und gesperrten Commit auflösen. Der öffentliche Make-Einstieg MUST getrennte lokale Quellen und autorisierte SSH-Quellen entlang der Elternkette unterstützen.
+### Requirement: Terminal-independent entry points
 
-#### Scenario: Zwei Profile im selben Commit
-- **WHEN** Laptop und Debug in zwei Unterverzeichnissen desselben Commits liegen und Kunde-A Debug als Elternteil angibt
-- **THEN** lädt der Generator das Debug-Manifest und erkennt beide Profile bei der Abstammungs- und Zyklusprüfung als eigenständig. Ein aus dem Debug-Manifest deklarierter Beitrag ./dotfiles MUST beim Build den Inhalt aus dem Debug-Unterverzeichnis liefern, auch wenn das Repository an der Wurzel einen gleichnamigen Beitrag enthält.
+The base MUST provide Git, container operation, a persistent home, the provision-vm and template-update skills, optional SSH agent and local X11 integration, and configurable shell and multiplexer entry points.
 
-#### Scenario: Getrennte Generatorquellen
-- **WHEN** make generate ein lokales Template, einen separaten Profilcheckout und ein über SSH erreichbares Elternrepository mit bereitgestelltem Agenten verwendet
-- **THEN** enthält das generierte Projekt die Beiträge der gewählten Kette und kann die gespeicherten Quellen nach Ende des Toolchaincontainers erneut auflösen.
+#### Scenario: Developer changes multiplexer
 
-### Requirement: Checkout und Dienste
+- **WHEN** a layer installs and selects Zsh and Screen
+- **THEN** `make shell` opens Zsh and `make mux` reconnects to the same Screen session after detachment, even without DISPLAY or an SSH agent.
 
-Jeder Checkout MUST eigene Entwicklungscontainer und ein eigenes Home erhalten. Derselbe veröffentlichte Teamdienst MUST in beiden Klonen mit dynamisch zugewiesenen Hostports parallel erreichbar sein. Up MUST alle aktiven Laufzeitdienste einschließlich ihrer Abhängigkeiten starten und abgewählte verwaltete Dienstcontainer dieses Checkouts unter Erhalt ihrer benannten Volumes entfernen.
+### Requirement: Automated acceptance
 
-#### Scenario: Profilwechsel bei zwei laufenden Klonen
-- **WHEN** Anna und Ben zwei Klone derselben App ohne manuelle Namensvorgabe starten und Anna einen Dienst mit veröffentlichtem Port abwählt
-- **THEN** sind beide Instanzen des Teamdienstes über ihre getrennt ermittelten Hostports erreichbar, beide Homes getrennt, Bens Container läuft durch, Annas Dienst gibt den Port frei und findet bei erneuter Aktivierung seine vorherigen Volumedaten.
+`make acceptance` MUST test generation, actual builds and runtime, SSH, local X11, headless operation, conflicts and persistent homes on a suitable Linux runner. Missing mandatory prerequisites MUST result in a failure status.
 
-#### Scenario: Fester Hostport bereits belegt
-- **WHEN** zwei Klone denselben festen Hostport auf derselben Adresse mit demselben Protokoll anfordern
-- **THEN** MUST der zweite Start den Portkonflikt melden. Der zuerst gestartete Dienst bleibt erreichbar.
+#### Scenario: Three independent checkouts
+
+- **WHEN** two developers use different private settings and CI builds only the team profile
+- **THEN** the suite verifies the shell, session and toolchain inside the container, team service reachability, mount contents and the absence of private test markers from the shared image and release archive.
+
+### Requirement: Profile identity and external sources
+
+The generator MUST resolve profile references using the Git source, repository-relative manifest path and pinned commit. The public Make entry point MUST support separate local sources and authorized SSH sources along the parent chain.
+
+#### Scenario: Two profiles at the same commit
+
+- **WHEN** Laptop and Debug reside in two subdirectories of the same commit and Customer-A names Debug as its parent
+- **THEN** the generator loads the Debug manifest and distinguishes both profiles during ancestry and cycle checks. A contribution declared as `./dotfiles` in the Debug manifest MUST supply content from the Debug subdirectory during the build, even if the repository has a contribution of the same name at its root.
+
+#### Scenario: Separate generator sources
+
+- **WHEN** `make generate` uses a local template, a separate profile checkout and a parent repository accessible over SSH with a supplied agent
+- **THEN** the generated project contains the contributions from the selected chain and can resolve the stored sources again after the toolchain container exits.
+
+### Requirement: Checkouts and services
+
+Each checkout MUST have its own development containers and home. The same published team service MUST be accessible in both clones concurrently through dynamically assigned host ports. Up MUST start all active runtime services and their dependencies and remove deselected managed service containers from this checkout while preserving named volumes.
+
+#### Scenario: Profile switch with two running clones
+
+- **WHEN** Anna and Ben start two clones of the same app without manual name overrides and Anna deselects a service with a published port
+- **THEN** each team service instance is reachable through its separately discovered host port. Homes are separate, Ben's container keeps running and Anna's service releases its port and finds its previous volume data when reactivated.
+
+#### Scenario: Fixed host port already in use
+
+- **WHEN** two clones request the same fixed host port on the same address using the same protocol
+- **THEN** the second start MUST report the port conflict. The first service remains reachable.

@@ -28,20 +28,20 @@ OPERATING_SYSTEMS = {
 
 def name(value):
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", value):
-        raise argparse.ArgumentTypeError("Name: 1–63 Kleinbuchstaben/Ziffern/_/-, Beginn alphanumerisch")
+        raise argparse.ArgumentTypeError("Use 1–63 lowercase letters, digits, underscores or hyphens, starting with a letter or digit")
     return value
 
 
 def positive(value):
     if not value.isdecimal() or int(value) < 1:
-        raise argparse.ArgumentTypeError("Positive ganze Zahl erforderlich")
+        raise argparse.ArgumentTypeError("A positive integer is required")
     return int(value)
 
 
 def size(value):
     value = value.upper()
     if not re.fullmatch(r"[1-9][0-9]*[MGT]", value):
-        raise argparse.ArgumentTypeError("Größe als positive Zahl mit M, G oder T angeben")
+        raise argparse.ArgumentTypeError("Specify a positive size followed by M, G or T")
     return value
 
 
@@ -53,9 +53,9 @@ def project_name(root):
                 value = line.split("=", 1)[1]
                 break
     if not value:
-        raise ValueError("Projektname fehlt. Zuerst auf dem Host make up ausführen.")
+        raise ValueError("Missing project name. Run make up on the host first.")
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", value):
-        raise ValueError("Ungültiger Projektname: Kleinbuchstaben, Ziffern, _ oder -, Beginn alphanumerisch.")
+        raise ValueError("Invalid project name. Use lowercase letters, digits, underscores or hyphens, starting with a letter or digit.")
     return value
 
 
@@ -63,13 +63,13 @@ def boot_url(value):
     parsed = urlsplit(value)
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
             or parsed.query or parsed.fragment or any(char.isspace() or ord(char) < 32 for char in value)):
-        raise argparse.ArgumentTypeError("HTTPS-URL ohne Zugangsdaten, Query oder Fragment erwartet.")
+        raise argparse.ArgumentTypeError("Expected an HTTPS URL without credentials, query or fragment.")
     return value
 
 
 def iso_url(value):
     if not urlsplit(boot_url(value)).path.lower().endswith(".iso"):
-        raise argparse.ArgumentTypeError("--iso erwartet eine ISO-Datei.")
+        raise argparse.ArgumentTypeError("--iso requires an ISO file.")
     return value
 
 
@@ -99,7 +99,7 @@ def configuration(args, project, image):
 def docker(*args, check=True):
     result = subprocess.run(["docker", *args], text=True, capture_output=True)
     if check and result.returncode:
-        raise ValueError(result.stderr.strip() or result.stdout.strip() or "Docker-Aufruf fehlgeschlagen")
+        raise ValueError(result.stderr.strip() or result.stdout.strip() or "Docker command failed")
     return result
 
 
@@ -110,10 +110,10 @@ def ensure_daemon():
     if os.environ.get("DOCKER_CONTEXT"):
         endpoint = json.loads(context)[0]["Endpoints"]["docker"]["Host"]
     if not endpoint.startswith("unix://"):
-        raise ValueError("Nur ein lokaler Docker-Daemon über Unix-Socket wird unterstützt.")
+        raise ValueError("Only a local Docker daemon accessed through a Unix socket is supported.")
     info = json.loads(docker("info", "--format", "{{json .}}").stdout)
     if info.get("OSType") != "linux" or info.get("Architecture") not in {"x86_64", "amd64"}:
-        raise ValueError("Die VM benötigt einen Linux-x86_64-Docker-Host mit KVM.")
+        raise ValueError("The VM requires a Linux x86_64 Docker host with KVM.")
     docker("compose", "version")
 
 
@@ -125,7 +125,7 @@ def ensure_resources(project, existing_config):
             details = json.loads(docker("container", "inspect", project).stdout)[0]
             labels = details["Config"].get("Labels") or {}
             if not existing_config or labels.get("com.docker.compose.project") != project or labels.get("com.docker.compose.service") != "qemu":
-                raise ValueError(f"Containername bereits anderweitig belegt: {project}")
+                raise ValueError(f"Container name is already in use: {project}")
     # Do not adopt storage/networks belonging to another project, even on retries.
     for kind, suffix, label in (("volume", "storage", "volume"), ("network", "default", "network")):
         resource = f"{project}_{suffix}"
@@ -134,7 +134,7 @@ def ensure_resources(project, existing_config):
             details = json.loads(docker(kind, "inspect", resource).stdout)[0]
             labels = details.get("Labels") or {}
             if not existing_config or labels.get("com.docker.compose.project") != project or labels.get(f"com.docker.compose.{label}") != suffix:
-                raise ValueError(f"VM-Ressource bereits anderweitig belegt: {resource}")
+                raise ValueError(f"VM resource is already in use: {resource}")
     # Host port conflicts are checked by the daemon, including non-Docker listeners.
 
 
@@ -153,7 +153,7 @@ def save_config(path, config):
 def check_config(path, config):
     existing = path.is_file()
     if existing and json.loads(path.read_text()) != config:
-        raise ValueError("Unter diesem VM-Namen liegt eine andere Konfiguration. Einen neuen Namen wählen.")
+        raise ValueError("This VM name already has a different configuration. Choose a new name.")
     return existing
 
 
@@ -165,7 +165,7 @@ def provision_lock(path):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise ValueError("Diese VM wird bereits provisioniert. Nach Abschluss erneut versuchen.") from None
+            raise ValueError("This VM is already being provisioned. Retry when provisioning finishes.") from None
         try:
             yield
         finally:
@@ -179,7 +179,7 @@ def run_test_vm(args, project, path, config):
     path.parent.mkdir(parents=True, exist_ok=False, mode=0o700)
     save_config(path, config)
     cleanup = [*command, "down", "--volumes"]
-    print("Bereinigung dieser Test-VM mit " + shlex.join(cleanup), flush=True)
+    print("Clean up this test VM with " + shlex.join(cleanup), flush=True)
     try:
         subprocess.run([*command, "up", "-d"], check=True)
         address = docker("port", project, "8006/tcp").stdout.strip()
@@ -202,27 +202,27 @@ def run_test_vm(args, project, path, config):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("os", type=name, help="QEMU-Bootkürzel, bei Image-URL ein Name für den Gast")
+    parser.add_argument("os", type=name, help="QEMU boot shorthand, or guest name when using an image URL")
     media = parser.add_mutually_exclusive_group()
-    media.add_argument("--boot-url", type=boot_url, help="HTTPS-Bootmedium für qemux/qemu, etwa ein QCOW2-Image")
-    media.add_argument("--iso", dest="boot_url", type=iso_url, help="Festes HTTPS-Installationsmedium statt automatischer OS-Auswahl")
+    media.add_argument("--boot-url", type=boot_url, help="HTTPS boot media for qemux/qemu, such as a QCOW2 image")
+    media.add_argument("--iso", dest="boot_url", type=iso_url, help="Explicit HTTPS installer ISO to override automatic OS selection")
     parser.add_argument("--name", type=name)
     parser.add_argument("--cpus", type=positive, default=2)
     parser.add_argument("--ram", type=size, default="4G")
     parser.add_argument("--disk", type=size, default="64G")
     parser.add_argument("--port", type=positive)
     parser.add_argument("--test-command", nargs=argparse.REMAINDER,
-                        help="Testprogramm mit Argumenten; entfernt die eigene VM auch bei Testfehlern")
+                        help="Test program and arguments. The VM is removed even if the test fails")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     if not args.boot_url and args.os not in OPERATING_SYSTEMS and not os.environ.get("QEMU_IMAGE"):
-        parser.error("Unbekanntes Bootkürzel des Standardimages. Für andere Gäste --boot-url verwenden.")
+        parser.error("Unknown boot shorthand for the default image. Use --boot-url for other guests.")
     if args.test_command == []:
-        parser.error("--test-command benötigt ein Testprogramm")
+        parser.error("--test-command requires a test program")
     if args.port is None:
         args.port = "" if args.test_command else 8006
     if args.port and args.port > 65535:
-        parser.error("Port muss zwischen 1 und 65535 liegen")
+        parser.error("Port must be between 1 and 65535")
     root = globals().get('PROJECT_ROOT', Path(os.environ.get('DEVENV_PROJECT_ROOT', Path(__file__).absolute().parents[4])))
     try:
         prefix = project_name(root)
@@ -235,14 +235,14 @@ def main(argv=None):
             path = root / ".local" / "vms" / (args.name or args.os) / "compose.json"
         image = os.environ.get("QEMU_IMAGE", DEFAULT_IMAGE)
         if not image or any(char.isspace() for char in image):
-            raise ValueError("QEMU_IMAGE muss eine gültige, nicht leere Image-Referenz sein.")
+            raise ValueError("QEMU_IMAGE must be a valid, nonempty image reference.")
         config = configuration(args, project, image)
         check_config(path, config)
         command = ["docker", "compose", "-p", project, "-f", str(path)]
         print(json.dumps(config, indent=2), flush=True)
         if args.dry_run:
-            print("Vorschau: keine Dateien oder Docker-Ressourcen geändert.")
-            print("Voraussetzung: lokaler Linux-x86_64-Daemon mit /dev/kvm und /dev/net/tun.")
+            print("Preview only. No files or Docker resources have changed.")
+            print("Requires a local Linux x86_64 daemon with /dev/kvm and /dev/net/tun.")
             return 0
         ensure_daemon()
         if args.test_command:
@@ -256,15 +256,15 @@ def main(argv=None):
                 save_config(path, config)
             result = subprocess.run([*command, "up", "-d"], check=False)
             if result.returncode:
-                raise ValueError("VM-Start fehlgeschlagen. Host-Geräte, freien Port und Compose-Logs prüfen; Speicher bleibt erhalten.")
-        print(f"VM-Container gestartet. Konsole nach Abschluss der Downloads: http://127.0.0.1:{args.port}/ (auf dem Host).")
-        print("Gast über die Konsole prüfen; Installationsmedien benötigen eine Gastinstallation.")
+                raise ValueError("VM startup failed. Check host devices, port availability and Compose logs. Storage has been preserved.")
+        print(f"VM container started. After downloads finish, open http://127.0.0.1:{args.port}/ on the host.")
+        print("Verify the guest from the console. Installer media requires you to install the guest OS.")
         for action in ("ps", "logs", "stop", "down"):
             print(shlex.join([*command, action]))
-        print("down erhält das Datenvolume; kein down -v ohne Löschfreigabe.")
+        print("down preserves the data volume. Using down -v requires explicit approval to delete it.")
         return 0
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
-        print(f"Fehler: {error}", file=sys.stderr)
+        print(f"Error: {error}", file=sys.stderr)
         return 1
 
 

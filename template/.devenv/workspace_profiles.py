@@ -42,7 +42,7 @@ def git(directory, *args, check=True):
     result = subprocess.run([*command, *map(str, args)], text=True, capture_output=True,
                             env=git_environment())
     if check and result.returncode:
-        raise ValueError(result.stderr.strip() or f"Git-Befehl fehlgeschlagen ({args[0]})")
+        raise ValueError(result.stderr.strip() or f"Git command failed ({args[0]})")
     return result.stdout.strip() if result.returncode == 0 else None
 
 
@@ -52,7 +52,7 @@ def root_of(directory):
 
 def canonical_source(value, origin=None):
     if not isinstance(value, str) or not value or any(ord(ch) < 32 for ch in value):
-        raise ValueError("Git-Quelle muss eine nicht leere Adresse ohne Steuerzeichen sein")
+        raise ValueError("Git source must be a nonempty address without control characters")
     qualified = not value.startswith(("/", "./", "../", "~/"))
     if qualified and "://" in value:
         parsed = urlsplit(value)
@@ -63,17 +63,17 @@ def canonical_source(value, origin=None):
                 path = unquote(parsed.path, errors="strict")
                 if not any(ord(ch) < 32 for ch in path):
                     return str(Path(path).resolve())
-            raise ValueError("Ungültiger lokaler file://-Pfad")
+            raise ValueError("Invalid local file:// path")
         if scheme not in ("ssh", "git", "https", "http") or not parsed.hostname:
-            raise ValueError("Unbekanntes Git-Quellprotokoll")
+            raise ValueError("Unknown Git source protocol")
         if parsed.password is not None or parsed.query or parsed.fragment or (
                 scheme in ("http", "https") and parsed.username):
-            raise ValueError("Zugangsdaten und URL-Parameter in der Git-Quelle sind unzulässig")
+            raise ValueError("Credentials and URL parameters are not allowed in a Git source")
         return urlunsplit(parsed._replace(scheme=scheme, path=posixpath.normpath(parsed.path)))
     if qualified and ":" in value.split("/", 1)[0]:
         scp = SCP.fullmatch(value)
         if not scp:
-            raise ValueError("Ungültige SCP-Adresse oder unbekanntes Git-Quellprotokoll")
+            raise ValueError("Invalid SCP address or unknown Git source protocol")
         user = f"{scp['user']}@" if scp["user"] else ""
         return f"{user}{scp['host'].lower()}:{posixpath.normpath(scp['path'])}"
     local = Path(value).expanduser()
@@ -93,10 +93,10 @@ def canonical_source(value, origin=None):
 
 def manifest_path(value):
     if not isinstance(value, str) or not value or "\\" in value or any(ord(c) < 32 for c in value):
-        raise ValueError("Manifestpfad muss repositoryrelativ sein")
+        raise ValueError("Manifest path must be relative to the repository")
     path = PurePosixPath(value)
     if path.is_absolute() or ".." in path.parts or not path.name:
-        raise ValueError(f"Manifestpfad muss repositoryrelativ sein: {value}")
+        raise ValueError(f"Manifest path must be relative to the repository: {value}")
     return str(path)
 
 
@@ -107,9 +107,9 @@ class UniqueFields(yaml.SafeLoader):
         for key, value in node.value:
             key = self.construct_object(key, deep=deep)
             if not isinstance(key, str):
-                raise ValueError(f"YAML-Schlüssel muss Text sein ({node.start_mark})")
+                raise ValueError(f"YAML key must be a string ({node.start_mark})")
             if key in result:
-                raise ValueError(f"Doppelter YAML-Schlüssel {key!r} ({node.start_mark})")
+                raise ValueError(f"Duplicate YAML key {key!r} ({node.start_mark})")
             result[key] = self.construct_object(value, deep=deep)
         return result
 
@@ -117,10 +117,10 @@ class UniqueFields(yaml.SafeLoader):
 def load_mapping(path, *, loader=UniqueFields):
     try:
         if path.is_symlink():
-            raise ValueError("Symlink als Steuerdatei unzulässig")
+            raise ValueError("Control files cannot be symlinks")
         data = yaml.load(path.read_text(), Loader=loader)
         if not isinstance(data, dict):
-            raise ValueError("erwartet eine YAML-Zuordnung")
+            raise ValueError("expected a YAML mapping")
         return data
     except (OSError, ValueError, yaml.YAMLError) as error:
         raise ValueError(f"{path}: {error}") from None
@@ -128,10 +128,10 @@ def load_mapping(path, *, loader=UniqueFields):
 
 def fields(data, allowed, where):
     if not isinstance(data, dict):
-        raise ValueError(f"{where}: erwartet eine YAML-Zuordnung")
+        raise ValueError(f"{where}: expected a YAML mapping")
     unknown = data.keys() - set(allowed)
     if unknown:
-        raise ValueError(f"{where}: unbekannte Felder {', '.join(sorted(unknown))}")
+        raise ValueError(f"{where}: unknown fields {', '.join(sorted(unknown))}")
     return data
 
 
@@ -172,26 +172,26 @@ def reference(data, owner, layer=False):
     path = manifest_path(data.get("manifest", default))
     selector = {key: data[key] for key in ("commit", "branch", "major") if key in data}
     if len(selector) != 1:
-        raise ValueError(f"{owner}: genau einen Commit, Branch oder Major für {source} angeben")
+        raise ValueError(f"{owner}: specify exactly one commit, branch or major version for {source}")
     key, value = next(iter(selector.items()))
     if key == "commit" and (not isinstance(value, str) or not PIN.fullmatch(value)):
-        raise ValueError(f"{owner}: ungültiger vollständiger Commit für {source}")
+        raise ValueError(f"{owner}: invalid full commit ID for {source}")
     if key == "branch" and (not isinstance(value, str) or not value or (
             value != "HEAD" and git(None, "check-ref-format", f"refs/heads/{value}", check=False) is None)):
-        raise ValueError(f"{owner}: ungültiger Git-Branch für {source}")
+        raise ValueError(f"{owner}: invalid Git branch for {source}")
     if key == "major" and (type(value) is not int or value < 0):
-        raise ValueError(f"{owner}: ungültige Major-Version für {source}")
+        raise ValueError(f"{owner}: invalid major version for {source}")
     return Reference(Origin(source, path), selector, source_spec, "manifest" in data, data.get("contributes", {}))
 
 
 def checked_pin(pin, ref, owner):
     pin = fields(pin, ("source", "manifest", "commit", "selector"), str(owner))
     if (pin.get("source"), pin.get("manifest")) != (ref.source_spec, ref.origin.manifest) or pin.get("selector") != ref.selector:
-        raise ValueError(f"{owner}: Lock passt nicht zu {ref.origin}; make update ausführen")
+        raise ValueError(f"{owner}: lock does not match {ref.origin}. Run make update")
     commit = pin.get("commit")
     if (not isinstance(commit, str) or not PIN.fullmatch(commit)
             or ref.selector.get("commit", commit) != commit):
-        raise ValueError(f"{owner}: ungültiger Lock-Commit für {ref.origin}")
+        raise ValueError(f"{owner}: invalid locked commit for {ref.origin}")
     return Origin(ref.origin.source, ref.origin.manifest, commit)
 
 
@@ -229,7 +229,7 @@ class GitSources:
                 listing = self.list_refs(source, branch)
                 commit = listing.get(branch)
                 if not commit:
-                    raise ValueError(f"Branch {value!r} fehlt")
+                    raise ValueError(f"Branch {value!r} is missing")
             else:
                 listing = self.list_refs(source, f"refs/tags/v{value}.*")
                 tags = {}
@@ -238,12 +238,12 @@ class GitSources:
                     if match and int(match[1]) == value:
                         tags[tuple(map(int, match.groups()))] = name
                 if not tags:
-                    raise ValueError(f"kein stabiles Tag der Major-Version {value}")
+                    raise ValueError(f"no stable tag for major version {value}")
                 name = tags[max(tags)]
                 # ls-remote filters on both the tag and its peeled companion.
                 commit = listing.get(name + "^{}", listing[name])
             if not PIN.fullmatch(commit):
-                raise ValueError(f"kein vollständiger Commit: {commit}")
+                raise ValueError(f"expected a full commit ID: {commit}")
         except ValueError as error:
             raise ValueError(f"{ref.origin}: {error}") from None
         return {"source": ref.source_spec, "manifest": ref.origin.manifest,
@@ -269,10 +269,10 @@ class GitSources:
                     git(repo, "fetch", "--no-tags",
                         "--no-write-fetch-head", "--depth=1", "--", origin.source, origin.commit)
                     if git(repo, "cat-file", "-t", origin.commit, check=False) != "commit":
-                        raise ValueError("gesperrtes Objekt ist kein Commit")
+                        raise ValueError("locked object is not a commit")
                     git(repo, "update-ref", f"refs/workspace/{origin.commit}", origin.commit)
             except ValueError as error:
-                raise ValueError(f"{origin}: gesperrter Commit nicht verfügbar: {error}") from None
+                raise ValueError(f"{origin}: locked commit is unavailable: {error}") from None
         return repo
 
     def tree(self, origin):
@@ -307,7 +307,7 @@ def locked_directory(directory):
 
 def write_json(path, data):
     if path.is_symlink() or path.exists() and not path.is_file():
-        raise ValueError(f"Ungültige Zieldatei: {path}")
+        raise ValueError(f"Invalid target file: {path}")
     contents = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
     if path.is_file() and path.read_bytes() == contents:
         return
@@ -322,13 +322,13 @@ def write_json(path, data):
 
 def tree_file(tree, parent, value, *, optional=False):
     if not isinstance(value, str) or not value or Path(value).is_absolute():
-        raise ValueError(f"Beitrag muss relativ zum Manifest sein: {value!r}")
+        raise ValueError(f"Contribution path must be relative to the manifest: {value!r}")
     candidate = parent / value
     resolved = candidate.resolve()
     if not resolved.is_relative_to(tree.resolve()):
-        raise ValueError(f"Beitrag liegt außerhalb des Git-Baums: {candidate}")
+        raise ValueError(f"Contribution is outside the Git tree: {candidate}")
     if not resolved.exists() and not optional:
-        raise ValueError(f"Beitrag fehlt: {candidate}")
+        raise ValueError(f"Missing contribution: {candidate}")
     return resolved
 
 
@@ -349,7 +349,7 @@ class Profile:
 
     def data(self):
         if not self.path.resolve().is_relative_to(self.tree.resolve()):
-            raise ValueError(f"{self.origin}: Manifest liegt außerhalb des Git-Baums")
+            raise ValueError(f"{self.origin}: manifest is outside the Git tree")
         return fields(load_mapping(self.path),
                       ("version", "id", "parent", "layers", "contributes", "shell", "multiplexer",
                        "conflicts"), str(self.origin))
@@ -357,15 +357,15 @@ class Profile:
 
 def read_refs(data, origin):
     if type(data.get("version")) is not int or data["version"] != 1:
-        raise ValueError(f"{origin}: Manifestversion 1 erforderlich")
+        raise ValueError(f"{origin}: manifest version 1 required")
     layers = data.get("layers", [])
     if not isinstance(layers, list):
-        raise ValueError(f"{origin}: layers muss eine geordnete Liste sein")
+        raise ValueError(f"{origin}: layers must be an ordered list")
     result = []
     parent = reference(data["parent"], origin) if "parent" in data else None
     for layer in layers:
         if not isinstance(layer, dict) or not isinstance(layer.get("id"), str) or not ID.fullmatch(layer["id"]):
-            raise ValueError(f"{origin}: Layer-ID fehlt oder ist ungültig: {layer!r}")
+            raise ValueError(f"{origin}: missing or invalid layer ID: {layer!r}")
         name = layer["id"]
         if "source" in layer:
             result.append((name, reference(layer, origin, layer=True)))
@@ -378,7 +378,7 @@ def read_refs(data, origin):
 def read_lock(profile):
     data = fields(load_mapping(profile.lock), ("version", "parent", "layers"), str(profile.origin))
     if type(data.get("version")) is not int or data["version"] != 1 or not isinstance(data.get("layers"), dict):
-        raise ValueError(f"{profile.lock}: Lockversion 1 und Layerzuordnung erforderlich")
+        raise ValueError(f"{profile.lock}: lock version 1 and a layer mapping are required")
     pins = [(f"Layer {name}", pin) for name, pin in data["layers"].items()]
     if "parent" in data:
         pins.append(("parent", data["parent"]))
@@ -386,12 +386,12 @@ def read_lock(profile):
         where = f"{profile.lock}: {name}"
         pin = fields(pin, ("source", "manifest", "commit", "selector"), where)
         if not all(isinstance(pin.get(key), str) for key in ("source", "manifest", "commit")):
-            raise ValueError(f"{where}: source, manifest und commit müssen Zeichenketten sein")
+            raise ValueError(f"{where}: source, manifest and commit must be strings")
         if not PIN.fullmatch(pin["commit"]):
-            raise ValueError(f"{where}: ungültiger Lock-Commit")
+            raise ValueError(f"{where}: invalid locked commit")
         selector = fields(pin.get("selector"), ("commit", "branch", "major"), where)
         if len(selector) != 1:
-            raise ValueError(f"{where}: genau einen Commit, Branch oder Major angeben")
+            raise ValueError(f"{where}: specify exactly one commit, branch or major version")
     return data
 
 
@@ -414,30 +414,30 @@ def contribution(name, profile, data):
              for key in manifest_paths}
     for key, path in paths.items():
         if path is not None and not path.is_file():
-            raise ValueError(f"{profile.origin}: {key} benötigt eine reguläre Datei: {path}")
+            raise ValueError(f"{profile.origin}: {key} requires a regular file: {path}")
     context = tree_file(profile.tree, where, data.get("context", ".")) if paths["dockerfile"] else None
     if context and (not context.is_dir() or not paths["dockerfile"].is_relative_to(context)):
-        raise ValueError(f"{profile.origin}: Dockerfile muss im angegebenen Buildkontext liegen")
+        raise ValueError(f"{profile.origin}: Dockerfile must be inside the specified build context")
     if "context" in data and context is None:
-        raise ValueError(f"{profile.origin}: context benötigt ein Dockerfile")
+        raise ValueError(f"{profile.origin}: context requires a Dockerfile")
     mounts = {}
     raw_mounts = data.get("mounts", {})
     if not isinstance(raw_mounts, dict):
-        raise ValueError(f"{profile.origin}: mounts benötigt eine Zuordnung von Containerpfaden")
+        raise ValueError(f"{profile.origin}: mounts must be a mapping keyed by container paths")
     for target, mount in raw_mounts.items():
         if not target.startswith("/") or posixpath.normpath(target) != target or target == "/":
-            raise ValueError(f"{profile.origin}: Mountziel muss ein normalisierter Containerpfad sein: {target}")
+            raise ValueError(f"{profile.origin}: mount target must be a normalized container path: {target}")
         if isinstance(mount, str):
             mount = {"source": mount}
         mount = fields(mount, ("source", "read_only"), str(profile.origin))
         source = mount.get("source")
         if not isinstance(source, str) or type(mount.get("read_only", True)) is not bool:
-            raise ValueError(f"{profile.origin}: ungültiger Mount für {target}")
+            raise ValueError(f"{profile.origin}: invalid mount for {target}")
         # Absolute local binds are useful for organization shares. Relative
         # sources must come from the same (potentially pinned) Git tree.
         path = Path(source) if Path(source).is_absolute() else tree_file(profile.tree, where, source)
         if not path.exists():
-            raise ValueError(f"{profile.origin}: Mountquelle fehlt: {path}")
+            raise ValueError(f"{profile.origin}: missing mount source: {path}")
         mounts[target] = (path, mount.get("read_only", True))
     return Contribution(name, profile.origin, profile.tree, paths["dockerfile"], context,
                         paths["compose"], mounts)
@@ -455,7 +455,7 @@ class Stack:
     def add(self, item):
         previous = self.contributions.get(item.name)
         if previous is not None and previous != item:
-            raise ValueError(f"Layer-ID {item.name!r} widerspricht sich: {previous.origin} und {item.origin}")
+            raise ValueError(f"Layer ID {item.name!r} conflicts between {previous.origin} and {item.origin}")
         if previous is None:
             self.contributions[item.name] = item
         return previous is None
@@ -475,14 +475,14 @@ class Stack:
                 result[target] = candidates[selected][1]
             else:
                 owners = ", ".join(f"{name}: {origin}" for name, (origin, _) in candidates.items())
-                raise ValueError(f"Konflikt für {kind} {target}: {owners}; Layer ausdrücklich wählen")
+                raise ValueError(f"Conflict for {kind} {target}: {owners}. Select a layer explicitly")
         return result
 
 
 def same_tree_revision(stack, origin):
     previous = stack.revisions.setdefault(origin.identity, origin.commit)
     if previous != origin.commit:
-        raise ValueError(f"Widersprüchliche Revisionen: {origin} und {previous}")
+        raise ValueError(f"Conflicting revisions: {origin} and {previous}")
 
 
 def merge_settings(stack, data, origin):
@@ -490,14 +490,14 @@ def merge_settings(stack, data, origin):
     mux = data.get("multiplexer", stack.multiplexer)
     if (not isinstance(shell, str) or not shell.startswith("/") or posixpath.normpath(shell) != shell
             or any(ord(ch) < 32 for ch in shell)):
-        raise ValueError(f"{origin}: Shell muss ein absoluter Programmpfad sein")
+        raise ValueError(f"{origin}: shell must be an absolute path to an executable")
     if (not isinstance(mux, str) or mux not in ("tmux", "screen")):
-        raise ValueError(f"{origin}: Multiplexer muss tmux oder screen sein")
+        raise ValueError(f"{origin}: multiplexer must be tmux or screen")
     stack.shell, stack.multiplexer = shell, mux
     rules = fields(data.get("conflicts", {}), ("mounts",), str(origin))
     for kind, choices in rules.items():
         if not isinstance(choices, dict) or not all(isinstance(value, str) for value in choices.values()):
-            raise ValueError(f"{origin}: Konfliktauflösung erwartet Ziel und Layer-ID für {kind}")
+            raise ValueError(f"{origin}: conflict resolution requires a target and layer ID for {kind}")
         stack.conflicts[kind].update(choices)
 
 
@@ -508,18 +508,18 @@ def resolve(profile, sources, lock_override=None):
     def visit(node, proposed=None):
         origin = node.origin
         if origin.identity in (item.identity for item in visited):
-            raise ValueError("Profilzyklus: " + " -> ".join(map(str, [*visited, origin])))
+            raise ValueError("Profile cycle: " + " -> ".join(map(str, [*visited, origin])))
         visited.append(origin)
         data = node.data()
         parent, layers = read_refs(data, origin)
         lock = proposed if proposed is not None else read_lock(node)
         external = {name for name, layer in layers if isinstance(layer, Reference)}
         if external != lock["layers"].keys() or bool(parent) != ("parent" in lock):
-            raise ValueError(f"{node.lock}: Lock passt nicht zum Manifest; make update ausführen")
+            raise ValueError(f"{node.lock}: lock does not match the manifest. Run make update")
         if parent:
             pinned = checked_pin(lock["parent"], parent, origin)
             if pinned.identity in (item.identity for item in visited):
-                raise ValueError("Profilzyklus: " + " -> ".join(map(str, [*visited, pinned])))
+                raise ValueError("Profile cycle: " + " -> ".join(map(str, [*visited, pinned])))
             visit(Profile(sources.tree(pinned), pinned))
         stack.profiles.append(origin)
         same_tree_revision(stack, origin)
@@ -534,7 +534,7 @@ def resolve(profile, sources, lock_override=None):
                     manifest = fields(load_mapping(loaded.path),
                                       ("version", "contributes", "shell", "multiplexer"), str(pinned))
                     if manifest.get("version") != 1:
-                        raise ValueError(f"{pinned}: Manifestversion 1 erforderlich")
+                        raise ValueError(f"{pinned}: manifest version 1 required")
                     extra = manifest.get("contributes", {})
                     settings = manifest
                 source_part = contribution(name, loaded, extra)
@@ -549,7 +549,7 @@ def resolve(profile, sources, lock_override=None):
         if "contributes" in data:
             name = data.get("id", str(origin))
             if not isinstance(name, str) or not name:
-                raise ValueError(f"{origin}: ungültige Profil-ID")
+                raise ValueError(f"{origin}: invalid profile ID")
             stack.add(contribution(name, node, data["contributes"]))
         merge_settings(stack, data, origin)
         visited.pop()
@@ -570,15 +570,15 @@ def update(profile, sources, select=None, *, validate=None):
         for name, layer in layers:
             if isinstance(layer, Reference):
                 if name in refs and refs[name] != layer:
-                    raise ValueError(f"{profile.origin}: widersprüchliche Layer-ID {name}")
+                    raise ValueError(f"{profile.origin}: conflicting layer ID {name}")
                 refs[name] = layer
         if select and select not in refs:
-            raise ValueError(f"{profile.origin}: kein direkter externer Layer {select!r}")
+            raise ValueError(f"{profile.origin}: no direct external layer {select!r}")
         if select and previous is None:
-            raise ValueError(f"{profile.origin}: zuerst vollständigen Lock erzeugen")
+            raise ValueError(f"{profile.origin}: generate a complete lock first")
         if select and (set(previous["layers"]) - {select} != set(refs) - {select}
                        or ("parent" in previous) != bool(parent)):
-            raise ValueError(f"{profile.origin}: weitere Referenzen geändert; vollständiges Update erforderlich")
+            raise ValueError(f"{profile.origin}: other references have changed. Run a full update")
         proposed = {"version": 1, "layers": {}}
         if parent:
             proposed["parent"] = previous.get("parent", {}) if select else sources.track(parent)
@@ -597,23 +597,23 @@ def update(profile, sources, select=None, *, validate=None):
         for name, old, pin in changes:
             if old != pin:
                 print(f"{profile.origin}: {name} {pin['source']}#{pin['manifest']}: "
-                      f"{old.get('commit', 'neu')} -> {pin['commit']}")
+                      f"{old.get('commit', 'new')} -> {pin['commit']}")
         return stack
 
 
 def local_selection(root):
     pointer = root / ".local/workspace-path"
     if pointer.parent.is_symlink():
-        raise ValueError(".local darf kein Symlink sein")
+        raise ValueError(".local cannot be a symlink")
     if pointer.is_symlink():
-        raise ValueError(f"Symlink als Profilverweis unzulässig: {pointer}")
+        raise ValueError(f"Symlinks cannot serve as profile pointers: {pointer}")
     if pointer.exists():
         value = pointer.read_text().strip()
         if "\n" in value or not value.startswith(("/", "~/")):
-            raise ValueError(f"{pointer}: absoluten Pfad oder ~/… angeben")
+            raise ValueError(f"{pointer}: specify an absolute path or a path starting with ~/")
         directory = Path(value).expanduser().resolve()
         if not (directory / MANIFEST).is_file():
-            raise ValueError(f"{pointer}: Profil fehlt: {directory / MANIFEST}")
+            raise ValueError(f"{pointer}: missing profile: {directory / MANIFEST}")
         return directory
     directory = root / ".local/workspace"
     return directory.resolve() if (directory / MANIFEST).is_file() else None
@@ -621,7 +621,7 @@ def local_selection(root):
 
 def local_profile(directory):
     if not (directory / MANIFEST).is_file():
-        raise ValueError(f"Profilmanifest fehlt: {directory / MANIFEST}")
+        raise ValueError(f"Missing profile manifest: {directory / MANIFEST}")
     try:
         tree = root_of(directory)
     except ValueError:
@@ -640,4 +640,4 @@ def team_identities(app):
 
 def verify_team_ancestry(stack, app):
     if not any(origin.identity in team_identities(app) for origin in stack.profiles[:-1]):
-        raise ValueError(f"Aktives Profil {stack.profiles[-1]} stammt nicht vom Teamprofil {app / MANIFEST} ab")
+        raise ValueError(f"Active profile {stack.profiles[-1]} does not inherit from the team profile {app / MANIFEST}")

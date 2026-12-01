@@ -1,231 +1,211 @@
 ---
 name: template-update
-description: Aktualisiere ein abgeleitetes Projekt anhand seiner Copier-Metadaten auf ein geprüftes Template-Release, etwa mit $template-update. Unterstützt Wiederaufnahme und gesondert beauftragte Altprojektmigration; nicht für reine Image- oder Paketupdates.
+description: Update a generated project from its recorded Copier baseline to a verified template release with $template-update. Supports interrupted updates and separately requested legacy migrations. Use other workflows for image or package updates alone.
 ---
 
-# Template aktualisieren
+# Update a generated project
 
-Lies die Projektregeln und [Projektanleitung](../../../README.md#updates-und-gemeinsames-release).
-Copier-Metadaten sind die Updatebasis; ein Remote `template` oder gemeinsame
-Git-Abstammung ersetzen sie nicht. Kein Git-Merge des Entwicklungsrepositorys,
-kein `--allow-unrelated-histories` und kein automatischer Legacy-Fallback.
+Read the project rules and the [workspace update guide](../../../docs/workspace.md#updates-and-team-releases).
+Copier metadata establishes the baseline. A remote named `template` or shared Git
+ancestry is insufficient. Never merge the development repository, use
+`--allow-unrelated-histories`, or fall back to a legacy migration automatically.
 
-Ein **Updateauftrag** umfasst die nötigen lokalen Commits und die lokale
-Integration in den Projekt-Hauptbranch. Bei einer Analyse nur lesen. Engere
-Auftragsgrenzen gehen vor. Push, Veröffentlichung, Deployment, Hoständerungen und
-Containerneustart benötigen gesonderte Aufträge/Freigaben. Lokale Zustimmungen,
-`.env`, `openspec/` und `.agent-delivery/` nicht durch Templatevorgaben ersetzen.
-Nicht automatisch stashen, resetten, rebasen oder fremde Änderungen verwerfen;
-keine pauschale `ours`-/`theirs`-Auflösung.
+An update request authorizes the necessary local commits and integration into the
+project's main branch. For analysis, read only. Respect narrower task boundaries.
+Pushing, publishing, deploying, changing the host and restarting containers
+require separate requests or approval. Preserve local approvals, `.env`,
+`openspec/` and `.agent-delivery/`. Do not automatically stash, reset, rebase or
+discard others' work. Resolve conflicts individually.
 
-## 1. Beginn und Releasewahl
+## 1. Select the release
 
-1. Prüfe zuerst, ob bereits ein Update unterbrochen wurde. Dann ausschließlich
-   [Wiederaufnahme](#wiederaufnahme) verwenden. Ohne belegbare Zuordnung anhalten.
-2. Verwende Python >=3.11, Git >=2.27 und **Copier exakt 9.19.1**, auch bei Updates.
-   Installation gemäß Projektanleitung; weder `--trust` noch automatische
-   Tasks/Migrationen/Jinja-Erweiterungen freigeben. Keine Installation mit sudo.
-   `COPIER_PYTHON` bezeichnet den Interpreter mit Copier und dessen Abhängigkeiten.
-   Bei pipx den Pythoninterpreter seiner Copier-Umgebung verwenden; ein auf PATH
-   sichtbares `copier` macht das Modul nicht im System-Python importierbar.
-3. Das lesende [Prüfwerkzeug](scripts/check-update.py) prüft Worktree **und Index**
-   einschließlich ungetrackter Dateien, detached HEAD, laufende Merge-, Rebase-,
-   Cherry-pick-, Revert-, Sequencer- und Bisect-Vorgänge. Dabei anhalten. Es
-   verändert keine Projektdateien oder Git-Refs und klont die Quelle temporär
-   außerhalb des Projekts.
-4. `.copier-answers.yml` muss versioniert und gültig sein: `_src_path`, stabiles
-   `_commit`-Tag, vollständiger `_source_commit` und `project_name`. Kontrolliere
-   die Quelladresse gegen den Auftrag, ohne Zugangsdaten auszugeben. Keine
-   Selbstaktualisierung des Entwicklungsrepositorys. Das alte Tag muss noch auf
-   genau den gespeicherten Commit zeigen. Fehlende, gefälschte, verschobene oder
-   nicht erreichbare Basis: **ohne Änderung stoppen**, gesonderte
-   [Migration](references/migration.md) anbieten, nicht Metadaten erfinden.
-5. Zielbranch aus `origin/HEAD`, sonst eindeutig `main` oder `master` bestimmen;
-   bei Mehrdeutigkeit klären. Explizite Vorgaben prüfen. Originalbranch merken;
-   Featurebranch-Inhalte nicht übernehmen. Seine Metadaten müssen denen des
-   Hauptbranches entsprechen.
-6. Ohne Zielvorgabe wählt das Werkzeug das numerisch neueste stabile
-   `vMAJOR.MINOR.PATCH` auch über Major-Grenzen hinweg. Quelle, Basis und
-   Ziel mit vollständigen Commits vor dem Schreiben berichten. Bei gleichem
-   Quellcommit „bereits aktuell“ melden. Vergleiche bei einem Vertragswechsel
-   `source_interface` und `target_interface` und lies die passende Migration.
+1. Check for an interrupted update first. If one exists, follow [Resume an
+   interrupted update](#resume-an-interrupted-update). Stop if you cannot
+   establish which update the state belongs to.
+2. Use Python 3.11+, Git 2.27+ and **Copier exactly 9.19.1** for updates.
+   Follow the project installation instructions. Do not install with sudo,
+   pass `--trust` or authorize automatic tasks, migrations or Jinja extensions.
+   Set `COPIER_PYTHON` to the interpreter with Copier and its dependencies.
+   For pipx, use the Python interpreter in its Copier environment. A `copier`
+   executable on PATH does not make the module importable in system Python.
+3. The read-only [checker](scripts/check-update.py) examines the worktree and
+   index, including untracked files, detached HEAD and active merge, rebase,
+   cherry-pick, revert, sequencer and bisect operations. Stop for any of
+   these conditions. It clones the source temporarily outside the project and
+   leaves project files and Git refs untouched.
+4. Verify the tracked `.copier-answers.yml` contains `_src_path`, a stable
+   `_commit` tag, full `_source_commit` and `project_name`. Check the source
+   against the request without printing credentials. Exclude self-updates of
+   the development repository. The old tag must still identify the stored
+   commit. For a missing, forged, moved or unreachable baseline, stop before
+   making changes and offer a separate [migration](references/migration.md).
+   Never invent metadata.
+5. Determine the target branch from `origin/HEAD` or an unambiguous `main`
+   or `master`. Verify explicit choices and clarify ambiguity. Record the
+   original branch. Its metadata must match the main branch. Leave feature
+   branch work on that branch.
+6. Without an explicit target, the checker selects the numerically latest
+   stable `vMAJOR.MINOR.PATCH`, including across major versions. Report
+   source, baseline and target with full commits before writing. If the
+   source commits match, report that the project is current. For an interface
+   change, compare `source_interface` with `target_interface` and read the
+   applicable migration instructions.
 
-Beispiel (Werkzeugpfad relativ zu diesem Skill auflösen):
+Resolve the checker path relative to this skill. For example:
 
 ```sh
-COPIER_PYTHON=/pfad/zur/copier-umgebung/bin/python
-"$COPIER_PYTHON" /pfad/zum/skill/scripts/check-update.py plan \
-  --project /pfad/zum/projekt --ref v1.1.0
+COPIER_PYTHON=/path/to/copier-environment/bin/python
+"$COPIER_PYTHON" /path/to/skill/scripts/check-update.py plan \
+  --project /path/to/project --ref v1.1.0
 ```
 
-Die JSON-Ausgabe als Zustandsprotokoll **außerhalb des Worktrees** erhalten,
-z.B. in der Sitzung oder in einem privaten temporären Verzeichnis. Sie enthält
-Projektroot, Original-/Ziel-/Updatebranch, Original- und Projekt-Ausgangscommit, Quelladresse,
-alten Quellcommit und Zielref/-commit. Ergänze vor Ausführung die ausgewählten
-Checks und nach jedem Schritt Phase, HEAD, geänderte Pfade sowie Ergebnisse und
-Blocker. Die Ausgabe ist kein Integrationsnachweis. Keine Secrets oder lokalen
-Freigaben übertragen; keine Zustandsdatei ins Projekt committen.
+Save the JSON state **outside the worktree**, in the session or a private
+temporary directory. Record the project root, original, target and update
+branches, original and base project commits, source address, old source commit
+and target ref and commit. Add the selected checks before execution, and the
+phase, HEAD, changed paths, results and blockers after each step. The plan
+alone provides no evidence of integration. Keep secrets and local approvals
+private. Never commit the state file to the project. Before rendering, save
+a copy of the installed checker outside the worktree for inspection, review
+and recovery until the new state has been verified.
 
-Bewahre vor dem Rendern auch eine Kopie des installierten Prüfscripts
-außerhalb des Worktrees auf. Nutze diese für Inspektion, Review und
-Wiederaufnahme, bis der neue Stand geprüft ist.
+## 2. Render once on a separate branch
 
-## 2. Genau einmal auf separatem Branch rendern
-
-1. Unmittelbar vor Beginn nochmals sauberen Status, unveränderten Hauptbranch
-   und unveränderte Quell-Tags gegen den Plan prüfen (erneuter lesender `plan`
-   mit **dem bereits ausgewählten** `--ref`; Felder vergleichen, kein neues Ziel
-   auswählen). Nur vor dem ersten Render, niemals als Resume verwenden.
-2. `git switch -c <update_branch> <base_commit>` ausführen. Der Plan wählt
-   `chore/template-update` oder einen freien Suffix (bei belegtem `chore`-Namensraum
-   `chore-template-update[-N]`). Vorhandene Branches nie
-   ersetzen. Branch und Phase protokollieren, bevor Copier gestartet wird.
-3. Im Projektroot **einmal** ausführen:
+1. Immediately before starting, repeat the read-only `plan` with the same
+   `--ref`. Compare the fields and verify clean Git state and unchanged main
+   branch and source tags. Use this check only before the first render.
+2. Run `git switch -c <update_branch> <base_commit>`. The plan chooses
+   `chore/template-update` or an unused suffix. If the `chore` namespace is
+   occupied, it uses `chore-template-update[-N]`. Preserve existing branches.
+   Record the branch and phase before starting Copier.
+3. From the project root, run exactly once with the resolved full target commit:
 
    ```sh
    "$COPIER_PYTHON" infra/template-update.py --ref <target_commit>
    ```
 
-   Verwende den aufgelösten vollständigen Zielcommit, keinen beweglichen Branch.
-   Copier übernimmt die tatsächliche Generierung und Zusammenführung; keinen
-   eigenen Kopieralgorithmus und kein `copier recopy` verwenden. Bei Profilen
-   ruft der Updater nach dem Render denselben Team-Resolver wie `make update`
-   auf und aktualisiert ausschließlich den gemeinsamen `workspace.lock`.
-   Exitcode allein
-   beweist keinen Erfolg. Auch bei Fehlern Branch und Teiländerungen erhalten,
-   Phase/Exitcode protokollieren, niemals blind erneut rendern.
-4. `inspect --state /externer/pfad/update.json` ordnet den Zustand zu. Prüfe
-   `.copier-answers.yml` gemeinsam mit dem Diff: Quelle und Antworten unverändert,
-   `_source_commit == target_commit` und `_commit == target_ref` oder ein
-   geprüftes Alias-Tag derselben Major-Version auf genau demselben Commit. Copier kann bei mehreren
-   Tags den von Git bevorzugten Namen speichern. Das Prüfwerkzeug löst bei
-   abweichendem Namen beide Tags erneut auf; fehlende oder verschobene Tags
-   bleiben gesperrt. Ein Alias über Major-Grenzen hinweg sperrt auch bei gleichem
-   Commit die Integration und Wiederaufnahme: Sonst würde das nächste automatische
-   Update der falschen Major-Linie folgen. Dafür ist ein Release mit eindeutigem
-   Major-Tag auf eigenem Commit erforderlich. Diagnosebranch erhalten, keinen
-   zweiten Render starten. Metadaten nicht von Hand umschreiben. Bei anderen Abweichungen
-   anhalten. Projektbesessene Erweiterungen und lokale Zustimmungen pfadweise
-   kontrollieren; unklare fachliche Konflikte mit dem Nutzer klären.
+   Copier renders and merges the update. Do not substitute a moving branch,
+   custom file copier or `copier recopy`. After rendering a profile project,
+   the updater runs the same team resolver as `make update` and refreshes the
+   shared `workspace.lock` only. Record the phase and exit code. Even on
+   failure, preserve the branch and partial changes for inspection. Never
+   rerender blindly.
+4. Run `inspect --state /external/path/update.json`. Read the diff and
+   `.copier-answers.yml` together. The source and answers must be unchanged,
+   `_source_commit == target_commit`, and `_commit` must match `target_ref` or
+   a verified alias tag in the same major version on the same commit. With
+   multiple tags, Copier may store Git's preferred name. The checker resolves
+   both tags again if they differ. Missing or moved tags block integration.
+   A cross-major alias blocks integration and recovery even on the same commit,
+   because a subsequent automatic update could track the wrong major release.
+   Select a release with a unique major tag on its own commit. Preserve the
+   diagnostic branch, do not render again or manually edit metadata. Stop for
+   other discrepancies. Review project-owned extensions and local approvals
+   path by path. Clarify unresolved project decisions with the user.
 
-## 3. Konflikte, Checks und lokale Integration
+## 3. Review, test and integrate locally
 
-1. Prüfe `git ls-files --unmerged`, Inline-Konfliktmarker (Worktree **und Index**,
-   auch bei bereits im Worktree gelösten, noch gestagten Konflikten)
-   und `.rej`-Dateien. `review --state /externer/pfad/update.json` bündelt
-   dies mit `git diff --check` und `git diff --cached --check`. Zusätzlich
-   ignorierte Konfliktartefakte mit `git status --ignored --short` prüfen: sie
-   dürfen nicht durch `.gitignore` verborgen bleiben. Echte Marker auflösen;
-   eine alleinstehende `=======`-Zeile (etwa eine RST-Überschrift) ist kein
-   Konfliktbeleg. Öffnende, schließende und Diff3-Basismarker bleiben auch in
-   unvollständigen Blöcken verdächtig. Literale Marker in Daten vollständig
-   fachlich prüfen. Nur für diesen belegten Inhalt im externen Protokoll
-   `literal_marker_reviews` ergänzen, etwa:
+1. Inspect `git ls-files --unmerged`, inline conflict markers in both worktree
+   and index, and rejected patches (`.rej`). A worktree resolution can leave a
+   staged conflict. Run `review --state /external/path/update.json` for these
+   checks and both `git diff --check` and `git diff --cached --check`. Inspect
+   ignored artifacts with `git status --ignored --short`. Resolve genuine
+   conflicts. A standalone `=======` may be an RST underline. Opening, closing
+   and diff3 base markers are suspicious even in incomplete blocks. Review
+   intentional literal markers in context and add evidence for the exact
+   reviewed content to the external record. For example:
 
    ```json
-   {"literal_marker_reviews": [{"path": "docs/merge-example.txt", "sha256": "<SHA-256 des vollständigen Dateiinhalts>", "reason": "Fachlich geprüftes Lehrbeispiel mit absichtlichen Markern."}]}
+   {"literal_marker_reviews": [{"path": "docs/merge-example.txt", "sha256": "<SHA-256 of the entire file>", "reason": "Reviewed teaching example containing intentional markers."}]}
    ```
 
-   `path` ist der exakte relative Git-Pfad, `sha256` der vollständige 64-stellige
-   Hexdigest in Kleinbuchstaben (z.B. mit `sha256sum` ermitteln). Der Beleg gilt nur für diesen
-   Inhalt; Änderungen verlangen erneute fachliche Prüfung. Unterschiedliche
-   Markerfassungen in Index und Worktree bleiben gesperrt. Veraltete, ungenutzte
-   oder unbegründete Belege werden abgelehnt. Ein Beleg hebt weder unmerged
-   Indexeinträge noch `.rej` oder Whitespacefehler auf. Die ergänzende
-   Markerprüfung ersetzt ausschließlich Git-Diagnosen `leftover conflict marker`,
-   da Git damit auch neue RST-Unterstreichungen beanstandet; andere
-   `diff --check`-Fehler bleiben Sperren.
-   Bei Konflikten bleibt der Hauptbranch unverändert; Lösungen und lokale
-   Zustimmungen erhalten. Nur geprüfte betroffene Pfade gezielt mit `git add`
-   aufnehmen, kein pauschales `git add .`.
-2. Gesamtdiff einschließlich gestagter, ungetrackter und gelöschter Dateien gegen
-   `base_commit` lesen. Projektspezifische Prüfungen aus README, AGENTS.md,
-   `project.mk` und geänderten Komponenten auswählen, **vorher benennen** und
-   ausführen. Keine festen Entwicklungstests dieser Vorlage in jedem Projekt
-   voraussetzen. Beispielsweise Compose-Konfiguration bei Composeänderungen und
-   vorhandene Anwendungstests bei betroffenen Erweiterungen. Privilegierte
-   Host-/Laufzeitchecks brauchen passende Freigabe. Fehlende Checks, bestehende
-   Fehler und neue Fehler getrennt berichten. Nicht ausführbare erforderliche
-   Prüfungen blockieren die Integration; Erfolg nicht behaupten.
-3. Bei fehlgeschlagenen Checks auf dem Updatebranch bleiben, Ursache im Umfang
-   beheben oder Blocker melden. Nach Änderungen relevante Checks erneut ausführen.
-   Ergebnisse an den geprüften Diff/HEAD binden. `review` prüft Git/Metadaten,
-   **führt keine Projektchecks aus und erteilt keine Integrationsfreigabe**.
-4. Erst nach konfliktfreiem Review und erfolgreichen erforderlichen Checks mit
-   englischem Conventional Commit committen, z.B.
-   `chore(template): update to v1.1.0`. Hooks nicht umgehen. Bei Hookänderungen
-   oder Commitfehlern stoppen, Diff und relevante Checks neu prüfen. Sauberen
-   Worktree/Index und Zielmetadaten im Commit verifizieren.
-5. Noch auf dem Updatebranch `review` wiederholen und prüfen, dass der Hauptbranch
-   unverändert auf `base_commit` steht. Andernfalls gemäß Wiederaufnahme stoppen.
-   Den vollständigen **geprüften Projekt-Updatecommit** als `integration_commit`
-   im externen Zustandsprotokoll speichern, bevor der Branch gewechselt wird
-   (nicht mit `target_commit`, dem Template-Quellcommit, verwechseln).
-   Danach `git switch <target_branch>` und `git merge --ff-only <update_branch>`.
-   Bei Fehlern Branch erhalten, keinen erzwungenen Reset/Merge versuchen.
-6. Auf dem Hauptbranch `inspect` und `review` mit demselben Protokoll ausführen.
-   Sie melden `phase: integrated` nur, wenn der Hauptbranch **genau** auf
-   `integration_commit` steht, dieser vom Ausgangscommit abstammt, Metadaten dem
-   geprüften Ziel entsprechen und Git sauber ist. Ein noch existierender
-   Updatebranch muss denselben Commit bezeichnen. Weitere ungeprüfte Commits
-   sperren den Abschluss. Nach bestätigtem Erfolg den
-   selbst angelegten Updatebranch noch auf dem Hauptbranch mit `git branch -d`
-   löschen. Dann zum ursprünglichen Branch zurückkehren, falls abweichend;
-   diesen nicht automatisch integrieren. Berichte Release/Quellcommit,
-   Zielbranch/Integrationscommit, Checks,
-   gegebenenfalls Hostschritte. Kein Push, Neustart oder Deployment.
+   Use the exact relative Git path and full 64-character lowercase hex digest
+   (for example from `sha256sum`). A changed file requires a new review.
+   Different marker contents in the index and worktree remain blocked, as do
+   stale, unused or unsubstantiated records. Evidence cannot exempt unmerged
+   entries, rejected patches or whitespace errors. The marker check supersedes
+   only Git's `leftover conflict marker` diagnostic, which can flag RST
+   underlines. All other diff errors still block integration. Leave the main
+   branch at the base commit while resolving conflicts. Preserve solutions
+   and local approvals. Stage reviewed paths individually with `git add`.
+2. Read the entire diff against `base_commit`, including staged, untracked and
+   deleted files. Select project checks from the README, AGENTS.md,
+   `project.mk` and changed components. State them before running them.
+   For example, check Compose configuration after a Compose change and run
+   relevant application tests. Derivative projects may use other tests than
+   the template. Obtain applicable approval for privileged host/runtime checks.
+   Report missing checks, existing failures and new failures separately.
+   A required check that cannot run blocks integration.
+3. After a failing check, stay on the update branch. Fix the issue within scope
+   or report the blocker. Rerun affected checks after edits and record the
+   associated diff or HEAD. The checker reviews Git state and metadata. Project
+   checks and authorization to integrate remain separate responsibilities.
+4. After conflicts are resolved and required checks pass, create an English
+   Conventional Commit such as `chore(template): update to v1.1.0`. Run the
+   hooks. If a hook changes files or the commit fails, stop and recheck the diff
+   and affected checks. Verify the committed target metadata and clean status.
+5. Repeat `review` on the update branch. Verify the main branch still identifies
+   `base_commit`. Otherwise follow the recovery instructions. Save the full
+   **reviewed project update commit** as `integration_commit` before switching.
+   `target_commit` identifies the template source commit. Run
+   `git switch <target_branch>` and `git merge --ff-only <update_branch>`.
+   On failure preserve the branch without a forced reset or merge.
+6. Run `inspect` and `review` on the main branch using the same state file.
+   They report `phase: integrated` only if the main branch is exactly at
+   `integration_commit`, descends from the base, has the verified metadata and
+   has clean Git state. An existing update branch must point at that commit.
+   Additional unreviewed commits block completion. After verified integration,
+   delete the branch you created with `git branch -d` while on the main branch.
+   Return to the original branch if different, keeping its independent content.
+   Report release, source commit, target branch, integration commit, checks and
+   remaining host steps. Leave pushing, restarting or deploying to a separate
+   request.
 
-## Wiederaufnahme
+## Resume an interrupted update
 
-Ein Branchname allein beweist keinen eigenen Updatevorgang. Vor einer Fortsetzung
-bisheriges Zustandsprotokoll und Diff lesen; fehlende Zuordnung gezielt klären.
-Weder neue Releasewahl, zweiter Branch, erneutes `copier update` noch
-unkontrolliertes Rendern. `inspect --state ...` zuerst ausführen und mit
-protokollierter Phase/HEAD/Pfaden abgleichen. Fremde Änderungen nicht vereinnahmen.
+Use the prior state record and diff to identify the update. A branch name
+alone is insufficient. First run `inspect --state ...` and compare the phase,
+HEAD and paths with the record. Clarify missing evidence. Keep others'
+changes intact. Do not select a new release, create a second branch or repeat
+`copier update`.
 
-| Unterbrechung | Zulässige Fortsetzung |
+| Interruption | Recovery |
 | --- | --- |
-| Konflikt, HEAD noch Ausgangscommit | Auf belegtem Updatebranch Lösungen erhalten, übrige Konflikte klären; dann Abschnitt 3. |
-| Prüfung fehlgeschlagen, Änderungen noch uncommitted | Dieselben Änderungen reparieren und betroffene Checks wiederholen; nicht neu rendern. |
-| Updatecommit vorhanden | Abstammung vom Ausgangscommit, sämtliche Zwischencommits/Diffs und sauberen Status prüfen; Checks an diesen Stand binden, dann Integrationsprüfung. |
-| Copier erfolgreich, nur Profilauflösung fehlgeschlagen | Auf dem belegten Updatebranch Zielmetadaten, Exitcode und Ausgabe prüfen. Nach Wiederherstellung der gemeinsamen Quellen `refresh-profile-lock --state …` mit der vor dem Render gesicherten Kopie von `check-update.py` ausführen. Danach Review und Projektchecks fortsetzen. |
-| Copier fehlgeschlagen, Metadaten noch Basis oder partieller Render | Zustand und Fehlermeldung prüfen. `review` sperrt fehlende Zielmetadaten. Nur belegbar vollständige Änderungen weiterprüfen; bei Unklarheit stoppen. |
-| Hauptbranch inzwischen verändert | Anhalten, Updatebranch/Lösungen behalten. Beide Stände berichten; Integration an den neuen Hauptbranch benötigt einen neu abgestimmten Plan und erneute Checks, keinen automatischen Rebase/Reset oder zweiten Render. |
-| Fast-forward bereits gelungen, Abschluss unterbrochen | Derselbe `inspect`-/`review`-Einstieg unterstützt den Zielbranch und den bereits wiederhergestellten Originalbranch. Voraussetzung: zuvor gespeicherter `integration_commit`, Hauptbranch genau auf diesem Commit, Abstammung von `base_commit`, Zielmetadaten, sauberer Status und unveränderter separater Originalbranch. Geprüft wird der integrierte Baum, auch wenn der Originalbranch noch alte Metadaten hat. Ein noch vorhandener Updatebranch muss auf denselben Commit zeigen; ein bereits gelöschter Branch ist zulässig. Bei `phase: integrated` nur noch eigenen Updatebranch auf dem Hauptbranch löschen, sofern vorhanden, Originalbranch wiederherstellen und berichten. Fehlender Beleg, weitere Commits oder Mehrdeutigkeit: stoppen, kein Render und keine neue Branchanlage. |
+| Conflicts, HEAD still at base commit | Preserve resolutions on the recorded update branch. Resolve outstanding conflicts, then return to section 3. |
+| Check failed before commit | Repair the current changes and repeat affected checks. |
+| Update commit exists | Verify ancestry, all intermediate commits and diffs, and clean status. Bind checks to that commit, then check integration. |
+| Copier succeeded, profile resolution failed | On the recorded update branch check target metadata, exit code and output. Restore access to the shared sources, run `refresh-profile-lock --state …` using the saved checker, then continue review and project checks. |
+| Copier failed, metadata still at baseline or render partial | Inspect state and diagnostics. Missing target metadata blocks review. Continue only with demonstrably complete changes. |
+| Main branch changed | Stop and preserve the update branch and its resolutions. Report both states. Agree on a new plan and repeat checks before integrating with the changed branch. Avoid an automatic rebase, reset or second render. |
+| Fast-forward succeeded, cleanup interrupted | Use the same `inspect` and `review` on the target or restored original branch. Require a recorded `integration_commit`, main branch at that exact descendant of `base_commit`, target metadata, clean state and an unchanged separate original branch. The checker inspects the integrated tree even if the original branch has older metadata. An existing update branch must identify the same commit. If already deleted, leave it deleted. After `phase: integrated`, delete any remaining update branch you created from the main branch, return to the original branch and report. If evidence is missing, commits have advanced or state is ambiguous, stop. |
 
-Der Befehl zur Lock-Wiederaufnahme verwendet den Resolver aus dem
-protokollierten Ausgangscommit. Er prüft Updatebranch, Zielmetadaten und
-den unveränderten Lock vor dem Schreiben.
+Lock recovery uses the resolver from the recorded base commit. It verifies the
+update branch, target metadata and unchanged lock before writing:
 
 ```sh
-"$COPIER_PYTHON" /pfad/zur/gesicherten/check-update.py refresh-profile-lock \
-  --state /pfad/zum/update.json
+"$COPIER_PYTHON" /path/to/saved/check-update.py refresh-profile-lock \
+  --state /path/to/update.json
 ```
 
-Bei **jeder** Unterbrechung nennen: Updatebranch, Zielbranch, Originalbranch,
-Projekt-Ausgangscommit, Quelladresse, ursprünglicher Quellcommit, Zielref und
-Zielcommit, aktuelle Phase/HEAD, Konflikte, Checks und konkreter nächster Schritt.
-Nicht integrierte Branches zur Diagnose erhalten. Bereits integrierte Änderungen
-bei Bedarf nur durch gesondert geprüften Revert rückgängig machen.
+For every interruption report update, target and original branches, project
+base commit, source address, old source commit, target ref and commit, current
+phase and HEAD, conflicts, checks and next step. Retain unintegrated branches
+for diagnosis. To undo an integrated change, use a separately reviewed revert.
 
-## Gesonderte Altprojektmigration
+## Legacy projects and interface changes
 
-Ohne gültige Copier-Basis keinen Updateversuch starten. Nur bei ausdrücklichem
-Migrationsauftrag [Migrationsablauf](references/migration.md) lesen und ausführen.
-Ein Updateauftrag allein autorisiert weder Migration noch erfundene Metadaten.
+If a valid Copier baseline is missing, stop before updating. A separate explicit
+migration request is required for the [legacy migration](references/migration.md).
 
-## Projektdateien und Vertragswechsel
+`infra/template-update.py` uses Copier exclusions to protect project Compose
+files, Dockerfile, profile manifest, lock and owned or imported files.
+After a successful render it resolves the team manifest's references.
+For profile-only refreshes use `make update` or `make update SCOPE=local`.
+Interface 3 requires a project generated with that interface. Copier updates
+`.devenv/`, the Makefile, the VS Code adapter and template skills, among
+other files.
 
-`infra/template-update.py` schützt Compose, Dockerfile, Profilmanifest und
-Lock sowie eigene/importierte Dateien mit Copier-Excludes. Der Updater löst
-Profilreferenzen nach erfolgreichem Copier-Render aus dem Teammanifest auf.
-Für reine Profilupdates gelten `make update` und `make update SCOPE=local`.
-Schnittstelle 3 setzt ein damit erzeugtes Projekt voraus. Copier aktualisiert unter anderem `.devenv/`,
-Makefile, VS-Code-Adapter und die Template-Skills.
-
-Beim Wechsel von Schnittstelle 1 auf 2 nach dem Copier-Render auf dem
-Updatebranch [den Laufzeitvertrag übertragen](references/compose-migration.md).
-Prüfe anschließend `make config`, den Diff und die Projektkonfiguration.
-Verifiziere auch bei einem unveränderten Dockerfile den neuen Laufzeitvertrag
-mit `make build` und `make up` im isolierten Testprojekt. Der Hauptbranch
-bleibt bis zur erfolgreichen Prüfung auf seinem Ausgangscommit.
+When moving from interface 1 to 2, apply the [runtime migration](references/compose-migration.md)
+after rendering on the update branch. Review `make config`, the diff and the
+project configuration. Even with an unchanged Dockerfile, verify `make build`
+and `make up` in an isolated test project before integrating into the main branch.

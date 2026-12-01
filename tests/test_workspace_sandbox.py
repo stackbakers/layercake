@@ -109,7 +109,7 @@ class WorkspaceSandboxTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "rootful Docker"):
                 sandbox.select("docker", local)
             loaded.return_value = False
-            with self.assertRaisesRegex(ValueError, "Enforce-Modus laden"):
+            with self.assertRaisesRegex(ValueError, "in enforce mode"):
                 sandbox.select("docker", local)
 
     def test_validates_workspace_security_and_preserves_existing_harmless_options(self):
@@ -133,7 +133,7 @@ class WorkspaceSandboxTests(unittest.TestCase):
         self.assertEqual(sandbox.scoped_masks(defaults), {
             "MaskedPaths": defaults["MaskedPaths"][1:], "ReadonlyPaths": ["/other", "/proc-elsewhere"],
         })
-        with self.assertRaisesRegex(ValueError, "außerhalb"):
+        with self.assertRaisesRegex(ValueError, "outside"):
             sandbox.scoped_masks(defaults | {"MaskedPaths": ["/proc/kcore"]})
 
     def test_adapter_scopes_parallel_creates_and_keeps_other_http_traffic_intact(self):

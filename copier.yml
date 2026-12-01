@@ -26,10 +26,10 @@ _exclude:
 
 project_name:
   type: str
-  help: "Compose-Projektname: Kleinbuchstaben, Ziffern, _ und -; Beginn mit Buchstabe oder Ziffer."
+  help: "Compose project name. Use lowercase letters, digits, underscores, and hyphens. Start with a letter or digit."
   validator: >-
     {% if not (project_name | regex_search('^[a-z0-9][a-z0-9_-]*$')) or '\n' in project_name %}
-    Ungültiger Projektname: erwartet [a-z0-9][a-z0-9_-]*, ohne Pfadtrenner oder Leerzeichen.
+    Invalid project name. Use [a-z0-9][a-z0-9_-]* without path separators or spaces.
     {% endif %}
 
 _skip_if_exists:

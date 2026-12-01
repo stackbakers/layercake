@@ -174,14 +174,14 @@ class CopierReleaseTests(unittest.TestCase):
                      'a b', 'a\nb', 'abc\n', 'app.name', 'ä', 'a\x00b'):
             with self.subTest(name=repr(name)):
                 output = self.case / 'new'
-                with self.assertRaisesRegex(ValueError, 'Ungültiger Projektname'):
+                with self.assertRaisesRegex(ValueError, 'Invalid project name'):
                     self.copy(output, name=name)
                 self.assertFalse(output.exists())
                 existing = self.case / 'existing'
                 existing.mkdir(exist_ok=True)
                 (existing / 'local.txt').write_text('keep\n')
                 before = contents(existing)
-                with self.assertRaisesRegex(ValueError, 'Ungültiger Projektname'):
+                with self.assertRaisesRegex(ValueError, 'Invalid project name'):
                     self.copy(existing, name=name)
                 self.assertEqual(contents(existing), before)
 
@@ -189,17 +189,17 @@ class CopierReleaseTests(unittest.TestCase):
         output = self.case / 'new'
         for installed in ('9.19.0', '9.20.0', '10.0.0'):
             with self.subTest(version=installed), patch.object(release, 'version', return_value=installed):
-                with self.assertRaisesRegex(ValueError, 'Nicht unterstützte Copier-Version'):
+                with self.assertRaisesRegex(ValueError, 'Unsupported Copier version'):
                     self.generate(output)
                 self.assertFalse(output.exists())
         with patch.object(release, 'version', side_effect=release.PackageNotFoundError):
-            with self.assertRaisesRegex(ValueError, 'fehlt'):
+            with self.assertRaisesRegex(ValueError, 'missing'):
                 self.generate(output)
         for ref in ('HEAD', 'main', 'v1', 'v01.0.0', 'v1.0.0-rc1', 'v1.0.0\n'):
-            with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, 'Release explizit'):
+            with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, 'Select an explicit'):
                 self.generate(output, ref=ref)
         for name in ('a/b', 'a\\b', '', 'Bad'):
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'Ungültiger Projektname'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'Invalid project name'):
                 self.generate(output, name=name)
         self.assertFalse(output.exists())
         self.assertEqual(list(self.case.iterdir()), [])
@@ -232,7 +232,7 @@ class CopierReleaseTests(unittest.TestCase):
         (output / 'local.txt').write_text('preserve\n')
         before = contents(output)
         for command in ('generate', 'release'):
-            with self.assertRaisesRegex(ValueError, 'nicht leer'):
+            with self.assertRaisesRegex(ValueError, 'not empty'):
                 release.create_output(command, str(self.source), 'v1.0.0', 'sample', output)
             self.assertEqual(contents(output), before)
 
@@ -280,7 +280,7 @@ class CopierReleaseTests(unittest.TestCase):
         inventory = release.tree_inventory(project)
         release.write_archive(project, archive, inventory)
         (project / 'infra/fixture/update.txt').write_text('changed\n')
-        with self.assertRaisesRegex(ValueError, 'entspricht nicht'):
+        with self.assertRaisesRegex(ValueError, 'does not match'):
             release.verify_archive(archive, release.tree_inventory(project))
 
     def test_two_releases_clean_update_and_repeat_are_clean(self):
@@ -352,6 +352,8 @@ class CopierReleaseTests(unittest.TestCase):
         with tarfile.open(bundle / 'sample-project-v1.0.0.tar.gz') as tar:
             tar.extractall(output, filter='data')
         self.assertFalse((output / '.git').exists())
+        for notice in ('LICENSE', 'DISCLAIMER.md'):
+            self.assertEqual((output / notice).read_bytes(), (REPO / notice).read_bytes())
         self.initialize_project(output)
         (output / 'infra/fixture/keep.txt').write_text('archive user adjustment\n')
         commit(output, 'Customize archive project')
@@ -365,10 +367,10 @@ class CopierReleaseTests(unittest.TestCase):
                    '--source', str(self.source), '--project-name', '../bad', '--output', str(output)]
         result = subprocess.run(command, text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Ungültiger Projektname', result.stderr)
+        self.assertIn('Invalid project name', result.stderr)
         result = subprocess.run([*command, '--ref', 'v1.0.0'], text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Ungültiger Projektname', result.stderr)
+        self.assertIn('Invalid project name', result.stderr)
         self.assertFalse(output.exists())
         command[command.index('../bad')] = 'cli-project'
         result = subprocess.run(command, text=True, capture_output=True)

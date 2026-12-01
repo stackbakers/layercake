@@ -2,41 +2,51 @@
 
 ## Purpose
 
-Projekte können Werkzeuge und persönliche Erweiterungen mit den üblichen Docker-Werkzeugen selbst zusammenstellen.
+Projects can assemble tools and personal extensions using standard Docker tooling.
 
 ## ADDED Requirements
 
-### Requirement: Eigenständige Grundumgebung
-Ein neu erzeugtes Projekt muss mit Debian oder Alpine allein aus seinem Checkout starten können (MUST).
+### Requirement: Standalone base environment
 
-#### Scenario: Erster Start
-- **WHEN** das Projekt ohne benachbarte Quellrepos und mit leerem Home gebaut wird
-- **THEN** stehen Grundwerkzeuge und OpenSpec bereit. Es wurde kein AI-Agent vorausgewählt.
+A newly generated Debian or Alpine project MUST start from its checkout alone.
 
-### Requirement: Freie Erweiterungen
-Compose und Dockerfile müssen beliebige kompatible Agenten, Projektlaufzeiten, OS- und Benutzerpakete sowie zusätzliche Dockerfiles unterstützen (MUST).
+#### Scenario: First start
 
-#### Scenario: Persönliches Dockerfile
-- **WHEN** das Projekt eine externe Dotfile-Stufe mit eigenen Abhängigkeiten einbindet
-- **THEN** stehen deren Tools und Initialisierung dem Projektbenutzer zur Verfügung. Das Projekt wählt das Dotfile-Verfahren selbst.
+- **WHEN** the project builds without neighboring source repositories and with an empty home
+- **THEN** base tools and OpenSpec are available. No AI agent is preselected.
 
-### Requirement: Aktuelle Agenten
-Ein ausdrücklich aktualisierender Rebuild muss für unversioniert ausgewählte Agenten das aktuelle stabile Release beziehen (MUST).
+### Requirement: Extensibility
 
-#### Scenario: Neue Veröffentlichung
-- **WHEN** nach einem erfolgreichen Build eine neue stabile Agent-Version erscheint
-- **THEN** installiert `make rebuild` diese Version trotz vorhandener Build-Schicht. Ein gewöhnlicher Start löst kein Template-Update der Tools aus.
+Compose and the Dockerfile MUST support any compatible agents, project runtimes, OS and user packages, and additional Dockerfiles.
 
-### Requirement: OpenSpec-Integration
-OpenSpec muss die Workflows für die im Projekt konfigurierten unterstützten Agenten erzeugen und aktualisieren (MUST).
+#### Scenario: Personal Dockerfile
 
-#### Scenario: Agenten einrichten
-- **WHEN** der Benutzer die Einrichtung für ausgewählte Agent-IDs ausführt
-- **THEN** sind Explore, Propose, Apply, Verify und Archive über deren vorgesehene Adapter verfügbar. Bei leerer Auswahl entstehen keine Adapter.
+- **WHEN** the project includes an external dotfile stage with its own dependencies
+- **THEN** its tools and initialization are available to the project user. The project chooses its own dotfile mechanism.
 
-### Requirement: Skill-Zuordnung
-Das Template muss provision-vm mit seinen Voraussetzungen und template-update ausliefern (MUST).
+### Requirement: Current agents
 
-#### Scenario: VM-Vorschau
-- **WHEN** ein Benutzer provision-vm im erzeugten Projekt mit --dry-run aufruft
-- **THEN** erhält er die VM-Konfiguration ohne VM-Start. Commit, Delegate-Change und dessen Telegram-Konfiguration bezieht er bei Bedarf separat.
+An explicitly updating rebuild MUST obtain the current stable release of any agent selected without a version.
+
+#### Scenario: New release
+
+- **WHEN** a new stable agent version appears after a successful build
+- **THEN** `make rebuild` installs that version despite the existing build layer. Ordinary startup does not trigger a template update of the tools.
+
+### Requirement: OpenSpec integration
+
+OpenSpec MUST generate and update workflows for the supported agents configured in the project.
+
+#### Scenario: Set up agents
+
+- **WHEN** the user runs setup for selected agent IDs
+- **THEN** Explore, Propose, Apply, Verify and Archive are available through the designated adapters. An empty selection produces no adapters.
+
+### Requirement: Bundled skills
+
+The template MUST ship provision-vm with its prerequisites and template-update.
+
+#### Scenario: VM preview
+
+- **WHEN** a user invokes provision-vm with `--dry-run` in the generated project
+- **THEN** they receive the VM configuration without starting a VM. They can obtain commit, delegate-change and its Telegram configuration separately if needed.

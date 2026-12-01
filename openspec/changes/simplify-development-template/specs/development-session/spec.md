@@ -2,53 +2,66 @@
 
 ## Purpose
 
-Entwickler können dieselbe persistente Arbeitsumgebung vom Terminal oder vom Editor aus verwenden.
+Developers can use the same persistent environment from the terminal or editor.
 
 ## ADDED Requirements
 
-### Requirement: Terminaleinstieg
-Beide Basisvarianten müssen eine konfigurierbare Shell, Git, sudo und tmux bereitstellen (MUST).
+### Requirement: Terminal entry
 
-#### Scenario: Erneut verbinden
-- **WHEN** ein Benutzer nach dem Trennen erneut `make` oder `make tmux` aufruft
-- **THEN** öffnet sich die vorhandene Sitzung. `make shell` startet die gewählte Shell direkt.
+Both base variants MUST provide a configurable shell, Git, sudo and tmux.
 
-### Requirement: Host-Anbindung
-Der Container muss einen verfügbaren SSH-Agenten und ein verfügbares lokales X11-Display automatisch anbinden (MUST).
+#### Scenario: Reconnect
 
-#### Scenario: Angebundenen SSH-Agenten verwenden
-- **WHEN** ein Benutzer mit gültigem `SSH_AUTH_SOCK` eine Sitzung öffnet
-- **THEN** liefert `ssh-add -l` die Identitäten des angebundenen Agenten.
+- **WHEN** a user runs `make` or `make tmux` again after detaching
+- **THEN** the existing session opens. `make shell` starts the selected shell directly.
 
-#### Scenario: X11-Anwendung starten
-- **WHEN** ein Benutzer eine Sitzung mit lokalem X11-Display, Socket und lesbarem Xauthority-Cookie öffnet
-- **THEN** können Anwendungen im Container das Host-Display verwenden.
+### Requirement: Host integration
 
-#### Scenario: X11-Anwendung über SSH mit Hostnetz starten
-- **WHEN** ein Benutzer aus einer SSH-Sitzung mit Loopback-Display und passendem Cookie `make tmux` oder `make shell` für einen Dienst mit Linux-Hostnetz verwendet
-- **THEN** erhält der Einstieg den ursprünglichen DISPLAY-Wert und das Cookie für den direkten Zugriff auf den SSH-Listener. Das Cookie liegt in einer privaten Datei pro Display auf einem flüchtigen Dateisystem im Container.
+The container MUST automatically connect an available SSH agent and local X11 display.
 
-#### Scenario: VS Code über SSH öffnen
-- **WHEN** ein Benutzer aus einer SSH-Sitzung mit Loopback-Display das Projekt in VS Code öffnet oder den Container neu erstellt
-- **THEN** startet die konfigurierte Shell. Das Template übernimmt das SSH-Display und dessen Cookie ausschließlich beim Terminaleinstieg über Make. Die Compose-Konfiguration ist unabhängig vom SSH-Display.
+#### Scenario: Use a forwarded SSH agent
 
-### Requirement: Zwischenablage im Terminal
-tmux muss kopierten Text per OSC 52 für kompatible Terminalclients bereitstellen (MUST).
+- **WHEN** a user opens a session with a valid `SSH_AUTH_SOCK`
+- **THEN** `ssh-add -l` lists the forwarded agent's identities.
 
-#### Scenario: Lokal oder über SSH kopieren und einfügen
-- **WHEN** ein Benutzer mit einem OSC-52-fähigen Terminal eine tmux-Sitzung verwendet
-- **THEN** kopiert die Textauswahl des Panes in die lokale Zwischenablage. Die Einfügefunktion des Terminals sendet Clipboard-Text an das aktive Pane. Das funktioniert auch ohne verfügbares X11-Display.
+#### Scenario: Start an X11 application
 
-### Requirement: Headless-Betrieb
-Die Umgebung muss ohne lokalen X11-Socket und ohne SSH-Agenten startbar sein (MUST).
+- **WHEN** a user opens a session with a local X11 display, socket and readable Xauthority cookie
+- **THEN** applications in the container can use the host display.
 
-#### Scenario: Host ohne Display
-- **WHEN** das Projekt auf einem Host ohne verfügbares X11-Display startet
-- **THEN** sind Terminal und tmux nutzbar.
+#### Scenario: Start an X11 application over SSH with host networking
 
-### Requirement: Persistentes Home
-Terminal und VS Code müssen denselben Service, Benutzer, Workspace und dasselbe projektbezogene Home verwenden (MUST).
+- **WHEN** a user runs `make tmux` or `make shell` from an SSH session with a loopback display and matching cookie for a service using Linux host networking
+- **THEN** the entry point receives the original DISPLAY value and cookie for direct access to the SSH listener. The container stores the cookie in a private, per-display file on an ephemeral filesystem.
 
-#### Scenario: Container ersetzen
-- **WHEN** der Benutzer seine tmux-Konfiguration bearbeitet und den Container neu erzeugt
-- **THEN** findet er die bearbeitete Datei und seine vorhandenen Projekt-Logins auch beim Einstieg über VS Code wieder.
+#### Scenario: Open VS Code over SSH
+
+- **WHEN** a user opens the project in VS Code from an SSH session with a loopback display or recreates the container
+- **THEN** the configured shell starts. The template forwards the SSH display and cookie only when entering a terminal through Make. The Compose configuration is independent of the SSH display.
+
+### Requirement: Terminal clipboard
+
+tmux MUST send copied text to compatible terminal clients via OSC 52.
+
+#### Scenario: Copy and paste locally or over SSH
+
+- **WHEN** a user opens a tmux session in a terminal that supports OSC 52
+- **THEN** copying selected pane text sends it to the local clipboard. The terminal's paste function sends clipboard text to the active pane. This works even without an X11 display.
+
+### Requirement: Headless operation
+
+The environment MUST start without a local X11 socket or SSH agent.
+
+#### Scenario: Host without a display
+
+- **WHEN** the project starts on a host without an available X11 display
+- **THEN** the terminal and tmux are usable.
+
+### Requirement: Persistent home
+
+The terminal and VS Code MUST use the same service, user, workspace and project-specific home.
+
+#### Scenario: Replace the container
+
+- **WHEN** the user edits their tmux configuration and recreates the container
+- **THEN** they find the edited file and their existing project logins when entering through VS Code.

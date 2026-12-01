@@ -35,9 +35,9 @@ def check_version():
     try:
         installed = version('copier')
     except PackageNotFoundError as exc:
-        raise ValueError(f'Copier {COPIER_VERSION} fehlt; requirements-dev.txt installieren.') from exc
+        raise ValueError(f'Copier {COPIER_VERSION} is missing. Install requirements-dev.txt.') from exc
     if installed != COPIER_VERSION:
-        raise ValueError(f'Nicht unterstützte Copier-Version {installed}; benötigt {COPIER_VERSION}.')
+        raise ValueError(f'Unsupported Copier version {installed}. Version {COPIER_VERSION} is required.')
 
 
 def source_location(source):
@@ -46,21 +46,21 @@ def source_location(source):
 
 def validate_destination(destination):
     if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
-        raise ValueError(f'Ziel ist kein reguläres Verzeichnis: {destination}')
+        raise ValueError(f'Destination is not a regular directory: {destination}')
     if destination.is_dir() and any(destination.iterdir()):
-        raise ValueError(f'Zielverzeichnis ist nicht leer: {destination}; leeren oder neuen Zielordner wählen')
+        raise ValueError(f'Destination is not empty: {destination}. Choose an empty or new directory.')
 
 
 def validate_inputs(source, ref, project_name, destination):
     # Validate before creating even an output directory or importing Copier.
     check_version()
     if not RELEASE.fullmatch(ref):
-        raise ValueError('Release explizit als unveränderliches vMAJOR.MINOR.PATCH-Tag wählen.')
+        raise ValueError('Select an explicit immutable vMAJOR.MINOR.PATCH release tag.')
     if not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', project_name):
-        raise ValueError('Ungültiger Projektname: erwartet [a-z0-9][a-z0-9_-]*, ohne Pfadtrenner oder Leerzeichen.')
+        raise ValueError('Invalid project name. Use [a-z0-9][a-z0-9_-]* without path separators or spaces.')
     validate_destination(destination)
     if not destination.parent.is_dir():
-        raise ValueError(f'Übergeordnetes Ausgabeverzeichnis fehlt: {destination.parent}')
+        raise ValueError(f'Output parent directory is missing: {destination.parent}')
     return source_location(source)
 
 
@@ -80,15 +80,15 @@ def render(source, ref, project_name, destination, data=None):
             os.environ['GIT_ALLOW_PROTOCOL'] = previous_protocols
     answers_path = destination / '.copier-answers.yml'
     if answers_path.is_symlink() or any(destination.rglob('.git')):
-        raise ValueError('Gerenderte Git-Metadaten und verlinkte Copier-Antworten sind unzulässig')
+        raise ValueError('Rendered Git metadata and symlinked Copier answers are forbidden')
     answers = yaml.safe_load(answers_path.read_text())
     if answers.get('_commit') != ref:
-        raise ValueError('Quelle muss das gewählte Release-Tag eindeutig auflösen.')
+        raise ValueError('The source must resolve the selected release tag unambiguously.')
     commit = answers.get('_source_commit', '')
     if not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', commit):
-        raise ValueError('Vollständiger Quellcommit fehlt in den Copier-Metadaten.')
+        raise ValueError('Copier metadata is missing the full source commit ID.')
     if answers.get('_src_path') != source or answers.get('project_name') != project_name:
-        raise ValueError('Quelladresse oder Antworten stimmen nicht mit dem Auftrag überein.')
+        raise ValueError('The source address or answers do not match the request.')
     return commit
 
 
@@ -108,7 +108,7 @@ def tree_inventory(root):
                 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
             }
         else:
-            raise ValueError(f'Links und Spezialdateien sind keine Releaseinhalte: {relative}')
+            raise ValueError(f'Release contents cannot include links or special files: {relative}')
     return result
 
 
@@ -140,17 +140,17 @@ def verify_archive(archive, inventory):
     with tarfile.open(archive, 'r:gz') as tar:
         for entry in tar:
             if entry.name in actual:
-                raise ValueError(f'Doppelter Archivpfad: {entry.name}')
+                raise ValueError(f'Duplicate archive path: {entry.name}')
             item = {'type': 'directory' if entry.isdir() else 'file',
                     'mode': f'{entry.mode:04o}'}
             if entry.isfile():
                 with tar.extractfile(entry) as source:
                     item['sha256'] = hashlib.sha256(source.read()).hexdigest()
             elif not entry.isdir():
-                raise ValueError(f'Unerlaubter Archivtyp: {entry.name}')
+                raise ValueError(f'Unsupported archive entry type: {entry.name}')
             actual[entry.name] = item
     if actual != inventory:
-        raise ValueError('Archiv entspricht nicht dem frisch generierten Dateibaum.')
+        raise ValueError('Archive does not match the freshly generated file tree.')
 
 
 def initialize_workspace(project, output, temporary):
@@ -181,7 +181,7 @@ def create_output(command, source, ref, project_name, output, variant="debian", 
         tags = [name.removeprefix("refs/tags/") for name in refs]
         stable = [tag for tag in tags if RELEASE.fullmatch(tag)]
         if not stable:
-            raise ValueError("Kein stabiles Release-Tag in der Template-Quelle vorhanden.")
+            raise ValueError("No stable release tag was found in the template source.")
         ref = max(stable, key=lambda tag: tuple(map(int, tag[1:].split("."))))
     source = validate_inputs(source, ref, project_name, output)
     # Complete profile validation before publishing files to the target.
@@ -196,7 +196,7 @@ def create_output(command, source, ref, project_name, output, variant="debian", 
         commit = render(source, ref, project_name, project, data)
         managed = (project / "workspace.yaml").is_file()
         if profile and not managed:
-            raise ValueError("Gewähltes Template-Release unterstützt PROFILE nicht")
+            raise ValueError("The selected template release does not support PROFILE")
         if managed:
             initialize_workspace(project, output, root)
         inventory = tree_inventory(project)
@@ -230,12 +230,12 @@ def create_output(command, source, ref, project_name, output, variant="debian", 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('generate', 'release'))
-    parser.add_argument('--source', required=True, help='Git-Quelle, lokal oder URL ohne Credentials')
-    parser.add_argument('--ref', default='', help='Explizites vMAJOR.MINOR.PATCH-Release-Tag')
+    parser.add_argument('--source', required=True, help='Git source as a local path or a URL without credentials')
+    parser.add_argument('--ref', default='', help='Explicit vMAJOR.MINOR.PATCH release tag')
     parser.add_argument('--project-name', required=True)
-    parser.add_argument('--output', required=True, type=Path, help='Neuer oder leerer Ausgabeordner; Parent muss existieren')
+    parser.add_argument('--output', required=True, type=Path, help='New or empty output directory with an existing parent directory')
     parser.add_argument('--variant', choices=('debian', 'alpine'), default='debian')
-    parser.add_argument('--profile', help='Elternprofil: Git-Quelle[#Manifestpfad]')
+    parser.add_argument('--profile', help='Parent profile as a Git source optionally followed by #manifest-path')
     args = parser.parse_args()
     try:
         create_output(args.command, args.source, args.ref, args.project_name, args.output, args.variant, args.profile)

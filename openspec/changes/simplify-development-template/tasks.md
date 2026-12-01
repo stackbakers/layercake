@@ -1,38 +1,38 @@
 # Tasks
 
-## 1. Projektstruktur und Basis-Images
+## 1. Project structure and base images
 
-- [x] 1.1 Generator auf projektbesessenes Compose und Dockerfile sowie gemeinsame Template-Dateien umstellen. Für Debian und Alpine in getrennten leeren Verzeichnissen erzeugen und Compose validieren.
-- [x] 1.2 Basiswerkzeuge einschließlich Git, sudo, tmux, SSH und OpenSpec installieren. Beide Varianten mit projektbezogenem Benutzer starten und Werkzeuge als dieser Benutzer prüfen.
-- [x] 1.3 Komponentenmanager, fest installierte Agenten und überholte Standard-Konfiguration aus der Ausgabe entfernen. Generierung ohne benachbarte Repos testen und die beiden zentralen Dateien im Quickstart erläutern.
+- [x] 1.1 Switch the generator to project-owned Compose and Dockerfile configuration and shared template files. Generate Debian and Alpine projects in separate empty directories and validate Compose.
+- [x] 1.2 Install base tools including Git, sudo, tmux, SSH and OpenSpec. Start both variants with the project user and check the tools as that user.
+- [x] 1.3 Remove the component manager, preinstalled agents and obsolete default configuration from the output. Test generation without neighboring repositories and explain the two central files in the quickstart.
 
-## 2. Sitzung und Hostintegration
+## 2. Sessions and host integration
 
-- [x] 2.1 Kleines Makefile und Host-Vorbereitung für Benutzer, Socket-Pfade und lokale Secrets einführen. Headless-Start, ignorierte lokale Dateien und verständliche Fehler bei explizit angeforderter fehlender Anbindung prüfen.
-- [x] 2.2 Persistentes Home, tmux-Standardziel, direkten Shell-Einstieg und Initialisierung fehlender Vorgaben implementieren. Mit alternativer Shell erneut verbinden und nach Recreate den Erhalt einer geänderten Datei prüfen.
-- [x] 2.3 SSH-Socket, lokales X11 und Xauthority anbinden. tmux-Kopieren per OSC 52 und Einfügen über das Terminal dokumentieren.
-- [x] 2.4 VS-Code-Adapter auf denselben Service richten. Service, Workspace, UID und Home gegen den Terminal-Einstieg prüfen.
+- [x] 2.1 Introduce a small Makefile and host preparation for the user, socket paths and local secrets. Check headless startup, ignored local files and clear errors for unavailable integrations explicitly requested.
+- [x] 2.2 Implement a persistent home, default tmux target, direct shell entry and initialization of missing defaults. Reconnect with an alternative shell and verify a modified file persists after container recreation.
+- [x] 2.3 Connect the SSH socket, local X11 and Xauthority. Document tmux copy via OSC 52 and paste through the terminal.
+- [x] 2.4 Point the VS Code adapter at the same service. Check the service, workspace, UID and home against terminal entry.
 
-## 3. Erweiterungen und Skills
+## 3. Extensions and skills
 
-- [x] 3.1 Build- und Rebuild-Ziele mit getrenntem Cacheverhalten bereitstellen. An einer aktualisierbaren Paketquelle zeigen, dass Rebuild die neue Version bezieht und ein normaler Start offline möglich bleibt.
-- [x] 3.2 Beispiele für Agenten, Projektlaufzeiten, OS-Pakete, User-Tools und ein zusätzliches Dockerfile mit Dotfile-Hook liefern. Ein unabhängiges Beispiel und die persönliche vcsh-Erweiterung in einem Wegwerfprojekt prüfen.
-- [x] 3.3 OpenSpec-Einrichtung und Aktualisierung für konfigurierte Agent-IDs dokumentieren und testen. Leere Auswahl sowie alle fünf vereinbarten Workflows für die ausgewählten unterstützten Agenten prüfen.
-- [x] 3.4 provision-vm samt Herkunftshistorie und Voraussetzungen übernehmen. Abstammung mit Git prüfen und VM-Dry-Run im generierten Container ausführen. Getrennten Bezug von commit und delegate-change einschließlich Telegram dokumentieren.
+- [x] 3.1 Supply build and rebuild targets with separate cache behavior. Use an updatable package source to demonstrate that a rebuild fetches the new version and normal startup still works offline.
+- [x] 3.2 Supply examples for agents, project runtimes, OS packages, user tools and an additional Dockerfile with a dotfile hook. Check an independent example and the personal vcsh extension in a disposable project.
+- [x] 3.3 Document and test OpenSpec setup and updates for configured agent IDs. Check empty selection and all five agreed workflows for the selected supported agents.
+- [x] 3.4 Adopt provision-vm with its history and prerequisites. Check ancestry with Git and perform a VM dry run in the generated container. Document how to obtain commit and delegate-change separately, including Telegram.
 
-## 4. Updates abgeleiteter Projekte
+## 4. Derived project updates
 
-- [x] 4.1 template-update auf neuestes stabiles Release aus der Projektquelle erweitern. Release-Auswahl mit Prerelease, neuer Major-Version und bereits aktuellem Projekt testen.
-- [x] 4.2 Übergang vom bisherigen Layout in einem abgeleiteten Fixture umsetzen. Eigene Pakete, Mounts, Skills, Dotfiles und lokale Secrets prüfen. Bei Konflikten den Ausgangsbranch erhalten und die betroffene Datei ausweisen.
-- [x] 4.3 Erfolgreiches Update zwischen zwei neuen Releases mit dem dokumentierten Skill-Ablauf prüfen. Quellrelease, geprüften Projektcommit und nötige Neustartschritte berichten.
+- [x] 4.1 Extend template-update to consider the latest stable release from the project source. Test release selection with a prerelease, a new major version and an already current project.
+- [x] 4.2 Implement the transition from the previous layout in a derived fixture. Check custom packages, mounts, skills, dotfiles and local secrets. On conflicts preserve the starting branch and identify the affected file.
+- [x] 4.3 Test a successful update between two new releases using the documented skill workflow. Report the source release, verified project commit and required restart steps.
 
-## 5. Integrations- und Operatorabnahme
+## 5. Integration and operator acceptance
 
-- [x] 5.1 Frische Debian- und Alpine-Projekte mit Compose 5.0.0 und der regulären Testversion bis zum Terminalstart prüfen. Varianten, Agent-Versionen und Ergebnisse festhalten.
-- [x] 5.2 Auf dem Linux-Desktop SSH-Agent, tmux-Reattach und VS Code am selben Workspace praktisch abnehmen. Aktuelle Zwischenablage-Prüfung in der Abnahmematrix festhalten.
-- [x] 5.3 Die vier dokumentierten Agent-Beispiele bis zur interaktiven Oberfläche oder Anmeldung starten. Abnahme mit frischem Home durchführen und Resultate je unterstützter Plattform festhalten.
-- [x] 5.4 Abnahmeprotokoll und finalen Diff prüfen. Nach bestandenen Prüfungen den lokalen Versionsabschluss für das Template verifizieren.
+- [x] 5.1 Check fresh Debian and Alpine projects through terminal startup with Compose 5.0.0 and the regular test version. Record variants, agent versions and results.
+- [x] 5.2 Verify the SSH agent, tmux reattachment and VS Code against the same workspace on a Linux desktop. Record the current clipboard check in the acceptance matrix.
+- [x] 5.3 Start the four documented agent examples up to the interactive interface or login. Use a fresh home and record results per supported platform.
+- [x] 5.4 Review the acceptance record and final diff. Once checks pass, verify the template's local version commit and tag.
 
 ## Workflow follow-up
 
-- Nach Freigabe einen neuen Maintenance-Container aus dem geprüften Release erzeugen.
+- After approval, generate a new maintenance container from the verified release.

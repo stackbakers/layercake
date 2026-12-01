@@ -2,7 +2,7 @@
 # Host-only POSIX entrypoint. Never evaluate caller values as shell code.
 set -eu
 fail() { printf 'template-toolchain: %s\n' "$*" >&2; exit 1; }
-usage() { fail 'Aufruf: make generate|release NAME=mein-projekt [REF=v1.0.0; Pflicht für release] OUT=/vorhandener/parent/neues-projekt [SOURCE=Quelle]'; }
+usage() { fail 'Usage: make generate|release NAME=my-project [REF=v1.0.0 (required for release)] OUT=/existing/parent/new-project [SOURCE=source]'; }
 [ "$#" -ge 1 ] || usage
 operation=$1
 shift
@@ -17,7 +17,7 @@ profile_roots=
 check_internal_mount() {
     case "$1" in
         /|/tmp|/tmp/toolchain-home|/tmp/toolchain-home/*)
-            fail 'Mount überlappt interne temporäre Toolchain-Daten; separaten Unterordner verwenden' ;;
+            fail 'Mount overlaps internal temporary toolchain data. Use a separate subdirectory.' ;;
     esac
 }
 check_internal_mount "$checkout"
@@ -30,11 +30,11 @@ resolve_git_path() {
 }
 prepare_ssh() {
                 [ -n "${SSH_AUTH_SOCK:-}" ] && [ -S "$SSH_AUTH_SOCK" ] ||
-                    fail 'SSH-Quelle benötigt einen laufenden SSH-Agenten mit gültigem SSH_AUTH_SOCK'
+                    fail 'SSH sources require a running SSH agent with a valid SSH_AUTH_SOCK'
                 ssh_agent_parent=$(CDPATH= cd -- "$(dirname -- "$SSH_AUTH_SOCK")" && pwd -P)
                 ssh_agent=$ssh_agent_parent/$(basename -- "$SSH_AUTH_SOCK")
                 [ -n "${HOME:-}" ] && [ -f "$HOME/.ssh/known_hosts" ] && [ -r "$HOME/.ssh/known_hosts" ] ||
-                    fail 'SSH-Quelle benötigt eine lesbare $HOME/.ssh/known_hosts; Host-Schlüssel zuerst auf dem Host prüfen und bestätigen'
+                    fail 'SSH sources require a readable $HOME/.ssh/known_hosts. Verify and accept the host key on the host first.'
                 ssh_hosts_parent=$(CDPATH= cd -- "$HOME/.ssh" && pwd -P)
                 ssh_known_hosts=$ssh_hosts_parent/known_hosts
 }
@@ -62,21 +62,21 @@ classify_source() {
                         }
                         printf "%s", character
                     }
-                }') || fail 'Ungültiger lokaler file://-Pfad'
+                }') || fail 'Invalid local file:// path'
             ;;
         /*|./*|../*) ;;
         '~/'*)
-            [ -n "${HOME:-}" ] || fail 'Git-Quelle mit ~ benötigt HOME'
+            [ -n "${HOME:-}" ] || fail 'Git sources starting with ~ require HOME'
             location=$HOME${location#'~'}
             ;;
         ssh://*|git+ssh://*|ssh+git://*) transport=ssh ;;
         http://*|https://*|git://*) transport=remote ;;
-        *://*) fail 'Unbekanntes Git-Quellprotokoll' ;;
+        *://*) fail 'Unknown Git source protocol' ;;
         *)
             case "${location%%/*}" in
                 *:*)
                     printf '%s\n' "$location" | LC_ALL=C grep -Eq                         '^([[:alnum:]_.][[:alnum:]_.-]*@)?([[:alnum:]_.][[:alnum:]_.-]*|\[[[:alnum:]:.%_-]+\]):[^:].*$' ||
-                        fail 'Ungültige SCP-Adresse oder unbekanntes Git-Quellprotokoll'
+                        fail 'Invalid SCP address or unknown Git source protocol'
                     transport=ssh
                     ;;
             esac
@@ -86,10 +86,10 @@ classify_source() {
 # Keep local roots and Git metadata at their original absolute paths so
 # references in pinned manifests still resolve after the toolchain exits.
 append_profile_root() {
-    root=$(CDPATH= cd -- "$1" && pwd -P) || fail "Lokale Profilquelle fehlt: $1"
+    root=$(CDPATH= cd -- "$1" && pwd -P) || fail "Local profile source is missing: $1"
     check_internal_mount "$root"
     case "$root" in *'
-'*) fail 'Quellpfad darf keinen Zeilenumbruch enthalten' ;; esac
+'*) fail 'Source paths cannot contain newlines' ;; esac
     profile_roots=${profile_roots:+$profile_roots'
 '}$root
     if [ -f "$root/.git" ]; then
@@ -97,8 +97,8 @@ append_profile_root() {
         IFS= read -r pointer < "$root/.git" || [ -n "$pointer" ]
         case "$pointer" in
             'gitdir: '*) metadata=$(resolve_git_path "$root" "${pointer#gitdir: }") ||
-                fail 'Git-Metadaten der Profilquelle fehlen' ;;
-            *) fail 'Ungültige .git-Verweisdatei der Profilquelle' ;;
+                fail 'Git metadata for the profile source is missing' ;;
+            *) fail 'Invalid .git pointer file in the profile source' ;;
         esac
         check_internal_mount "$metadata"
         profile_roots="$profile_roots
@@ -107,7 +107,7 @@ $metadata"
             common=
             IFS= read -r common < "$metadata/commondir" || [ -n "$common" ]
             common=$(resolve_git_path "$metadata" "$common") ||
-                fail 'Gemeinsame Metadaten der Profilquelle fehlen'
+                fail 'Shared metadata for the profile source is missing'
             check_internal_mount "$common"
             profile_roots="$profile_roots
 $common"
@@ -124,7 +124,7 @@ case "$operation" in
         # user's home prefix; never evaluate caller input as shell code.
         case "$OUT" in
             '~'|'~/'*)
-                [ -n "${HOME:-}" ] || fail 'OUT mit ~ benötigt HOME'
+                [ -n "${HOME:-}" ] || fail 'OUT starting with ~ requires HOME'
                 OUT=$HOME${OUT#'~'}
                 ;;
         esac
@@ -132,11 +132,11 @@ case "$operation" in
         source=$location
         local_source=
         case "$transport" in
-            local) source=$(CDPATH= cd -- "$source" && pwd -P) || fail 'Lokale Quelle fehlt'; local_source=$source ;;
+            local) source=$(CDPATH= cd -- "$source" && pwd -P) || fail 'Local source is missing'; local_source=$source ;;
             ssh) prepare_ssh ;;
         esac
         if [ -n "${PROFILE:-}" ]; then
-            [ "$operation" = generate ] || fail 'PROFILE ist für make generate vorgesehen'
+            [ "$operation" = generate ] || fail 'PROFILE applies only to make generate'
             profile_source=${PROFILE%%#*}
             case "$PROFILE" in
                 *\#*) profile_suffix=#${PROFILE#*#} ;;
@@ -160,7 +160,7 @@ case "$operation" in
         case "${PROFILE_SSH:-}" in
             1) prepare_ssh ;;
             0|'') ;;
-            *) fail 'PROFILE_SSH muss 0 oder 1 sein' ;;
+            *) fail 'PROFILE_SSH must be 0 or 1' ;;
         esac
         while IFS= read -r extra_root; do
             [ -z "$extra_root" ] || append_profile_root "$extra_root"
@@ -172,8 +172,8 @@ EOF
                 git_pointer=
                 IFS= read -r git_pointer < "$source/.git" || [ -n "$git_pointer" ]
                 case "$git_pointer" in
-                    'gitdir: '*) git_dir=$(resolve_git_path "$source" "${git_pointer#gitdir: }") || fail 'Git-Metadaten fehlen' ;;
-                    *) fail 'Ungültige .git-Verweisdatei' ;;
+                    'gitdir: '*) git_dir=$(resolve_git_path "$source" "${git_pointer#gitdir: }") || fail 'Git metadata is missing' ;;
+                    *) fail 'Invalid .git pointer file' ;;
                 esac
             elif [ -d "$source/.git" ]; then
                 git_dir=$(resolve_git_path "$source" .git)
@@ -183,43 +183,43 @@ EOF
                 if [ -f "$git_dir/commondir" ]; then
                     common_pointer=
                     IFS= read -r common_pointer < "$git_dir/commondir" || [ -n "$common_pointer" ]
-                    git_common_dir=$(resolve_git_path "$git_dir" "$common_pointer") || fail 'Gemeinsame Git-Metadaten fehlen'
+                    git_common_dir=$(resolve_git_path "$git_dir" "$common_pointer") || fail 'Shared Git metadata is missing'
                 fi
             fi
         fi
-        [ ! -L "$OUT" ] || fail "Ziel ist ein Symlink: $OUT"
+        [ ! -L "$OUT" ] || fail "Destination is a symlink: $OUT"
         if [ -e "$OUT" ]; then
-            [ -d "$OUT" ] || fail "Ziel ist kein Verzeichnis: $OUT"
+            [ -d "$OUT" ] || fail "Destination is not a directory: $OUT"
             for entry in "$OUT"/* "$OUT"/.[!.]* "$OUT"/..?*; do
-                [ ! -e "$entry" ] && [ ! -L "$entry" ] || fail "Zielverzeichnis ist nicht leer: $OUT; leeren oder neuen Zielordner wählen"
+                [ ! -e "$entry" ] && [ ! -L "$entry" ] || fail "Destination is not empty: $OUT. Choose an empty or new directory."
             done
         fi
-        output_parent=$(CDPATH= cd -- "$(dirname -- "$OUT")" && pwd -P) || fail 'Ausgabeparent fehlt'
+        output_parent=$(CDPATH= cd -- "$(dirname -- "$OUT")" && pwd -P) || fail 'Output parent directory is missing'
         for internal_mount in ${local_source:+"$local_source"} ${git_dir:+"$git_dir"} ${git_common_dir:+"$git_common_dir"}; do
             check_internal_mount "$internal_mount"
         done
-        [ "$output_parent" != / ] || fail 'Zielordner überlappt Quelle oder Checkout'
+        [ "$output_parent" != / ] || fail 'Output directory overlaps the source or checkout'
         output_name=$(basename -- "$OUT")
-        case "$output_name" in .|..|/) fail 'Neuen Ausgabeordner angeben' ;; esac
+        case "$output_name" in .|..|/) fail 'Specify a new output directory' ;; esac
         output=$output_parent/$output_name
         check_internal_mount "$output"
         # Reject both directions: an ancestor RW mount can expose a source,
         # while a child RW mount can overwrite part of a readonly source.
         for protected in "$checkout" ${local_source:+"$local_source"} ${git_dir:+"$git_dir"} ${git_common_dir:+"$git_common_dir"}; do
-            [ "$protected" != / ] || fail 'Zielordner überlappt Quelle oder Checkout'
-            case "$output/" in "$protected/"*) fail 'Zielordner überlappt Quelle oder Checkout' ;; esac
-            case "$protected/" in "$output/"*) fail 'Zielordner überlappt Quelle oder Checkout' ;; esac
+            [ "$protected" != / ] || fail 'Output directory overlaps the source or checkout'
+            case "$output/" in "$protected/"*) fail 'Output directory overlaps the source or checkout' ;; esac
+            case "$protected/" in "$output/"*) fail 'Output directory overlaps the source or checkout' ;; esac
         done
         while IFS= read -r protected; do
             [ -n "$protected" ] || continue
-            case "$output/" in "$protected/"*) fail 'Zielordner überlappt Profilquelle' ;; esac
-            case "$protected/" in "$output/"*) fail 'Zielordner überlappt Profilquelle' ;; esac
+            case "$output/" in "$protected/"*) fail 'Output directory overlaps the profile source' ;; esac
+            case "$protected/" in "$output/"*) fail 'Output directory overlaps the profile source' ;; esac
         done <<EOF
 $profile_roots
 EOF
         ;;
     bootstrap|check|test|test-plain|run) ;;
-    *) fail "Unbekannte Operation: $operation" ;;
+    *) fail "Unknown operation: $operation" ;;
 esac
 
 docker build --file "$checkout/tools/toolchain.Dockerfile" --tag "$image" "$checkout"
@@ -240,7 +240,7 @@ case "$operation" in
         if [ -n "$profile" ]; then set -- "$@" --profile "$profile"; fi
         ;;
     check|test|test-plain) set -- make --no-print-directory -f tools/toolchain-checks.mk "$operation" ;;
-    run) [ "$#" -gt 0 ] || fail 'run benötigt einen Befehl' ;;
+    run) [ "$#" -gt 0 ] || fail 'run requires a command' ;;
 esac
 # Prepend options without joining command arguments into shell text.
 set -- "$image" "$@"

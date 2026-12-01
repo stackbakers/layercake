@@ -168,7 +168,7 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
     def test_named_remote_helper_rejected_before_forwarding_credentials(self):
         result = self.run_tool(PROFILE='unsupported::repo', PROFILE_SSH='1')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Git-Quellprotokoll', result.stderr)
+        self.assertIn('Git source protocol', result.stderr)
         self.assertEqual(self.calls(), [])
 
     def test_argument_boundaries_mounts_ownership_and_lifetime(self):
@@ -228,7 +228,7 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
                 result = subprocess.run(['make', '--no-print-directory', 'release'], cwd=REPO,
                     env=dict(self.env, **{key: ''}), text=True, capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn('Aufruf:', result.stderr)
+                self.assertIn('Usage:', result.stderr)
                 self.assertEqual(self.calls(), [])
 
     def test_relative_paths_and_url_source(self):
@@ -369,7 +369,7 @@ sys.exit(int(os.environ.get('BUILD_STATUS' if sys.argv[1] == 'build' else 'RUN_S
                 result = self.run_tool(SOURCE='https://example.invalid/template.git',
                                        OUT=str(parent / (self.root.name + '-output')))
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn('interne temporäre Toolchain-Daten', result.stderr)
+                self.assertIn('internal temporary toolchain data', result.stderr)
                 self.assertEqual(self.calls(), [])
 
     def test_signals_reach_docker_process(self):

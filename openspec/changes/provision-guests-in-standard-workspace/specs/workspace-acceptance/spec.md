@@ -1,23 +1,29 @@
 ## ADDED Requirements
 
-### Requirement: Automatische Abnahme ohne Host-Xvfb
-Das Entwicklungsrepository MUST die X11-Werkzeuge für die Workspace-Liveabnahme bereitstellen.
+### Requirement: Automated acceptance without host Xvfb
 
-#### Scenario: Headless-Host
-- **WHEN** der Nutzer `make acceptance` auf einem Linux-Docker-Host ohne Xvfb ausführt
-- **THEN** startet der Test seinen eigenen X11-Display im Runner und prüft die Verbindung aus dem generierten Entwicklungscontainer.
+The development repository MUST provide X11 tools for live workspace acceptance.
 
-#### Scenario: Hardware-Abnahme der Gäste
-- **WHEN** die VM-Liveabnahme auf einem geeigneten KVM-Host ausgeführt wird
-- **THEN** startet sie in einem frisch generierten Workspace eine isolierte Test-Fixture, prüft QEMU und die Webkonsole und kontrolliert nach dem Test, dass ihre Ressourcen entfernt sind.
+#### Scenario: Headless host
 
-### Requirement: Eigentum der Werkzeuge und Template-Updates
-Das Basis-Template MUST Agentenwerkzeuge den Nutzern überlassen und den Updatepfad pro Checkout benennen.
+- **WHEN** the user runs `make acceptance` on a Linux Docker host without Xvfb
+- **THEN** the test starts its own X11 display in the runner and verifies the connection from the generated development container.
 
-#### Scenario: OpenSpec im erzeugten Projekt
-- **WHEN** eine neue Basisumgebung generiert wird
-- **THEN** enthält sie weder OpenSpec-Installation noch Adaptervorgabe oder OpenSpec-Make-Ziele. Eigene Projektspezifikationen bleiben beim Update geschützt.
+#### Scenario: Guest hardware acceptance
 
-#### Scenario: Aktualisierter Eltern-Lock
-- **WHEN** ein Kindprojekt ein neueres Elternprofil mit `make update` übernimmt
-- **THEN** beschreibt seine Anleitung das eigene Copier-Update für lokale Template-Dateien und den anschließenden Image-Start.
+- **WHEN** live VM acceptance runs on a suitable KVM host
+- **THEN** it starts an isolated test fixture in a freshly generated workspace, checks QEMU and the web console and verifies that the fixture's resources are removed after the test.
+
+### Requirement: Tool ownership and template updates
+
+The base template MUST leave agent tool selection to users and identify the update path for each checkout.
+
+#### Scenario: OpenSpec in a generated project
+
+- **WHEN** a new base environment is generated
+- **THEN** it contains no OpenSpec installation, adapter preset or OpenSpec Make target. Updates protect the project's own specifications.
+
+#### Scenario: Updated parent lock
+
+- **WHEN** a child project adopts a newer parent profile using `make update`
+- **THEN** its instructions describe its own Copier update for local template files and the subsequent image startup.

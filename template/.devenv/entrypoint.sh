@@ -2,7 +2,7 @@
 set -eu
 
 if [ ! -x "$SHELL" ]; then
-    printf 'Konfigurierte Shell ist nicht ausführbar: %s\n' "$SHELL" >&2
+    printf 'Configured shell is not executable: %s\n' "$SHELL" >&2
     exit 1
 fi
 

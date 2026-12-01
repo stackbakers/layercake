@@ -85,7 +85,7 @@ class WorkspaceProfileTests(unittest.TestCase):
                            ("conflicts", {"dotfiles": {".config": "personal"}})):
             with self.subTest(key=key):
                 manifest(app / "workspace.yaml", **{key: value})
-                with self.assertRaisesRegex(ValueError, "unbekannte Felder dotfiles"):
+                with self.assertRaisesRegex(ValueError, "unknown fields dotfiles"):
                     profiles.update(self.profile(app), self.sources)
                 self.assertFalse((app / "workspace.lock").exists())
 
@@ -119,7 +119,7 @@ class WorkspaceProfileTests(unittest.TestCase):
             {"id": "compose", "source": str(layer), "branch": "main"},
         ]
         manifest(app / "workspace.yaml", layers=layers)
-        with self.assertRaisesRegex(ValueError, "Konflikt für Mount /target: .*manifest.*compose"):
+        with self.assertRaisesRegex(ValueError, "Conflict for mount /target: .*manifest.*compose"):
             runtime.update_workspace(app)
         self.assertEqual(lock.read_bytes(), previous)
         manifest(app / "workspace.yaml", layers=layers, conflicts={"mounts": {"/target": "compose"}})
@@ -182,7 +182,7 @@ class WorkspaceProfileTests(unittest.TestCase):
         canary = "DOTENV-CANARY-NOT-FOR-OUTPUT"
         required.write_text(f'FIXTURE_ENV="{canary}: line 99: fake diagnostic\nnot-for-output\n')
         commit(layer, "Invalid quoted env value")
-        with self.assertRaisesRegex(ValueError, "required.env.*ungültige") as caught:
+        with self.assertRaisesRegex(ValueError, "required.env.*invalid") as caught:
             runtime.update_workspace(app)
         self.assertNotIn(canary, str(caught.exception))
         self.assertNotIn("not-for-output", str(caught.exception))
@@ -600,7 +600,7 @@ services:
         self.assertTrue({"/workspace", "/home/dev", "/manifest"}.issubset(targets))
 
         child.write_text(overlay.replace("volumes: !override", "volumes:", 1))
-        with self.assertRaisesRegex(ValueError, "Konflikt für Mount api:/data"):
+        with self.assertRaisesRegex(ValueError, "Conflict for mount api:/data"):
             runtime.validate_profile_compose(stack, app)
 
     def test_native_selected_include_preserves_resources_used_by_later_layer(self):
@@ -755,14 +755,14 @@ services:
         commit(second, "Second pointing to first")
         manifest(first / "workspace.yaml", parent={"source": str(second), "branch": "main"})
         previous = (first / "workspace.lock").read_bytes()
-        with self.assertRaisesRegex(ValueError, "Profilzyklus: .*first.*second.*first"):
+        with self.assertRaisesRegex(ValueError, "Profile cycle: .*first.*second.*first"):
             profiles.update(self.profile(first), self.sources)
         self.assertEqual((first / "workspace.lock").read_bytes(), previous)
         (first / "workspace.yaml").write_text("version: 1\nparent: {}\nparent: {}\n")
-        with self.assertRaisesRegex(ValueError, "Doppelter YAML-Schlüssel 'parent'"):
+        with self.assertRaisesRegex(ValueError, "Duplicate YAML key 'parent'"):
             profiles.update(self.profile(first), self.sources)
         manifest(first / "workspace.yaml", parent=[{"source": str(second)}, {"source": str(first)}])
-        with self.assertRaisesRegex(ValueError, "YAML-Zuordnung"):
+        with self.assertRaisesRegex(ValueError, "YAML mapping"):
             profiles.update(self.profile(first), self.sources)
 
     def test_update_reports_layer_named_parent_separately_from_parent_profile(self):
@@ -852,7 +852,7 @@ services:
                    "layers": [reference, {"id": "second", "contributes": {
                        "mounts": {"/target": "content"}}}]}
         manifest(child / "workspace.yaml", **options)
-        with self.assertRaisesRegex(ValueError, "Konflikt für mounts /target: .*external.*second"):
+        with self.assertRaisesRegex(ValueError, "Conflict for mounts /target: .*external.*second"):
             profiles.update(self.profile(child), self.sources)
         self.assertFalse((child / "workspace.lock").exists())
         options["conflicts"] = {"mounts": {"/target": "second"}}
@@ -865,7 +865,7 @@ services:
         (layer / "content").write_text("revision B")
         commit(layer, "External revision B")
         previous = (child / "workspace.lock").read_bytes()
-        with self.assertRaisesRegex(ValueError, f"Widersprüchliche Revisionen: .*{first}"):
+        with self.assertRaisesRegex(ValueError, f"Conflicting revisions: .*{first}"):
             profiles.update(self.profile(child), self.sources, "external")
         self.assertEqual((child / "workspace.lock").read_bytes(), previous)
 
@@ -910,11 +910,11 @@ services:
         folder.mkdir()
         pointer = folder / "workspace-path"
         pointer.write_text("missing-parent\n")
-        with self.assertRaisesRegex(ValueError, "absoluten Pfad"):
+        with self.assertRaisesRegex(ValueError, "absolute path"):
             profiles.local_selection(app)
         pointer.write_text(str(profile) + "\n")
         self.assertEqual(profiles.local_selection(app), profile)
-        with self.assertRaisesRegex(ValueError, "stammt nicht vom Teamprofil"):
+        with self.assertRaisesRegex(ValueError, "does not inherit from the team profile"):
             profiles.verify_team_ancestry(profiles.resolve(self.profile(profile), self.sources), app)
         manifest(profile / "workspace.yaml", parent={"source": str(app), "branch": "main"})
         stack = profiles.update(self.profile(profile), self.sources)

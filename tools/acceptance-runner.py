@@ -27,10 +27,10 @@ def main():
         endpoint = subprocess.check_output(
             ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], text=True).strip()
     if not endpoint.startswith("unix://"):
-        raise SystemExit("Die Live-Abnahme benötigt einen lokalen Docker-Daemon.")
+        raise SystemExit("Live acceptance tests require a local Docker daemon.")
     socket = Path(endpoint.removeprefix("unix://"))
     if not socket.is_socket():
-        raise SystemExit(f"Docker-Socket für die Live-Abnahme fehlt: {socket}")
+        raise SystemExit(f"Live acceptance tests require a Docker socket at {socket}")
     run("make", "bootstrap", cwd=ROOT)
     volume = "wa-" + secrets.token_hex(6)
     run("docker", "volume", "create", volume)

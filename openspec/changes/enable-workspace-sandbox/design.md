@@ -1,46 +1,15 @@
 ## Context
 
-Der normale Starter bereitet `.local/compose.json` vor und delegiert
-Containererstellung, Abhängigkeiten, Netzwerke, Mounts und Lebenszyklus an
-Docker Compose. VS Code ruft denselben Starter über `make editor` auf.
-Compose unterstützt AppArmor und Seccomp über `security_opt`. Einzelne
-Einträge von `HostConfig.MaskedPaths` und `HostConfig.ReadonlyPaths` sind
-in Compose 5.7.1 ausschließlich über die Docker-Engine-API konfigurierbar.
+The normal starter prepares `.local/compose.json` and delegates container creation, dependencies, networks, mounts and lifecycle management to Docker Compose. VS Code invokes the same starter through `make editor`. Compose supports AppArmor and seccomp through `security_opt`. With Compose 5.7.1, individual entries in `HostConfig.MaskedPaths` and `HostConfig.ReadonlyPaths` can only be configured through the Docker Engine API.
 
 ## Decisions
 
-- Die Richtlinien stammen aus der geprüften historischen Vorlage
-  `template/infra/security` in Revision
-  `94978827985510354490f20baa215b5a707481e8`. Lizenz und
-  Upstream-Revision der Moby-Profile liegen neben den Richtlinien.
-- Der normale Startup prüft beim automatischen Modus auf das genannte
-  Enforce-Profil oder eine identische lokal installierte Profildatei.
-  Bei fehlender Sicht auf den Host kann der Nutzer die Sandbox pro Checkout
-  in `.local/sandbox` wählen. Die Docker-Voraussetzungen werden bei der
-  Auswahl geprüft.
-- Ein temporärer Unix-Socket für den Compose-Start reicht Engine-Anfragen
-  weiter. Er ergänzt die unveränderte Compose-Create-Anfrage des
-  ausgewählten `dev`-Dienstes um die gefilterten Pfadlisten.
-  Der Docker-CLI-Parameter für den Socket erhält die Aufrufumgebung für
-  Compose-Interpolation, einschließlich `DOCKER_HOST`, `DOCKER_CONTEXT`
-  und der TLS-Variablen.
-  Ein ungestarteter, temporärer Container liefert die tatsächlichen
-  Daemon-Vorgaben, einschließlich dynamischer `/sys`-Masken.
-  Compose bleibt Eigentümer des Entwicklungscontainers und seiner Ressourcen.
-- AppArmor- und Seccomp-Auswahl erscheinen in der Compose-Konfiguration.
-  Ein Richtlinien-Fingerprint nimmt an der Compose-Konfigurationsidentität
-  teil. Der Starter prüft im gestarteten Container den AppArmor-Modus und
-  eine tatsächliche Bubblewrap-Ausführung als Benutzer `dev`. Die
-  Dev-Container-Hooks prüfen beim Start und Anhängen den Container, den
-  VS Code tatsächlich verwendet.
-- Die Liveabnahme installiert Codex ausschließlich im Testimage. Sie
-  prüft einen erlaubten Befehl und einen verweigerten Schreibzugriff.
+- The policies come from the tested historical template at `template/infra/security`, revision `94978827985510354490f20baa215b5a707481e8`. The Moby profiles' license and upstream revision are stored alongside the policies.
+- In automatic mode, normal startup checks for the named profile in enforce mode or an identical locally installed profile file. When the host status is unavailable, the user can select the sandbox per checkout in `.local/sandbox`. Selection checks Docker prerequisites.
+- A temporary Unix socket forwards Engine requests at Compose startup. It adds the filtered path lists to Compose's otherwise unchanged create request for the selected `dev` service. Passing the socket as a Docker CLI parameter preserves the calling environment for Compose interpolation, including `DOCKER_HOST`, `DOCKER_CONTEXT` and TLS variables. A temporary container created without starting supplies the actual daemon defaults, including dynamic `/sys` masks. Compose owns the development container and its resources.
+- The Compose configuration includes AppArmor and seccomp selection. A policy fingerprint contributes to configuration identity. In the running container the starter checks the AppArmor mode and runs Bubblewrap as user `dev`. Dev Container startup and attach hooks check the container VS Code actually uses.
+- Live acceptance installs Codex only in the test image. It checks a permitted command and a denied write.
 
 ## Risks / Trade-offs
 
-Die Ausnahmen ändern den Zugriff auf Teile von Procfs im äußeren
-Dev-Container. Das AppArmor-Profil schützt dort weiterhin unter anderem
-`/proc/kcore` und `/proc/sysrq-trigger`. Zusätzliche Rechte für PID-Namespaces
-oder `SYS_ADMIN` sind mit diesem Modus unverträglich. Der Workspace behält
-seine bisherigen Mounts und Geräte. Innerhalb eines aufrufenden Containers
-ist der Hostprofilstatus gegebenenfalls erst beim Docker-Start prüfbar.
+The exceptions change access to parts of procfs in the outer development container. The AppArmor profile continues to protect paths including `/proc/kcore` and `/proc/sysrq-trigger`. Additional PID namespace privileges or `SYS_ADMIN` are incompatible with this mode. The workspace keeps its existing mounts and devices. From inside a calling container the host profile status may first become verifiable at Docker startup.

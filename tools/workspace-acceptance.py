@@ -112,20 +112,20 @@ def selected(app, profile, *, default=False):
 
 
 def app_clean(app, expected):
-    check(git(app, "rev-parse", "HEAD") == expected, "App-HEAD wurde verändert")
-    check(not git(app, "status", "--porcelain"), "App-Working-Tree wurde verändert")
+    check(git(app, "rev-parse", "HEAD") == expected, "The app HEAD changed")
+    check(not git(app, "status", "--porcelain"), "The app working tree changed")
 
 
 def require():
     names = ["docker", "git", "make", "ssh-agent", "ssh-add", "ssh-keygen", "xauth", "Xvfb", "xdpyinfo"]
     missing = [name for name in names if not shutil.which(name, path=ENV.get("PATH"))]
     if missing:
-        raise RuntimeError("Pflichtprogramme fehlen: " + ", ".join(missing))
-    check(sys.platform.startswith("linux") and os.getuid() != 0, "Linux-Runner mit normalem Benutzer erforderlich")
-    check(command("docker", "info", "--format", "{{.OSType}}") == "linux", "Linux-Docker-Daemon erforderlich")
+        raise RuntimeError("Missing required commands: " + ", ".join(missing))
+    check(sys.platform.startswith("linux") and os.getuid() != 0, "Run on Linux as a non-root user")
+    check(command("docker", "info", "--format", "{{.OSType}}") == "linux", "A Linux Docker daemon is required")
     command("docker", "compose", "version")
     command("docker", "buildx", "version")
-    check(Path("/tmp/.X11-unix").is_dir(), "Lokales X11-Socketverzeichnis /tmp/.X11-unix fehlt")
+    check(Path("/tmp/.X11-unix").is_dir(), "Missing local X11 socket directory /tmp/.X11-unix")
 
 
 class Fixtures:
@@ -155,9 +155,9 @@ class Fixtures:
             args += [f"PROFILE_ROOTS={roots}"]
         log = make(ROOT, "generate", *args, env=env, failure=failure)
         if failure:
-            check(not output.exists() or not any(output.iterdir()), "Fehlerhafte Ableitung hat Dateien ausgegeben")
+            check(not output.exists() or not any(output.iterdir()), "Failed workspace generation left output files")
             return log
-        check(git(output, "rev-list", "--count", "HEAD") == "1", "Eigenständiger Git-Initialcommit fehlt")
+        check(git(output, "rev-list", "--count", "HEAD") == "1", "Missing independent initial Git commit")
         return output
 
     def clone(self, source, name):
@@ -203,21 +203,21 @@ def response(host, port):
 
 
 def expect_service(host, port, marker):
-    wait(lambda: response(host, port) == marker, f"Port {port} liefert {marker!r} nicht")
+    wait(lambda: response(host, port) == marker, f"Port {port} did not return {marker!r}")
 
 
 def check_image(image, name, expected):
     args = ("docker", "run", "--rm", image, "cat", "/usr/local/share/devenv/" + name)
-    check(command(*args) == expected, f"Image {image} enthält unerwarteten Marker {name}")
+    check(command(*args) == expected, f"Image {image} contains an unexpected value for marker {name}")
 
 
 def common_build(app, marker, expected, name):
     log = make(app, "build", "SCOPE=team")
-    match = re.search(r"^Teamimage (\S+)", log, re.MULTILINE)
-    check(match is not None, "Teamimage-Herkunft fehlt in der Buildausgabe")
+    match = re.search(r"^Team image (\S+)", log, re.MULTILINE)
+    check(match is not None, "Build output does not identify the team image")
     image = match[1]
     check_image(image, name, marker)
-    check(image.rsplit(":", 1)[1] == expected, "Teamimage trägt nicht den App-HEAD")
+    check(image.rsplit(":", 1)[1] == expected, "Team image tag does not match the app HEAD")
     command("docker", "run", "--rm", image, "sh", "-ec",
             'test ! -e /usr/local/share/devenv/private-marker && '
             'test ! -e /usr/local/share/devenv/debug-marker && '
@@ -228,20 +228,20 @@ def common_build(app, marker, expected, name):
 def project_release(app, output, expected, marker=None):
     make(app, "release", f"OUT={output}")
     files = sorted(output.iterdir())
-    check(len(files) == 3, "Release muss Archiv, Herkunft und Prüfsumme enthalten")
+    check(len(files) == 3, "The release must contain an archive, provenance and checksums")
     archive = next(path for path in files if path.name.endswith(".tar.gz"))
     manifest_path = next(path for path in files if path.name.endswith(".manifest.json"))
     checksum = next(path for path in files if path.name.endswith(".sha256"))
     provenance = json.loads(manifest_path.read_text())
     check(provenance["app_commit"] == expected and provenance["archive"] == archive.name,
-          "Release-Herkunft stimmt nicht")
+          "Release provenance does not match")
     for line in checksum.read_text().splitlines():
         digest, name = line.split("  ")
-        check(digest == hashlib.sha256((output / name).read_bytes()).hexdigest(), f"Prüfsumme für {name} falsch")
+        check(digest == hashlib.sha256((output / name).read_bytes()).hexdigest(), f"Incorrect checksum for {name}")
     with tarfile.open(archive) as tree:
         members = tree.getnames()
         check(not any(".local" in Path(item).parts or "private" in Path(item).parts for item in members),
-              "Release enthält lokale Profildaten")
+              "Release contains local profile data")
         lock = tree.extractfile("workspace.lock").read()
         private_markers = (b"PRIVATE-DOTFILE", b"ben-private", b"private-a", b"private-b",
                            b"UNCOMMITTED-TEAM-MARKER")
@@ -249,12 +249,12 @@ def project_release(app, output, expected, marker=None):
             if entry.isfile():
                 content = tree.extractfile(entry).read()
                 check(not any(probe in content for probe in private_markers),
-                      f"Release enthält private oder uncommittete Daten in {entry.name}")
+                      f"Release contains private or uncommitted data in {entry.name}")
         if marker is not None:
             check(tree.extractfile("marker").read().decode().strip() == marker,
-                  "Release enthält einen anderen Arbeitsbaumstand")
+                  "Release contents differ from the expected working tree")
     pinned = subprocess.check_output(["git", "-C", str(app), "show", f"{expected}:workspace.lock"], env=ENV)
-    check(lock == pinned, "Archiv-Lock weicht von HEAD ab")
+    check(lock == pinned, "Archived lock differs from HEAD")
     return provenance
 
 
@@ -287,14 +287,14 @@ def attached(app, keys):
                     return
             if process.poll() is not None:
                 break
-        raise RuntimeError(f"Interaktiver {target}-Einstieg erreichte {marker!r} nicht:\n"
+        raise RuntimeError(f"Interactive {target} did not reach {marker!r}:\n"
                            + output[-2500:].decode(errors="replace"))
 
     try:
         wait_output(f".devenv/prepare.py {target} docker compose".encode())
         yield wait_output
         os.write(master, detach.encode())
-        check(process.wait(timeout=20) == 0, f"{target} konnte nicht sauber beendet werden")
+        check(process.wait(timeout=20) == 0, f"{target} did not exit cleanly")
     finally:
         os.close(master)
         if process.poll() is None:
@@ -316,7 +316,7 @@ def sessions(app, mux, shell):
         with attached(app, {"ACCEPTANCE_SESSION": "mux", "ACCEPTANCE_DETACH": detach}) as output:
             output(b"ACCEPTANCE-ATTACH-ready", b"printf 'ACCEPTANCE-ATTACH-%s\\n' ready\n")
             current = dev(app, *identity)
-            check(bool(current) and (previous is None or current == previous), f"{mux}-Reattach hat die Sitzung gewechselt")
+            check(bool(current) and (previous is None or current == previous), f"Reattaching to {mux} switched sessions")
             previous = current
 
 
@@ -362,7 +362,7 @@ def ssh_fixture(fixture):
         process = subprocess.Popen(["ssh-agent", "-D", "-a", str(agent)], env=ENV,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            wait(agent.is_socket, "Test-SSH-Agent lauscht nicht")
+            wait(agent.is_socket, "Test SSH agent is not listening")
             ssh = shlex.join(["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                               "-o", f'UserKnownHostsFile="{known}"'])
             env = {**ENV, "SSH_AUTH_SOCK": str(agent), "HOME": str(home), "PROFILE_SSH": "1",
@@ -370,7 +370,7 @@ def ssh_fixture(fixture):
             command("ssh-add", directory / "client", env=env)
             url = f"ssh://fixture@{address}:{port}/fixture/ssh-profile"
             try:
-                wait(lambda: command("git", "ls-remote", url, "HEAD", env=env), "SSH-Profilquelle fehlt")
+                wait(lambda: command("git", "ls-remote", url, "HEAD", env=env), "SSH profile source is missing")
             except RuntimeError:
                 print(command("docker", "logs", container), file=sys.stderr)
                 command("git", "ls-remote", url, "HEAD", env=env)
@@ -392,14 +392,14 @@ def x11(root, env):
     displays = [number for number in range(121, 199)
                 if not Path(f"/tmp/.X11-unix/X{number}").exists()
                 and not Path(f"/tmp/.X{number}-lock").exists()]
-    check(bool(displays), "Kein freier Xvfb-Testdisplay")
+    check(bool(displays), "No free Xvfb display for the test")
     display = f":{secrets.choice(displays)}"
     command("xauth", "-f", authority, "add", display, "MIT-MAGIC-COOKIE-1", secrets.token_hex(16))
     process = subprocess.Popen(["Xvfb", display, "-screen", "0", "800x600x24", "-nolisten", "tcp",
                                 "-auth", str(authority)], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         settings = {**env, "DISPLAY": display, "XAUTHORITY": str(authority), "XDG_RUNTIME_DIR": str(runtime)}
-        wait(lambda: "dimensions:" in command("xdpyinfo", env=settings), "Xvfb mit Testcookie nicht erreichbar")
+        wait(lambda: "dimensions:" in command("xdpyinfo", env=settings), "Cannot reach Xvfb with the test cookie")
         yield settings
     finally:
         process.terminate()
@@ -410,7 +410,7 @@ def ssh_generation(fixture, url, env):
     addon = fixture.root / "extra local source"
     addon.mkdir()
     git(addon, "init", "-q", "-b", "main")
-    (addon / "probe").write_text("übergebene lokale Quelle\n")
+    (addon / "probe").write_text("additional local source\n")
     commit(addon, "Separate local source")
     seed = fixture.root / "local profile checkout"
     seed.mkdir()
@@ -431,13 +431,13 @@ def ssh_generation(fixture, url, env):
     derived = fixture.generate("ssh-derived", profile=seed, env=env, roots=addon)
     pin = read_profile(derived / "workspace.lock")["parent"]
     check(pin["source"] == str(seed) and pin["commit"] == git(seed, "rev-parse", "HEAD"),
-          "Starter hat keine dauerhafte Elternadresse gespeichert")
+          "Generator did not save a persistent parent address")
     make(derived, "config", env=env)
     # Re-resolve and build after the generating toolchain has exited.
     log = make(derived, "build", "SCOPE=team", env=env)
-    image = re.search(r"^Teamimage (\S+)", log, re.MULTILINE)[1]
+    image = re.search(r"^Team image (\S+)", log, re.MULTILINE)[1]
     check_image(image, "ssh-marker", "ssh-parent")
-    note("Separates Template, lokales Profil, zusätzliche Quelle und SSH-Elternprofil geprüft")
+    note("Verified a separate template, local profile, additional source and SSH parent")
 
 
 def team_service():
@@ -495,7 +495,7 @@ def profile_family(fixture):
     }}}))
     (nested.parent / "selection.env").write_text("DEVENV_ACCEPTANCE_NESTED_COMPOSE=./nested/compose.yaml\n")
     (nested.parent / "compose.yaml").write_text(yaml.safe_dump({"include": [{
-        "path": "${DEVENV_ACCEPTANCE_NESTED_COMPOSE:?Fixture-Datei fehlt}", "env_file": "./nested/scope.env",
+        "path": "${DEVENV_ACCEPTANCE_NESTED_COMPOSE:?missing fixture file}", "env_file": "./nested/scope.env",
     }]}))
     (app / "compose.yaml").write_text(yaml.safe_dump({
         "include": [{"path": "${DEVENV_ACCEPTANCE_OUTER_COMPOSE:-./auxiliary/compose.yaml}",
@@ -560,7 +560,7 @@ def profile_family(fixture):
     laptop_child = fixture.generate("laptop-child", profile=f"{developer}#laptop/workspace.yaml", roots=roots)
     pins = [read_profile(profile / "workspace.lock")["parent"] for profile in (customer, laptop_child)]
     check(pins[0]["commit"] == pins[1]["commit"] == nested_commit and pins[0]["manifest"] != pins[1]["manifest"],
-          "Zwei Profile desselben Commits wurden nicht unterschieden")
+          "Two profiles at the same commit were treated as identical")
     return organization, app, app_commit, developer, laptop, debug, customer
 
 
@@ -580,41 +580,41 @@ def private_updates(fixture, app, anna, developer, laptop, debug, customer):
     selected(anna, debug)
     make(anna, "update", "SCOPE=local")
     debug_commit = commit(developer, "Debug enables independently pinned layer")
-    check((customer / "workspace.lock").read_bytes() == old, "Update hat Kindeslock verändert")
+    check((customer / "workspace.lock").read_bytes() == old, "Update changed the child lock")
     selected(anna, customer)
     make(anna, "up")
     check(dev(anna, "sh", "-ec", "test ! -f /usr/local/share/devenv/private-marker && echo pinned") == "pinned",
-          "Kunde-A hat Debug ohne eigenes Update übernommen")
+          "Customer A adopted Debug before updating")
     make(customer, "update")
     check(read_profile(customer / "workspace.lock")["parent"]["commit"] == debug_commit,
-          "Kunde-A hat Debug nach eigenem Update nicht übernommen")
+          "Customer A did not adopt Debug after updating")
     make_marker(layer, "private-b", "private-marker")
     second = commit(layer, "Private B")
     selected(anna, debug)
     make(anna, "update", "SCOPE=local", "LAYER=private-tools")
     check(read_profile(debug / "workspace.lock")["layers"]["private-tools"]["commit"] == second,
-          "Gezieltes privates Update hat den Layer nicht verschoben")
+          "Targeted private update did not advance the layer")
     private_commit = commit(developer, "Update private toolchain lock")
     second_profile = fixture.clone(developer, "anna-private-second")
     second_app = fixture.clone(app, "app-anna-second")
     selected(second_app, second_profile / "debug")
     check(read_profile(second_profile / "debug/workspace.lock")["layers"]["private-tools"]["commit"] == second,
-          "Zweiter privater Checkout hat nicht dieselbe Revision")
+          "Second private checkout has a different revision")
     make(second_app, "build")
     second_image = read_profile(second_app / ".local/compose.json")["services"]["dev"]["image"]
     check_image(second_image, "private-marker", "private-b")
-    check(git(second_profile, "rev-parse", "HEAD") == private_commit, "Falscher privater Git-Stand")
+    check(git(second_profile, "rev-parse", "HEAD") == private_commit, "Incorrect private Git revision")
     selected(anna, customer)
     make(anna, "up")
     check(dev(anna, "cat", "/usr/local/share/devenv/private-marker") == "private-a",
-          "Gezieltes Debug-Update hat Kunde-A vorzeitig verändert")
+          "Targeted Debug update changed Customer A prematurely")
     check(read_profile(customer / "workspace.lock")["parent"]["commit"] == debug_commit,
-          "Kunde-A-Lock wurde ohne Update geändert")
+          "Customer A lock changed without an update")
     check(read_profile(second_profile / "debug/workspace.lock")["layers"]["private-tools"]["commit"] != first,
-          "Private Fixture-Commits müssen verschieden sein")
+          "Private fixture commits must differ")
     check((app / "workspace.lock").read_bytes() == old_team and (laptop / "workspace.lock").read_bytes() == old_laptop,
-          "Update hat fremde Locks verändert")
-    note("Zeitversetztes Elternupdate, gezieltes privates Update und zweiter Profilcheckout geprüft")
+          "Update changed unrelated locks")
+    note("Verified deferred parent updates, a targeted private update and a second profile checkout")
     return layer
 
 
@@ -631,7 +631,7 @@ def lifecycle(fixture, host, agent_env, fingerprint):
     selected(anna, laptop, default=True)
     (ben / ".local").mkdir()
     (ben / ".local/workspace-path").write_text("relative/path\n")
-    check("absoluten Pfad" in make(ben, "up", failure=True), "Ungültiger Profilverweis wurde akzeptiert")
+    check("absolute path" in make(ben, "up", failure=True), "Invalid profile pointer was accepted")
     (ben / ".local/workspace-path").unlink()
     selected(ben, ben_profile)
     alternate = anna / ".local" / 'data $with "quotes"'
@@ -650,88 +650,88 @@ def lifecycle(fixture, host, agent_env, fingerprint):
         "DEVENV_ACCEPTANCE_OUTER_COMPOSE=./auxiliary/compose.yaml\n")
     make(anna, "config")
     make(anna, "up")
-    check(dev(anna, "cat", "/app-bind/marker") == "team-head", "Dynamischer PWD-Bind fehlt")
-    check(dev(anna, "printenv", "ACCEPTANCE_LITERAL") == literal, "Compose hat den Wert erneut interpoliert")
+    check(dev(anna, "cat", "/app-bind/marker") == "team-head", "Missing dynamic PWD bind mount")
+    check(dev(anna, "printenv", "ACCEPTANCE_LITERAL") == literal, "Compose interpolated the value twice")
     make(ben, "up")
     check(compose(anna, "exec", "-T", "aux", "cat", "/built-from", "/live/index.html") ==
-          "aux-absolute\nanna-dynamic-service", "Absoluter Buildkontext oder Bind des Zusatzdiensts fehlt")
+          "aux-absolute\nanna-dynamic-service", "Additional service is missing its absolute build context or bind mount")
     check(compose(ben, "exec", "-T", "aux", "cat", "/built-from", "/live/index.html") ==
-          "aux-fallback\nteam-service", "Relativer Buildkontext oder Bind des Zusatzdiensts fehlt")
+          "aux-fallback\nteam-service", "Additional service is missing its relative build context or bind mount")
     for path, expected in ((anna, "image-entrypoint\nimage-command"), (ben, "team-entrypoint\nteam-command")):
         wait(lambda: compose(path, "exec", "-T", "worker", "cat", "/worker-mode") == expected,
-             f"Worker in {path.name} hat falschen Startbefehl oder Entrypoint")
+             f"Worker in {path.name} has an incorrect startup command or entrypoint")
     check(compose(anna, "exec", "-T", "aux", "sh", "-ec",
                   "grep -q ' /profile-state ' /proc/self/mountinfo; echo layer-volume > /profile-state/proof; "
-                  "cat /profile-state/proof") == "layer-volume", "Volumendeklaration aus Team-Include fehlt im Privatprofil")
+                  "cat /profile-state/proof") == "layer-volume", "Private profile is missing the volume declaration from the team include")
     compose(ben, "exec", "-T", "aux", "test", "!", "-d", "/profile-state")
     scoped = 'include $TOKEN "quoted"'
     for path, override in ((anna, "app-override"), (ben, "include-override")):
         variables = compose(path, "exec", "-T", "aux", "printenv", "INCLUDE_SCOPE", "INCLUDE_OVERRIDE")
-        check(variables == f"{scoped}\n{override}", "Include- und App-Interpolationsumgebung wurden vermischt")
+        check(variables == f"{scoped}\n{override}", "Include and app interpolation environments were mixed")
         values = compose(path, "exec", "-T", "aux", "cat", "/build-scoped", "/command-scoped")
-        check(values == f"{scoped}\n{scoped}", "Build-Argument oder Startkommando verlor Include-Umgebung")
+        check(values == f"{scoped}\n{scoped}", "Build argument or startup command lost the include environment")
         config = path / ".local/compose.json"
-        check(config.stat().st_mode & 0o777 == 0o600, "Erzeugte Compose-Konfiguration ist nicht privat")
+        check(config.stat().st_mode & 0o777 == 0o600, "Generated Compose configuration is not private")
         check(git(path, "check-ignore", ".local/compose.json") == ".local/compose.json",
-              "Erzeugte Compose-Konfiguration wird von Git berücksichtigt")
+              "Git does not ignore the generated Compose configuration")
         check(".local" in (path / ".dockerignore").read_text().splitlines(),
-              "Build-Kontext schließt die lokale Compose-Konfiguration nicht aus")
+              "Build context includes the local Compose configuration")
     models = [read_profile(path / ".local/compose.json") for path in (anna, ben)]
-    check(models[0]["name"] != models[1]["name"], "Checkouts teilen Compose-Projektnamen")
+    check(models[0]["name"] != models[1]["name"], "Checkouts share a Compose project name")
     ben_id = compose(ben, "ps", "-q", "dev")
     ben_started = command("docker", "inspect", "--format", "{{.State.StartedAt}}", ben_id)
     for path, home in ((anna, "anna-home"), (ben, "ben-home")):
-        check(dev(path, "cat", "/organization/marker") == "organization-mount", "Organisationsmount fehlt")
-        check(dev(path, "cat", "/usr/local/share/devenv/org-marker") == "org", "Organisationsbuild fehlt")
-        check(dev(path, "cat", "/usr/local/share/devenv/team-marker") == "team-head", "Teamtoolchain fehlt")
+        check(dev(path, "cat", "/organization/marker") == "organization-mount", "Missing organization mount")
+        check(dev(path, "cat", "/usr/local/share/devenv/org-marker") == "org", "Missing organization build marker")
+        check(dev(path, "cat", "/usr/local/share/devenv/team-marker") == "team-head", "Missing team toolchain")
         dev(path, "sh", "-ec", f"echo {home} > ~/.acceptance-home")
     dev(anna, "sh", "-ec", "echo local-edit > /organization-editable/marker")
     check(dev(anna, "cat", "/organization/marker") == "organization-mount",
-          "Schreibbarer Mount hat gesperrten Organisationsstand verändert")
+          "Writable mount changed the pinned organization revision")
     check(dev(ben, "cat", "/organization-editable/marker") == "organization-mount",
-          "Schreibbarer Mount wurde checkoutübergreifend geteilt")
-    check(dev(anna, "cat", "/laptop/marker") == "laptop-mount", "Laptop-Mount fehlt")
-    check(dev(anna, "cat", "/usr/local/share/devenv/laptop-marker") == "laptop", "Laptop-Toolchain fehlt")
-    check(dev(anna, "cat", "/home/dev/.topology") == "laptop", "Datei vor Profilwechsel fehlt")
+          "Writable mount was shared across checkouts")
+    check(dev(anna, "cat", "/laptop/marker") == "laptop-mount", "Missing laptop mount")
+    check(dev(anna, "cat", "/usr/local/share/devenv/laptop-marker") == "laptop", "Missing laptop toolchain")
+    check(dev(anna, "cat", "/home/dev/.topology") == "laptop", "Missing file before switching profiles")
     ports = [dynamic_port(path, "team-http") for path in (anna, ben)]
-    check(ports[0] != ports[1], "Dynamische Hostports sind nicht checkoutbezogen")
+    check(ports[0] != ports[1], "Dynamic host ports are shared across checkouts")
     expect_service(host, ports[0], "anna-dynamic-service")
     expect_service(host, ports[1], "team-service")
     reset_ports = [dynamic_port(path, "reset-http") for path in (anna, ben)]
     expect_service(host, reset_ports[0], "anna-dynamic-service")
     expect_service(host, reset_ports[1], "team-service")
-    note("Organisation, Mounts und zwei parallele veröffentlichte Teamdienste gestartet")
+    note("Started organization mounts and two concurrently published team services")
     sessions(anna, "tmux", "/bin/bash")
-    note("Organisation, Teamdienst, parallele Checkouts, getrennte Homes und Bash/tmux geprüft")
+    note("Verified organization and team services, parallel checkouts, separate homes and Bash/tmux")
 
     selected(anna, customer)
     make(anna, "editor")
     reset_service = compose(anna, "ps", "-q", "reset-http")
     check(reset_service and not command("docker", "port", reset_service),
-          "Compose-Reset lässt einen Hostport veröffentlicht")
+          "Compose reset left a host port published")
     try:
         response(host, reset_ports[0])
     except OSError:
         pass
     else:
-        raise RuntimeError("Durch Compose-Reset entfernter Hostport ist weiterhin erreichbar")
+        raise RuntimeError("A host port removed by Compose reset is still reachable")
     expect_service(host, reset_ports[1], "team-service")
-    check(dev(anna, "cat", "/debug/marker") == "debug-mount", "Debug-Mount fehlt")
-    check(dev(anna, "cat", "/usr/local/share/devenv/debug-marker") == "debug", "Debug-Toolchain fehlt")
+    check(dev(anna, "cat", "/debug/marker") == "debug-mount", "Missing debug mount")
+    check(dev(anna, "cat", "/usr/local/share/devenv/debug-marker") == "debug", "Missing debug toolchain")
     debug_service = read_profile(anna / ".local/compose.json")["services"]["dev"]
     debug_image = debug_service["image"]
     check(command("docker", "run", "--rm", debug_image, "cat", "/home/dev/.debug-marker") ==
-          "PRIVATE-DOTFILE-DEBUG", "Debug-Dotfile im Image stammt vom falschen Manifestort")
+          "PRIVATE-DOTFILE-DEBUG", "The debug dotfile in the image came from the wrong manifest directory")
     dev(anna, "sh", "-ec", "test ! -e ~/.debug-marker && test ! -e ~/.devenv-dotfiles.json && "
         "test ! -e ~/.devenv-dotfiles.lock && echo edited > ~/.topology")
     check(dev(anna, "/usr/local/libexec/devenv/editor-shell", "-c", "echo $ZSH_VERSION"),
-          "Editor nutzt die falsche Shell")
+          "The editor is using the wrong shell")
     dev(anna, "sh", "-ec", "test ! -e /laptop && test ! -e /usr/local/share/devenv/laptop-marker")
     sessions(anna, "screen", "/bin/zsh")
     with x11(fixture.root, agent_env) as env:
         make(anna, "up", env=env)
-        check(fingerprint in dev(anna, "ssh-add", "-l"), "SSH-Testschlüssel fehlt im Agent des Containers")
-        check("dimensions:" in dev(anna, "xdpyinfo"), "Xvfb/Xauthority im Container nicht erreichbar")
+        check(fingerprint in dev(anna, "ssh-add", "-l"), "SSH test key is missing from the container agent")
+        check("dimensions:" in dev(anna, "xdpyinfo"), "Cannot reach Xvfb using Xauthority in the container")
     make(anna, "up")
     dev(anna, "sh", "-ec", 'test -z "${DISPLAY:-}" && test -z "${SSH_AUTH_SOCK:-}"')
     dev(anna, "sh", "-ec", 'test -f .agents/skills/template-update/SKILL.md && '
@@ -741,62 +741,62 @@ def lifecycle(fixture, host, agent_env, fingerprint):
     compose(anna, "exec", "-T", "--user", "root", "debug-http",
             "sh", "-ec", "echo debug-persistent > /data/index.html; echo local-debug > /debug-editable/marker")
     check(dev(anna, "cat", "/debug/marker") == "debug-mount",
-          "Schreibbarer Compose-Mount hat gesperrten Debug-Stand verändert")
+          "Writable Compose mount changed the pinned debug revision")
     debug_port = dynamic_port(anna, "debug-http")
     expect_service(host, debug_port, "debug-persistent")
     selected(anna, laptop)
     make(anna, "up")
     check(compose(anna, "exec", "-T", "aux", "cat", "/profile-state/proof") == "layer-volume",
-          "Privatprofil hat sein Volume beim Wechsel verloren")
+          "Private profile lost its volume when switching profiles")
     old_service = command("docker", "ps", "-aq", "--filter",
                           f"label=com.docker.compose.project={models[0]['name']}",
                           "--filter", "label=com.docker.compose.service=debug-http")
-    check(not old_service, "Abgewählter Dienstcontainer wurde nicht entfernt")
+    check(not old_service, "Deselected service container was not removed")
     try:
         response(host, debug_port)
     except OSError:
         pass
     else:
-        raise RuntimeError("Abgewählter Debug-Dienst hat seinen Port nicht freigegeben")
-    check(dev(anna, "cat", "/home/dev/.topology") == "edited", "Profilwechsel hat das Home überschrieben")
+        raise RuntimeError("Deselected debug service did not release its port")
+    check(dev(anna, "cat", "/home/dev/.topology") == "edited", "Switching profiles overwrote the home directory")
     selected(anna, customer)
     make(anna, "up")
     expect_service(host, dynamic_port(anna, "debug-http"), "debug-persistent")
     check(compose(ben, "ps", "-q", "dev") == ben_id and command(
         "docker", "inspect", "--format", "{{.State.StartedAt}}", ben_id) == ben_started,
-        "Bens Container wurde beim Profilwechsel verändert")
+        "Switching profiles changed Ben's container")
     expect_service(host, ports[1], "team-service")
-    note("Zsh/Screen und Editor, SSH/X11, Headless, Dotfiles und Dienstwechsel geprüft")
+    note("Verified Zsh/Screen, editor access, SSH/X11, headless operation, dotfiles and service switching")
     layer = private_updates(fixture, app, anna, developer, laptop, debug, customer)
     check((ben_profile / "workspace.lock").read_bytes() == ben_lock and
           dev(ben, "cat", "/usr/local/share/devenv/private-marker") == "ben-private",
-          "Annas Update hat Bens privaten Stand verändert")
+          "Anna's update changed Ben's private revision")
     lock = (customer / "workspace.lock").read_bytes()
     make(anna, "rebuild")
-    check((customer / "workspace.lock").read_bytes() == lock, "Rebuild hat Revisionen verschoben")
+    check((customer / "workspace.lock").read_bytes() == lock, "Rebuilding changed pinned revisions")
     make(anna, "up")
     check(dev(anna, "cat", "/home/dev/.acceptance-home") == "anna-home" and
-          dev(ben, "cat", "/home/dev/.acceptance-home") == "ben-home", "Home ging bei Build oder Wechsel verloren")
+          dev(ben, "cat", "/home/dev/.acceptance-home") == "ben-home", "Home directory did not survive a build or profile switch")
     for path in (anna, ben, ci):
         app_clean(path, revision)
-        check(git(path, "branch", "--show-current") == branches[path], "Profilwechsel hat App-Branch verändert")
+        check(git(path, "branch", "--show-current") == branches[path], "Switching profiles changed the app branch")
 
     moved = fixture.root / "offline private repository"
     developer.rename(moved)
     layer.rename(fixture.root / "offline private layer")
-    check((anna / ".local/workspace-path").is_file(), "Lokaler Verweis für Teamabnahme fehlt")
+    check((anna / ".local/workspace-path").is_file(), "Missing local profile pointer for team acceptance")
     common_build(ci, "team-head", revision, "team-marker")
     project_release(ci, fixture.root / "ci-release", revision, "team-head")
     (anna / "marker").write_text("UNCOMMITTED-TEAM-MARKER\n")
     team_image = common_build(anna, "team-head", revision, "team-marker")
     check(command("docker", "run", "--rm", team_image, "cat", "/home/dev/.team-proof") == "team-head",
-          "Teamimage verwendet lokalen Buildkontext statt gepinntes Dotfile")
+          "Team image used the local build context instead of the pinned dotfile")
     project_release(anna, fixture.root / "anna-release", revision, "team-head")
     (anna / "marker").write_text("team-head\n")
     app_clean(anna, revision)
     fixture.down(anna)
     fixture.down(ben)
-    note("Rebuild, VM-Dry-Run sowie Team-Build und Release bei unerreichbaren privaten Quellen geprüft")
+    note("Verified rebuild, VM dry run, team build and release with private sources unavailable")
     return app
 
 
@@ -814,9 +814,9 @@ def fixed_binding(fixture, app, host):
     make(first, "up")
     expect_service(host, port, "team-service")
     log = make(second, "up", failure=True)
-    check(str(port) in log and ("allocated" in log or "address already in use" in log), "Fester Portkonflikt fehlt")
+    check(str(port) in log and ("allocated" in log or "address already in use" in log), "Expected a fixed host port conflict")
     expect_service(host, port, "team-service")
-    note("Feste Hostport-Kollision bei weiterlaufendem erstem Dienst geprüft")
+    note("Verified fixed host port collision while the first service continued running")
 
 
 def adjacent_sources(fixture):
@@ -839,7 +839,7 @@ def adjacent_sources(fixture):
     (layer / "marker").write_text("org-dirty\n")
     image = common_build(app, "org-a", revision, "adjacent-marker")
     provenance = project_release(app, fixture.root / "adjacent-release", revision)
-    check(any(item["commit"] == first for item in provenance["layers"]), "Herkunft des Nachbarlayers fehlt")
+    check(any(item["commit"] == first for item in provenance["layers"]), "Missing provenance for the adjacent layer")
 
     backup = fixture.root / "offline-org"
     layer.rename(backup)
@@ -848,18 +848,18 @@ def adjacent_sources(fixture):
     builds = make(app, "build", "SCOPE=team", failure=True)
     releases = make(app, "release", f"OUT={output}", failure=True)
     for log in (builds, releases):
-        check(str(layer) in log and first in log, "Diagnose nennt Nachbarquelle und A nicht")
-    check(not output.exists(), "Release einer unerreichbaren Quelle hat Artefakte ausgegeben")
+        check(str(layer) in log and first in log, "Diagnostic does not identify the adjacent source and commit A")
+    check(not output.exists(), "Release produced artifacts for an unreachable source")
     command("docker", "image", "inspect", image, failure=True)
     git(directory, "clone", "-q", "--depth", "1", backup.as_uri(), str(layer))
-    check(git(layer, "rev-parse", "HEAD") == second, "Shallow-Klon enthält B nicht")
+    check(git(layer, "rev-parse", "HEAD") == second, "Shallow clone is missing commit B")
     git(layer, "cat-file", "-e", first, failure=True)
     backup.rename(fixture.root / "disconnected-org")
     output = fixture.root / "failed-shallow-release"
     log = make(app, "release", f"OUT={output}", failure=True)
     check(str(layer) in log and first in log and not output.exists(),
-          "Release mit fehlendem A meldet keinen eindeutigen Fehler oder hat Artefakte ausgegeben")
-    note("Commit A aus benachbarter Quelle, Ausfall und fehlendes Git-Objekt im flachen Klon geprüft")
+          "Release failed to diagnose missing commit A or produced artifacts")
+    note("Verified adjacent commit A, source failure and a missing Git object in a shallow clone")
 
 
 def vm_acceptance(fixture):
@@ -881,9 +881,9 @@ def vm_acceptance(fixture):
         options = ["-a"] if kind == "container" else []
         remaining = command("docker", kind, "ls", *options, "-q", "--filter",
                             f"label=com.docker.compose.project={project}")
-        check(not remaining, f"Testressource nach Bereinigung vorhanden: {kind} {remaining}")
-    check(not any((app / ".local/vm-tests").iterdir()), "Lokale Testkonfiguration übrig")
-    note("QEMU-Prozess, Webkonsole und Bereinigung des Testprojekts geprüft")
+        check(not remaining, f"Test resource still present after cleanup: {kind} {remaining}")
+    check(not any((app / ".local/vm-tests").iterdir()), "Local test configuration remains after cleanup")
+    note("Verified the QEMU process, web console and test project cleanup")
 
 
 def sandbox_acceptance(fixture):
@@ -912,37 +912,37 @@ def sandbox_acceptance(fixture):
     mode.write_text("on\n")
     make(app, "up")
     for key, value in docker_values.items():
-        check(dev(app, "printenv", f"INTERPOLATED_{key}") == value, f"Compose änderte den Wert von {key}")
+        check(dev(app, "printenv", f"INTERPOLATED_{key}") == value, f"Compose changed the value of {key}")
     dev(app, "sh", "-ec", 'test "$(id -un)" = dev && echo live > "$HOME/.sandbox-proof"')
     dev(app, "bwrap", "--unshare-user", "--unshare-pid", "--unshare-net", "--ro-bind", "/", "/",
         "--dev", "/dev", "--proc", "/proc", "--", "/bin/true")
     dev(app, "codex", "sandbox", "--", "/bin/true")
     dev(app, "codex", "sandbox", "-c", 'sandbox_mode="read-only"', "--",
         "/bin/sh", "-ec", "if touch /workspace/.sandbox-write; then exit 1; fi")
-    check(not (app / ".sandbox-write").exists(), "Codex-Sandbox ließ einen Schreibzugriff zu")
+    check(not (app / ".sandbox-write").exists(), "The Codex sandbox allowed a write")
 
     container = compose(app, "ps", "-q", "dev")
     helper = compose(app, "ps", "-q", "helper")
     info, other = json.loads(command("docker", "inspect", container, helper))
     profile = "devenv-agent-delivery-v1"
     check(info["AppArmorProfile"] == profile and other["AppArmorProfile"] != profile,
-          "AppArmor-Profil gilt nicht ausschließlich für dev")
+          "AppArmor profile must apply exclusively to dev")
     check(not info["HostConfig"]["Privileged"] and not info["HostConfig"]["CapAdd"],
-          "Workspace-Sandbox wurde mit Privilegien oder zusätzlichen Capabilities gestartet")
+          "Workspace sandbox started with privileges or additional capabilities")
     check(any(option.startswith("seccomp={") for option in info["HostConfig"]["SecurityOpt"]),
-          "Seccomp-Profil wurde nicht übernommen")
+          "Seccomp profile was not applied")
     for key in ("MaskedPaths", "ReadonlyPaths"):
         expected = [path for path in other["HostConfig"][key]
                     if path != "/proc" and not path.startswith("/proc/")]
-        check(info["HostConfig"][key] == expected, f"Docker-Vorgaben für {key} wurden unerwartet verändert")
+        check(info["HostConfig"][key] == expected, f"Docker defaults for {key} changed unexpectedly")
 
     make(app, "editor")
     container = compose(app, "ps", "-q", "dev")
     sessions(app, "tmux", "/bin/bash")
-    check(compose(app, "ps", "-q", "dev") == container, "Einstiege verwenden unterschiedliche Dev-Container")
+    check(compose(app, "ps", "-q", "dev") == container, "Entry points used different dev containers")
     make(app, "stop")
     make(app, "up")
-    check(compose(app, "ps", "-q", "dev") == container, "Neustart änderte den Dev-Container")
+    check(compose(app, "ps", "-q", "dev") == container, "Restart changed the dev container")
 
     editor = json.loads((app / ".devcontainer/devcontainer.json").read_text())
     hooks = [editor[name] for name in ("postStartCommand", "postAttachCommand")]
@@ -950,11 +950,11 @@ def sandbox_acceptance(fixture):
         dev(app, *hook)
     # Simulate an editor rebuilding the Compose service after initializeCommand.
     compose(app, "up", "-d", "--no-build", "--no-deps", "--force-recreate", "dev")
-    check(compose(app, "ps", "-q", "dev") != container, "Editor-Fixture hat dev nicht neu erstellt")
+    check(compose(app, "ps", "-q", "dev") != container, "Editor fixture did not recreate dev")
     for hook in hooks:
         diagnosis = compose(app, "exec", "-T", "--user", editor["remoteUser"], "dev", *hook, failure=True)
         check(all(part in diagnosis for part in ("make down", "make up", "Reopen in Container")),
-              "Editor-Hook nennt keinen Wiederherstellungsweg")
+              "Editor hook did not provide recovery instructions")
     make(app, "down")
     make(app, "editor")
     container = compose(app, "ps", "-q", "dev")
@@ -966,26 +966,26 @@ def sandbox_acceptance(fixture):
     make(app, "up")
     portable = compose(app, "ps", "-q", "dev")
     check(portable != container and compose(app, "ps", "-q", "helper") == helper,
-          "Sandbox-Wechsel erstellte unerwartete Dienste neu")
+          "Switching sandbox modes recreated unexpected services")
     portable_info, = json.loads(command("docker", "inspect", portable))
     check(portable_info["AppArmorProfile"] == other["AppArmorProfile"],
-          "Portable Konfiguration verwendet ein Sandbox-Profil")
+          "Portable configuration uses a sandbox profile")
     for key in ("MaskedPaths", "ReadonlyPaths"):
         check(portable_info["HostConfig"][key] == other["HostConfig"][key],
-              f"Portable Konfiguration weicht für {key} vom Docker-Standard ab")
+              f"Portable configuration differs from the Docker default for {key}")
     for hook in hooks:
         dev(app, *hook)
-    check(dev(app, "cat", "/home/dev/.sandbox-proof") == "live", "Home-Volume ging beim Sandbox-Wechsel verloren")
+    check(dev(app, "cat", "/home/dev/.sandbox-proof") == "live", "Home volume did not survive the sandbox mode switch")
     make(app, "down")
-    check(not compose(app, "ps", "-a", "-q"), "Container nach make down übrig")
-    note("Bubblewrap, Codex-Dateisystemschutz, Dienstisolierung und Workspace-Einstiege geprüft")
+    check(not compose(app, "ps", "-a", "-q"), "Containers remain after make down")
+    note("Verified Bubblewrap, Codex filesystem protection, service isolation and workspace entry points")
 
 
 def main():
     require()
     base = Path(os.environ.get("ACCEPTANCE_TMPDIR", ROOT.parent)).resolve()
     if base.is_relative_to(ROOT):
-        raise RuntimeError("ACCEPTANCE_TMPDIR muss außerhalb des Template-Checkouts liegen")
+        raise RuntimeError("ACCEPTANCE_TMPDIR must be outside the template checkout")
     host = os.environ.get("ACCEPTANCE_DOCKER_HOST", "127.0.0.1")
     with tempfile.TemporaryDirectory(prefix="wa-", dir=base) as temporary, ExitStack() as cleanup:
         fixture = Fixtures(Path(temporary), cleanup)
@@ -1000,11 +1000,11 @@ def main():
             app = lifecycle(fixture, host, env, fingerprint)
         fixed_binding(fixture, app, host)
         adjacent_sources(fixture)
-    note("Workspace-Abnahme erfolgreich")
+    note("Workspace acceptance checks passed")
 
 
 if __name__ == "__main__":
     try:
         main()
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-        raise SystemExit(f"Abnahme fehlgeschlagen: {error}") from None
+        raise SystemExit(f"Acceptance failed: {error}") from None

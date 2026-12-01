@@ -1,34 +1,30 @@
-# Von Schnittstelle 1 auf 2 aktualisieren
+# Migrate runtime interface 1 to 2
 
-Beginne mit dem geprüften Updateplan und einem separaten Updatebranch.
-Eine bestehende Installation mit Schnittstelle 1 kann das neueste
-Major-Release noch übersehen. Verwende dann den Update-Skill samt
-Prüfwerkzeug aus einem geprüften Checkout der neuen Quelle und führe
-auch dessen `infra/template-update.py` aus. Die vorhandenen
-Copier-Metadaten bleiben die Grundlage.
+Start from the verified update plan on a separate update branch. An interface 1
+installation may overlook the latest major release. If so, use the update skill,
+its checker and `infra/template-update.py` from a verified checkout of the new
+source. Keep the existing Copier metadata as the baseline.
 
-1. Rendere den belegten Zielstand zusätzlich mit Copier in ein temporäres
-   Verzeichnis und vergleiche die beiden Projektdateien. Verwende dieselbe
-   Basisvariante und denselben Projektnamen wie im Ausgangsstand.
-2. Übernimm den neuen `base`-Build sowie `dev.extends` in `compose.yaml`.
-   Erhalte Projektnamen, Service-Namen, Volume-Name und Home-Pfad. Übertrage
-   eigene Mounts, Env-Werte, Laufzeitbefehle, Build-Argumente und weitere
-   Dienste. Die Shell aus `.devenv.json` gehört zu `dev.environment.SHELL`.
-3. Übertrage eigene Dockerfile-Anweisungen aus dem bisherigen Projekt
-   sowie Einträge aus `project/packages.txt` und den bewusst ausgewählten
-   Tool-Paketen in das neue Dockerfile. Starte vom neuen `FROM base` und
-   behalte `USER dev` am Ende. Für eine ausgewählte Personal-Stufe oder
-   andere Build-Kontexte überträgst du deren explizite Referenzen und
-   bindest den vorhandenen Home-Hook ein. Prüfe dabei insbesondere, unter
-   welchem Pfad die Dotfiles tatsächlich gebaut werden. Ein bereits
-   kompatibles Dockerfile kann direkt in den Test aus Schritt 5 gehen.
-4. Belasse alte Lockdateien, Quellen und importierte Skills als
-   Referenz für die Migration. Die neuen Laufzeitbefehle beziehen ihre
-   Einstellungen aus Compose und Dockerfile. Ersetze einen alten Home-Pfad,
-   Socket oder benutzerdefinierten Startmechanismus erst, wenn dessen
-   Zuordnung geklärt ist. Bei unklarer Zuordnung nenne Datei und Einstellung
-   und halte auf dem Updatebranch an.
-5. Prüfe den Diff und `make config`. Prüfe den Build und Start mit
-   `make build` und `make up` in einem Testprojekt mit eigenem Compose-Namen
-   und Test-Home. Prüfe den Erhalt von eigenen Skills und lokalen Secrets.
-   Aktualisiere erst dann den Hauptbranch nach dem normalen Skill-Ablauf.
+1. For comparison, render the verified target with Copier into a temporary
+   directory using the original base variant and project name. Compare the
+   generated `compose.yaml` and Dockerfile with the project versions.
+2. Transfer the new `base` build and `dev.extends` into `compose.yaml`.
+   Preserve project and service names, volume name and home path. Carry over
+   custom mounts, environment values, runtime commands, build arguments and
+   additional services. Move the shell from `.devenv.json` into
+   `dev.environment.SHELL`.
+3. Transfer project Dockerfile instructions, `project/packages.txt` entries
+   and deliberately selected tool packages into the new Dockerfile. Start
+   from the new `FROM base` and end with `USER dev`. For a selected personal
+   stage or other build contexts, transfer their explicit references and
+   include the existing home hook. Check where the dotfiles are built.
+   An already compatible Dockerfile can go directly to the test in step 5.
+4. Keep old lock files, sources and imported skills as migration references.
+   The new runtime commands use Compose and the Dockerfile. Before changing
+   an old home path, socket or custom startup mechanism, establish its new
+   location or equivalent. If unclear, identify the affected file and setting,
+   then stop on the update branch.
+5. Review the diff and run `make config`. Verify `make build` and `make up`
+   in a test project with a separate Compose name and test home. Confirm
+   that custom skills and local secrets survived. Then follow the normal
+   update procedure to integrate into the main branch.

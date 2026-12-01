@@ -1,72 +1,69 @@
 ---
 name: provision-vm
-description: Richte eine gewünschte VM im QEMU-Container ein. Kläre Betriebssystem und Einsatz im Dialog, prüfe den Gastzugang und räume automatisch erzeugte Test-VMs nach ihrem Test auf.
+description: Provision a guest VM in a QEMU container. Clarify the guest operating system and use case, verify access, and clean up VMs created for automated tests.
 ---
 
-# VM provisionieren
+# Provision a VM
 
-### Gast auswählen
+## Choose the guest
 
-Übernimm alle Angaben aus Auftrag und Gespräch. Bei `$provision-vm` ohne Kontext
-frage zuerst „Welches Betriebssystem soll die VM haben?“. Bei „Ubuntu“ kläre
-eine offene Versionswahl mit einem konkreten Vorschlag, etwa „Soll ich die
-aktuelle LTS-Version nehmen?“. Frage nach Server oder Desktop, wenn beides
-plausibel ist und den gewünschten Zugang verändert. Ist zum Beispiel eine
-grafische Anwendung zu testen, ergibt sich der Desktop bereits aus dem Zweck.
-Liegen mehrere Angaben bereits vor, frage nur nach der verbleibenden
-Entscheidung. Bei einem vollständigen Auftrag gehe direkt zur Vorschau.
+Use the details already provided in the request and conversation. For a bare
+`$provision-vm` invocation, ask which operating system the VM should run. If
+the user says “Ubuntu” and leaves the version open, offer a concrete choice,
+such as the current LTS release. Ask about server or desktop when either is
+plausible and the answer changes how the user will access the VM. A request
+to test a graphical application may already imply a desktop. Ask only about
+remaining decisions. With a complete request, proceed to the preview.
 
-Leite CPU, RAM, Disk und Port aus Einsatz und verfügbaren Ressourcen ab.
-Die Standardwerte sind 2 vCPUs, 4 GiB RAM, eine wachsende
-64-GiB-Disk und Port 8006 auf Host-Loopback. Wähle für eine zusätzliche VM einen eigenen Namen und freien Port. Nenne
-relevante Annahmen kurz.
-Eine vom Operator bestellte VM bleibt erhalten, auch wenn er darin Software
-testen will. Eine VM, die du als Fixture für einen automatisierten Test
-anlegst, gehört nur diesem Testlauf.
+Choose CPU, RAM, disk size and port based on the workload and available
+resources. Defaults are 2 vCPUs, 4 GiB RAM, a growing 64 GiB disk and port
+8006 on host loopback. Assign an additional VM its own name and a free port.
+State relevant assumptions. An operator-requested VM persists, including when
+the operator wants to test software in it. A VM created as an automated test
+fixture belongs only to that test run.
 
-### Medium und Start
+## Preview the VM
 
-Nutze den mitgelieferten Starter `scripts/provision-vm.py` in der normalen
-Entwicklungsumgebung. Er startet einen QEMU-Geschwistercontainer auf dem
-lokalen Linux-x86_64-Docker-Host mit KVM und TUN.
+Run the supplied [launcher](scripts/provision-vm.py) from the development
+workspace. It starts a sibling QEMU container on a local Linux x86_64 Docker
+host with KVM and TUN.
 
-Wähle ein Bootkürzel des verwendeten QEMU-Images, wenn dessen tatsächlicher
-Inhalt zu Version und Edition passt. Für einen genauer bezeichneten Gast
-ermittle ein passendes offizielles Bootmedium und übergib es mit
-`--boot-url URL`. Ein bootfertiges Disk-Image kann eine Installation ersparen.
-QEMU unterstützt unter anderem QCOW2, Raw und Installations-ISOs. `--iso URL`
-funktioniert weiterhin. Beachte die Hinweise des Herausgebers zur ersten
-Anmeldung und Initialisierung. [Bootquellen von qemux/qemu](https://github.com/qemus/qemu/blob/v7.50/readme.md#how-can-i-use-my-own-image)
+Use the QEMU image's boot shorthand when its contents match the requested
+version and edition. For a more specific guest, find official boot media and
+pass `--boot-url URL`. A bootable disk image can save an installation step.
+QEMU supports QCOW2, raw images and installer ISOs, among other formats.
+`--iso URL` also works. Follow the publisher's first-login and initialization
+instructions. [Supported boot media](https://github.com/qemus/qemu/blob/v7.50/readme.md#how-can-i-use-my-own-image)
 
-Erzeuge mit `--dry-run` eine Vorschau. Nenne den konkreten Startbefehl,
-QEMU-Image, Download, Ressourcen, Geräte, Netzwerkrechte und Ports. Für den
-tatsächlichen Start gelten die Projektfreigaben. Eine bereits erteilte passende
-Freigabe gilt weiter.
+Use `--dry-run` to preview the configuration. State the exact start command,
+QEMU image, downloads, resources, devices, network privileges and ports.
+Follow the project's approval rules before starting. An existing approval
+covering the operation remains valid.
 
-### Gast bereitstellen
+## Start and verify the guest
 
-Führe nach Freigabe den gewählten Aufruf aus. Warte auf den Bootvorgang,
-initialisiere den Gast passend zum Medium und prüfe den gewünschten Zugang.
-Verwende bei einem Installer die für das Gast-OS vorgesehene unbeaufsichtigte
-Einrichtung oder bediene die grafische Konsole. Für Agenten ist auch der
-QEMU-Monitor im Container nutzbar (beim mitgelieferten Image unter
-`/run/shm/monitor.sock`), etwa für Bildschirmabzüge und Tastatureingaben.
-Prüfe bei einem Server die Anmeldung und die Betriebssystemkennung, bei einem
-Desktop die grafische Anmeldung oder Sitzung. Berichte den tatsächlich
-geprüften Zugang. Wenn nur der Installer läuft, ist die Gastinstallation offen.
+After approval, execute the chosen command. Wait for boot, initialize the
+guest as required by the media and verify the requested access. For installer
+media use the guest OS's unattended installation method or its graphical
+console. Agents can use the QEMU monitor in the container for screenshots
+and keyboard input. The supplied image exposes it at `/run/shm/monitor.sock`.
 
-### Lebensdauer
+For a server, verify login and OS identity. For a desktop, verify graphical
+login or the desktop session. Report the access actually tested. If only
+the installer is running, report the guest installation as pending.
 
-- **Operator-VM:** Nutze einen stabilen Namen. Die Konfiguration liegt unter
-  `.local/vms/<name>/compose.json`. Ein identischer Aufruf kann die VM erneut
-  starten. `stop` und `down` erhalten die Disk. Änderungen an bestehenden
-  Datenträgern und deren Löschung brauchen einen passenden Auftrag.
-- **Automatisierter Test:** Übergib zuletzt `--test-command PROGRAMM ARGUMENTE…`.
-  Das Programm läuft in der aufrufenden Umgebung. Es erhält
-  `PROVISION_VM_CONTAINER`, `PROVISION_VM_CONSOLE` (Host-Loopback) und
-  `PROVISION_VM_COMPOSE_FILE`. Sein Setup wartet auf das für den Test nötige
-  Gastsignal. Der Starter vergibt ein eigenes Compose-Projekt und standardmäßig
-  einen dynamischen lokalen Port. Er entfernt dessen Container, Netzwerk,
-  Disk und lokale Konfiguration bei Erfolg, Testfehler und regulärem Abbruch.
-  Ist Docker beim Aufräumen unerreichbar, nutze die erhaltene Konfiguration
-  und den zu Beginn ausgegebenen Bereinigungsbefehl für genau diesen Lauf.
+## VM lifetime
+
+- **Operator VM.** Use a stable name. Configuration is stored in
+  `.local/vms/<name>/compose.json`. Repeating the same invocation can restart
+  the VM. Both `stop` and `down` preserve the disk. Changing or deleting an
+  existing disk requires an appropriate request.
+- **Automated test.** Pass `--test-command PROGRAM ARGS…` last. The program
+  runs in the caller's environment with `PROVISION_VM_CONTAINER`,
+  `PROVISION_VM_CONSOLE` (host loopback) and `PROVISION_VM_COMPOSE_FILE`.
+  Its setup must wait for the guest signal required by the test. The launcher
+  creates a separate Compose project and uses a dynamic local port by default.
+  It removes the container, network, disk and local configuration after success,
+  a test failure or normal interruption. If Docker becomes unavailable during
+  cleanup, use the saved configuration and the cleanup command printed at the
+  beginning of that run.

@@ -39,7 +39,7 @@ def diff_check(root, *args):
     marker_only = diagnostics and all(re.fullmatch(
         rb'.*:[0-9]+: leftover conflict marker', line) for line in diagnostics)
     if result.returncode and not (result.returncode == 2 and marker_only and not result.stderr):
-        raise ValueError('Git-Diff-Prüfung fehlgeschlagen; Whitespace/Diagnose prüfen.')
+        raise ValueError('Git diff check failed. Check whitespace and Git diagnostics.')
 
 
 def git(root, *args):
@@ -49,28 +49,28 @@ def git(root, *args):
                             env={**os.environ, 'GIT_ALLOW_PROTOCOL': protocols, 'GIT_TERMINAL_PROMPT': '0'})
     if result.returncode:
         # Git errors can echo a credential-bearing URL; do not relay stderr.
-        raise ValueError(f'Git-Prüfung fehlgeschlagen: {args[0]}')
+        raise ValueError(f'Git check failed: {args[0]}')
     return result.stdout.strip()
 
 
 def tools():
     if sys.version_info < (3, 10):
-        raise ValueError('Python >=3.10 erforderlich.')
+        raise ValueError('Python >=3.10 is required.')
     try:
         installed = version('copier')
     except PackageNotFoundError as exc:
-        raise ValueError(f'Copier {COPIER_VERSION} fehlt.') from exc
+        raise ValueError(f'Copier {COPIER_VERSION} is missing.') from exc
     if installed != COPIER_VERSION:
-        raise ValueError(f'Copier exakt {COPIER_VERSION} erforderlich.')
+        raise ValueError(f'Exactly Copier {COPIER_VERSION} is required.')
     numbers = re.search(r'(\d+)\.(\d+)', git(Path.cwd(), '--version'))
     if not numbers or tuple(map(int, numbers.groups())) < (2, 27):
-        raise ValueError('Git >=2.27 erforderlich.')
+        raise ValueError('Git >=2.27 is required.')
 
 
 def repository(project):
     root = Path(git(project, 'rev-parse', '--show-toplevel')).resolve()
     if root != Path(project).resolve():
-        raise ValueError('Projektroot ausdrücklich angeben.')
+        raise ValueError('Specify the project root explicitly.')
     branch = git(root, 'symbolic-ref', '--quiet', '--short', 'HEAD')
     for name in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD',
                  'rebase-merge', 'rebase-apply', 'sequencer', 'BISECT_START'):
@@ -78,7 +78,7 @@ def repository(project):
         if not path.is_absolute():
             path = root / path
         if path.exists():
-            raise ValueError(f'Fremder Git-Vorgang: {name}; nicht verändern.')
+            raise ValueError(f'Another Git operation is in progress: {name}. Leave it untouched.')
     return root, branch
 
 
@@ -86,9 +86,9 @@ def mapping(text):
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
-        raise ValueError('Ungültiges YAML; Inhalt vor Verwendung klären.') from exc
+        raise ValueError('Invalid YAML. Check the contents before continuing.') from exc
     if not isinstance(data, dict):
-        raise ValueError('Gültige Copier-Basis/Konfiguration fehlt; Migration klären.')
+        raise ValueError('No valid Copier baseline or configuration. Clarify the migration.')
     return data
 
 
@@ -97,23 +97,23 @@ def answers(text):
     source = data.get('_src_path')
     if not isinstance(source, str) or not source or source.startswith('-') or any(
             ord(char) < 32 for char in source):
-        raise ValueError('Gültige Copier-Herkunft fehlt; Migration erforderlich.')
+        raise ValueError('No valid Copier source. Migration is required.')
     address = urlsplit(source)
     if address.password is not None or (address.scheme in ('http', 'https') and address.username):
-        raise ValueError('Zugangsdaten in Quelladresse unzulässig.')
+        raise ValueError('Credentials are not allowed in the source address.')
     if any(not isinstance(data.get(key), str) for key in ('_commit', '_source_commit', 'project_name')):
-        raise ValueError('Copier-Metadaten müssen Zeichenketten sein; Migration klären.')
+        raise ValueError('Copier metadata must be strings. Clarify the migration.')
     if not RELEASE.fullmatch(data['_commit']) or not HASH.fullmatch(data['_source_commit']):
-        raise ValueError('Belegte Releasebasis fehlt; Migration erforderlich.')
+        raise ValueError('No verified release baseline. Migration is required.')
     if not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', data['project_name']):
-        raise ValueError('Gültiger Projektname fehlt.')
+        raise ValueError('Missing or invalid project name.')
     return data
 
 
 def read_answers(root):
     path = root / '.copier-answers.yml'
     if not path.is_file() or path.is_symlink():
-        raise ValueError('Copier-Metadaten fehlen; separaten Migrationsauftrag anbieten.')
+        raise ValueError('Missing Copier metadata. Offer a separate migration.')
     return answers(path.read_text())
 
 
@@ -121,12 +121,12 @@ def compatible(source, commit):
     config = mapping(git(source, 'show', f'{commit}:copier.yml'))
     interface = config.get('_devenv_interface', 1)
     if interface not in (1, 2, 3):
-        raise ValueError('Template-Schnittstelle inkompatibel; explizite Migration erforderlich.')
+        raise ValueError('Incompatible template interface. Explicit migration is required.')
     if config.get('_subdirectory') != 'template' or str(
             config.get('_min_copier_version')) != COPIER_VERSION:
-        raise ValueError('Release mit unterstütztem Copier-/Templatevertrag inkompatibel.')
+        raise ValueError('Release is incompatible with the supported Copier or template interface.')
     if any(config.get(key) for key in ('_tasks', '_migrations', '_jinja_extensions')):
-        raise ValueError('Release verlangt nicht freigegebene Ausführung; kein --trust.')
+        raise ValueError('Release requires unapproved execution. Do not enable --trust.')
     git(source, 'cat-file', '-e', f'{commit}:template/.copier-answers.yml.jinja')
     return interface
 
@@ -134,7 +134,7 @@ def compatible(source, commit):
 def release_tuple(ref):
     match = RELEASE.fullmatch(ref)
     if not match:
-        raise ValueError('Ein stabiles vMAJOR.MINOR.PATCH-Release ist erforderlich.')
+        raise ValueError('A stable vMAJOR.MINOR.PATCH release is required.')
     return tuple(map(int, match.groups()))
 
 
@@ -143,9 +143,9 @@ def legacy_basis(project, old_commit):
     tools()
     root, original = repository(project)
     if git(root, 'status', '--porcelain=v1', '--untracked-files=all'):
-        raise ValueError('Dirty Worktree oder Index; Migration nicht beginnen.')
+        raise ValueError('Dirty worktree or index. Do not start migration.')
     if not isinstance(old_commit, str) or not HASH.fullmatch(old_commit):
-        raise ValueError('Belegter alter Templatecommit fehlt; Herkunft mit Nutzer klären.')
+        raise ValueError('Missing verified old template commit. Clarify provenance with the user.')
     git(root, 'cat-file', '-e', f'{old_commit}^{{commit}}')
     git(root, 'merge-base', '--is-ancestor', old_commit, 'HEAD')
     return dict(project=str(root), original_branch=original,
@@ -232,7 +232,7 @@ def plan(project, target_branch=None, ref=None):
     tools()
     root, original = repository(project)
     if git(root, 'status', '--porcelain=v1', '--untracked-files=all'):
-        raise ValueError('Dirty Worktree oder Index; kein Stash, kein Überschreiben.')
+        raise ValueError('Dirty worktree or index. Do not stash or overwrite changes.')
     check_imports(root)
     base_answers = read_answers(root)
     if target_branch is None:
@@ -246,38 +246,38 @@ def plan(project, target_branch=None, ref=None):
                 ['git', '-C', str(root), 'show-ref', '--verify', '--quiet',
                  f'refs/heads/{name}']).returncode == 0]
             if len(candidates) != 1:
-                raise ValueError('Hauptbranch mehrdeutig; Zielbranch klären.')
+                raise ValueError('Main branch is ambiguous. Specify the target branch.')
             target_branch = candidates[0]
     git(root, 'check-ref-format', f'refs/heads/{target_branch}')
     git(root, 'show-ref', '--verify', f'refs/heads/{target_branch}')
     base = git(root, 'rev-parse', '--verify', f'refs/heads/{target_branch}^{{commit}}')
     recorded = answers(git(root, 'show', f'{base}:.copier-answers.yml'))
     if recorded != base_answers:
-        raise ValueError('Metadaten weichen vom Hauptbranch ab; Featurebranch nicht übernehmen.')
+        raise ValueError('Metadata differs from the main branch. Do not incorporate the feature branch.')
     source = base_answers['_src_path']
     if Path(source).is_dir():
         if not Path(source).is_absolute():
-            raise ValueError('Lokale Herkunft muss absolut sein.')
+            raise ValueError('Local source path must be absolute.')
         if Path(source).resolve() == root:
-            raise ValueError('Kein Selbstupdate des Template-Entwicklungsrepositorys.')
+            raise ValueError('The template development repository cannot update itself.')
     with tempfile.TemporaryDirectory(prefix='template-update-source-') as temporary:
         mirror = Path(temporary) / 'source.git'
         git(root, 'clone', '--mirror', '--', source, str(mirror))
         old_ref = base_answers['_commit']
         old_hash = git(mirror, 'rev-parse', '--verify', f'refs/tags/{old_ref}^{{commit}}')
         if old_hash != base_answers['_source_commit']:
-            raise ValueError('Basis-Tag verändert oder Herkunft nicht belegt; anhalten.')
+            raise ValueError('Base tag changed or provenance could not be verified. Stop the update.')
         source_interface = compatible(mirror, old_hash)
         if ref is None:
             candidates = (tag for tag in git(mirror, 'tag', '--list').splitlines()
                           if RELEASE.fullmatch(tag))
             ref = max(candidates, key=release_tuple)
         if release_tuple(ref) < release_tuple(old_ref):
-            raise ValueError('Downgrade nicht zulässig.')
+            raise ValueError('Downgrade is not allowed.')
         target_hash = git(mirror, 'rev-parse', '--verify', f'refs/tags/{ref}^{{commit}}')
         target_interface = compatible(mirror, target_hash)
         if source_interface != target_interface and 3 in (source_interface, target_interface):
-            raise ValueError('Template-Schnittstelle 3 erfordert ein neu erzeugtes Projekt.')
+            raise ValueError('Template interface 3 requires a newly generated project.')
     branches = git(root, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').splitlines()
     stem = 'chore-template-update' if 'chore' in branches else 'chore/template-update'
     update_branch = stem
@@ -315,7 +315,7 @@ def run_profile_resolver(root, base_commit, *, revision=None, refresh=False):
                                  'refresh' if refresh else 'verify'],
                                 cwd=trusted, text=True, capture_output=True)
         if result.returncode:
-            raise ValueError(result.stderr.strip() or 'Team-Lock konnte nicht verarbeitet werden')
+            raise ValueError(result.stderr.strip() or 'Could not process the team lock')
         return result.stdout.strip()
 
 
@@ -333,33 +333,33 @@ def inspect(state, ready=False, *, verify_lock=True):
         recorded = state.get('integration_commit')
         if (not isinstance(recorded, str) or not HASH.fullmatch(recorded)
                 or target_head != recorded):
-            raise ValueError('Hauptbranch verändert; keine Integration und kein erneutes Rendern.')
+            raise ValueError('Main branch changed. Do not integrate or render again.')
         if branch not in (state['target_branch'], state['original_branch']):
-            raise ValueError('Abschluss nur auf Ziel- oder Originalbranch; Zuordnung klären.')
+            raise ValueError('Finish on the target or original branch. Verify the branch assignment.')
         # The update branch may already have been deleted during cleanup. If it
         # still exists, it must identify the exact previously reviewed commit.
         update = subprocess.run(['git', '-C', str(root), 'rev-parse', '--verify',
                                  '--quiet', f"refs/heads/{state['update_branch']}"],
                                 text=True, capture_output=True)
         if update.returncode not in (0, 1) or (update.returncode == 0 and update.stdout.strip() != recorded):
-            raise ValueError('Updatebranch passt nicht zum protokollierten Integrationscommit.')
+            raise ValueError('Update branch does not match the recorded integration commit.')
         if git(root, 'status', '--porcelain=v1', '--untracked-files=all'):
-            raise ValueError('Abschluss benötigt sauberen Worktree und Index.')
+            raise ValueError('A clean worktree and index are required to finish.')
     elif branch != state['update_branch']:
-        raise ValueError('Nicht auf dem belegten Updatebranch; Zuordnung klären.')
+        raise ValueError('Current branch is not the recorded update branch. Verify which branch to use.')
     original_expected = (target_head if integrated and state['original_branch'] == state['target_branch']
                          else state['original_commit'])
     if git(root, 'rev-parse', '--verify', f"refs/heads/{state['original_branch']}") != original_expected:
-        raise ValueError('Originalbranch verändert; Wiederherstellung klären.')
+        raise ValueError('Original branch changed. Clarify how to restore it.')
     git(root, 'merge-base', '--is-ancestor', state['base_commit'], target_head if integrated else 'HEAD')
     base = answers(git(root, 'show', f"{state['base_commit']}:.copier-answers.yml"))
     current = (answers(git(root, 'show', f'{target_head}:.copier-answers.yml'))
                if integrated else read_answers(root))
     for key, expected in (('_src_path', state['source']), ('project_name', state['project_name'])):
         if current.get(key) != expected or base.get(key) != expected:
-            raise ValueError('Herkunft/Antworten passen nicht zum protokollierten Update.')
+            raise ValueError('The source or answers do not match the recorded update.')
     if (base['_commit'], base['_source_commit']) != (state['source_ref'], state['source_commit']):
-        raise ValueError('Ausgangsbasis passt nicht zum Protokoll.')
+        raise ValueError('Baseline does not match the update record.')
     pair = current['_commit'], current['_source_commit']
     target = state['target_ref'], state['target_commit']
     # Copier describes a commit with Git's preferred tag, which can differ
@@ -367,18 +367,18 @@ def inspect(state, ready=False, *, verify_lock=True):
     # Accept that alias only after independently resolving both tags.
     if pair != target and pair[1] == target[1]:
         if release_tuple(pair[0])[0] != release_tuple(target[0])[0]:
-            raise ValueError('Releasealias überschreitet Major-Grenze; nicht integrieren. '
-                             'Ein Release mit eindeutigem Major-Tag auf eigenem Commit wählen; '
-                             'Metadaten nicht von Hand ändern.')
+            raise ValueError('Release alias crosses a major version boundary. Do not integrate. '
+                             'Select a release with an unambiguous major version tag on its own commit. '
+                             'Do not change metadata manually.')
         with tempfile.TemporaryDirectory(prefix='template-update-alias-') as temporary:
             mirror = Path(temporary) / 'source.git'
             git(root, 'clone', '--mirror', '--', state['source'], str(mirror))
             for ref in (pair[0], target[0]):
                 if git(mirror, 'rev-parse', '--verify', f'refs/tags/{ref}^{{commit}}') != target[1]:
-                    raise ValueError('Releasealias verweist nicht auf den belegten Zielcommit.')
+                    raise ValueError('Release alias does not identify the verified target commit.')
         pair = target
     if pair not in (target, (state['source_ref'], state['source_commit'])):
-        raise ValueError('Metadaten passen weder zur Basis noch zum Ziel.')
+        raise ValueError('Metadata matches neither the baseline nor the target.')
     conflicts = git(root, 'ls-files', '--unmerged')
     # An integrated update is checked from its exact committed tree, even when
     # the untouched original feature branch has already been restored.
@@ -403,7 +403,7 @@ def inspect(state, ready=False, *, verify_lock=True):
                                               blob.decode()], check=True, capture_output=True).stdout
     reviews = state.get('literal_marker_reviews', [])
     if not isinstance(reviews, list):
-        raise ValueError('Literale Marker benötigen pfad-/hashgebundene Prüfbelege.')
+        raise ValueError('Literal markers require review records tied to a path and hash.')
     approved = {}
     for review in reviews:
         if (not isinstance(review, dict) or not isinstance(review.get('path'), str)
@@ -411,7 +411,7 @@ def inspect(state, ready=False, *, verify_lock=True):
                 or not re.fullmatch(r'[0-9a-f]{64}', review['sha256'])
                 or not isinstance(review.get('reason'), str) or not review['reason'].strip()
                 or review['path'] in approved):
-            raise ValueError('Ungültiger Prüfbeleg für literale Marker.')
+            raise ValueError('Invalid review record for literal markers.')
         approved[review['path']] = review
     used_reviews = set()
     suspicious = []
@@ -436,7 +436,7 @@ def inspect(state, ready=False, *, verify_lock=True):
             else:
                 suspicious.append(relative)
     if set(approved) != used_reviews:
-        raise ValueError('Veralteter oder unzuordenbarer Prüfbeleg für literale Marker.')
+        raise ValueError('Stale or unmatched review record for literal markers.')
     # A .gitignore rule must not conceal rejected patches. Do not read ignored
     # files (potential secrets), only detect their .rej names.
     ignored = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--others',
@@ -458,11 +458,11 @@ def inspect(state, ready=False, *, verify_lock=True):
                 if (not isinstance(dev, dict)
                         or dev.get('extends') != {'file': '.devenv/compose.yaml', 'service': 'dev'}
                         or 'base' not in services):
-                    raise ValueError('Vertragswechsel noch nicht umgesetzt: compose.yaml prüfen.')
+                    raise ValueError('Runtime interface migration is incomplete. Check compose.yaml.')
                 dockerfile_exists = ('Dockerfile' in actual if integrated
                                      else (root / 'Dockerfile').is_file())
                 if not dockerfile_exists:
-                    raise ValueError('Dockerfile fehlt für den neuen Laufzeitvertrag.')
+                    raise ValueError('Dockerfile is missing for the new runtime interface.')
             expected = {k: v for k, v in snapshot.items() if k not in migration_paths}
             actual = {k: v for k, v in actual.items() if k not in migration_paths}
             if actual != expected:
@@ -473,9 +473,9 @@ def inspect(state, ready=False, *, verify_lock=True):
             paths = set(suspicious)
             if conflicts:
                 paths.update(git(root, 'diff', '--name-only', '--diff-filter=U').splitlines())
-            raise ValueError('Ungelöste Konflikte: ' + ', '.join(sorted(paths)))
+            raise ValueError('Unresolved conflicts: ' + ', '.join(sorted(paths)))
         if pair != target:
-            raise ValueError('Zielmetadaten fehlen; partiellen Render prüfen, nicht erneut starten.')
+            raise ValueError('Target metadata is missing. Inspect the partial render before taking further action. Do not render again.')
         if verify_lock and state.get('target_interface') == 3:
             verify_profile_lock(root, state['base_commit'], target_head if integrated else None)
         diff_check(root)
@@ -494,10 +494,10 @@ def refresh_profile_lock(state):
     report = inspect(state, ready=True, verify_lock=False)
     if (state.get('target_interface') != 3 or report['phase'] != 'updating'
             or report['head'] != state['base_commit']):
-        raise ValueError('Lock-Wiederaufnahme benötigt den unveränderten, belegten Updatebranch.')
+        raise ValueError('Resuming the lock refresh requires the original, unchanged update branch.')
     root = Path(state['project'])
     if git(root, 'status', '--porcelain=v1', '--untracked-files=all', '--', 'workspace.lock'):
-        raise ValueError('workspace.lock wurde seit dem Ausgangscommit geändert; Stand erhalten.')
+        raise ValueError('workspace.lock changed after the base commit. Preserve the current lock.')
     changes = run_profile_resolver(root, state['base_commit'], refresh=True)
     report = inspect(state, ready=True)
     report['profile_lock_changes'] = changes.splitlines()

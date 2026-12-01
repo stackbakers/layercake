@@ -2,26 +2,26 @@
 
 ## Why
 
-Ein frisches Debian-Projekt installiert heute fest vorgegebene Agenten, benötigt aber zusätzliche Einrichtung für Host-SSH und die Zwischenablage. Die über mehrere Formate verteilten Einstellungen erschweren es, diese Umgebung zu verstehen, anzupassen und später zu aktualisieren.
+A fresh Debian project currently installs preselected agents and requires extra setup for host SSH and clipboard access. Settings spread across several formats make this environment difficult to understand, customize and update.
 
 ## What Changes
 
-- **BREAKING** Compose und Dockerfile ersetzen Komponentenimport, Tool-Auswahlliste und projektspezifische JSON-Konfiguration als Schnittstelle erzeugter Projekte.
-- Debian und Alpine liefern eine direkt nutzbare tmux-Umgebung mit SSH, X11 und optionalem VS-Code-Einstieg.
-- Projekte wählen Agenten, Pakete und zusätzliche Dockerfiles selbst. OpenSpec erzeugt die zugehörigen Workflows.
-- Das Template liefert die Skills für VM-Provisionierung und Template-Updates. Commit und Delegation einschließlich Telegram bleiben separat nutzbar.
-- Der Update-Skill berücksichtigt auch neue stabile Major-Releases.
+- **BREAKING** Compose and Dockerfile replace component imports, the tool selection list and project-specific JSON configuration as the interface for generated projects.
+- Debian and Alpine provide a ready-to-use tmux environment with SSH, X11 and optional VS Code entry.
+- Projects choose their own agents, packages and additional Dockerfiles. OpenSpec generates the corresponding workflows.
+- The template supplies skills for VM provisioning and template updates. Commit and delegation, including Telegram, remain available separately.
+- The update skill also considers new stable major releases.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `development-session` umfasst Terminal, Desktop- und Host-Anbindungen.
-- `project-tooling` umfasst erweiterbare Images, Agenten und Skills.
-- `template-updates` umfasst Release-Auswahl und Erhalt eigener Anpassungen.
+- `development-session` covers terminal, desktop and host integration.
+- `project-tooling` covers extensible images, agents and skills.
+- `template-updates` covers release selection and preservation of local customizations.
 
 ### Modified Capabilities
 
 ## Impact
 
-Betroffen sind der Generator, das ausgegebene Projekt, Release-Prüfungen und die Übernahme des VM-Skills mit seiner Historie. Der Umbau erfolgt in /devenv/template. Ein neuer Maintainer folgt nach Abnahme als eigener Schritt.
+This change affects the generator, generated project, release checks and adoption of the VM skill with its history. Implementation takes place in `/devenv/template`. Generating a new maintainer environment follows acceptance as a separate step.

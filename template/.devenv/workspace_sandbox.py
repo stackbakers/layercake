@@ -50,40 +50,40 @@ def select(docker, local):
     if mode is None:
         setting = local / "sandbox"
         if setting.is_symlink() or setting.exists() and not setting.is_file():
-            raise ValueError(f"Unerwarteter lokaler Pfad: {setting}")
+            raise ValueError(f"Unexpected local path: {setting}")
         mode = setting.read_text().strip() if setting.is_file() else "auto"
     if mode not in ("auto", "on", "off"):
-        raise ValueError("DEVENV_SANDBOX muss auto, on oder off sein")
+        raise ValueError("DEVENV_SANDBOX must be auto, on or off")
     if mode == "off":
         return None
     if platform.system() != "Linux" or platform.machine() not in ("x86_64", "amd64"):
         if mode == "auto":
             return None
-        raise ValueError("DEVENV_SANDBOX=on benötigt einen Linux-amd64-Docker-Host")
+        raise ValueError("DEVENV_SANDBOX=on requires a Linux amd64 Docker host")
     loaded = loaded_profile()
     if mode == "auto" and not (loaded or loaded is None and installed_profile()):
         return None
     if loaded is False:
-        raise ValueError(f"AppArmor-Profil {PROFILE} im Enforce-Modus laden. Siehe README.md.")
+        raise ValueError(f"Load AppArmor profile {PROFILE} in enforce mode. See README.md.")
     try:
         endpoint = docker_output(docker, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
         if not endpoint.startswith("unix:///") or not Path(endpoint[7:]).is_socket():
             if mode == "auto":
                 return None
-            raise ValueError("DEVENV_SANDBOX=on benötigt den lokalen Docker-Unix-Socket")
+            raise ValueError("DEVENV_SANDBOX=on requires the local Docker Unix socket")
         info = json.loads(docker_output(docker, "info", "--format",
                                         '{"OSType":{{json .OSType}},"Architecture":{{json .Architecture}},'
                                         '"SecurityOptions":{{json .SecurityOptions}},'
                                         '"OperatingSystem":{{json .OperatingSystem}}}'))
     except subprocess.CalledProcessError:
-        raise ValueError("Docker-Daemon für die Workspace-Sandbox nicht erreichbar") from None
+        raise ValueError("Cannot reach the Docker daemon for the workspace sandbox") from None
     options = {option.split(",", 1)[0] for option in info["SecurityOptions"] or []}
     if (info["OSType"] != "linux" or info["Architecture"] not in ("x86_64", "amd64")
             or not {"name=apparmor", "name=seccomp"}.issubset(options)
             or options & {"name=rootless", "name=userns"} or info["OperatingSystem"] == "Docker Desktop"):
         if mode == "auto":
             return None
-        raise ValueError("DEVENV_SANDBOX=on benötigt rootful Docker auf Linux-amd64 mit AppArmor und Seccomp")
+        raise ValueError("DEVENV_SANDBOX=on requires rootful Docker on Linux amd64 with AppArmor and seccomp")
     return Sandbox(docker, endpoint[7:])
 
 
@@ -100,7 +100,7 @@ class Sandbox:
         self.require_private_pid(dev.get("privileged"), dev.get("pid"), dev.get("cap_add"))
         options = dev.get("security_opt") or []
         if any(security_key(option) in ("apparmor", "seccomp", "systempaths") for option in options):
-            raise ValueError("DEVENV_SANDBOX kollidiert mit security_opt des dev-Dienstes")
+            raise ValueError("DEVENV_SANDBOX conflicts with security_opt on the dev service")
         dev["security_opt"] = [
             *options, f"apparmor={PROFILE}", f"seccomp={str(POLICY / 'seccomp.json').replace('$', '$$')}",
         ]
@@ -114,7 +114,7 @@ class Sandbox:
     def require_private_pid(privileged, pid, capabilities):
         if privileged or pid not in (None, "", "private") or any(
                 cap.upper().removeprefix("CAP_") in ("ALL", "SYS_ADMIN") for cap in capabilities or []):
-            raise ValueError("DEVENV_SANDBOX setzt einen privaten PID-Namespace ohne privileged oder SYS_ADMIN voraus")
+            raise ValueError("DEVENV_SANDBOX requires a private PID namespace without privileged mode or SYS_ADMIN")
 
     def default_masks(self, image):
         # Never start the probe. A real Engine create records the daemon's
@@ -131,8 +131,8 @@ class Sandbox:
     def verify(self, compose):
         result = subprocess.run([*compose, "exec", "-T", "--user", "dev", "dev", CHECK, PROFILE])
         if result.returncode:
-            raise ValueError("Workspace-Sandbox fehlgeschlagen. Den Dev-Container auf dem Host "
-                             "mit make down und make up neu erstellen. Siehe README.md.")
+            raise ValueError("Workspace sandbox failed. Recreate the dev container on the host "
+                             "with make down and make up. See README.md.")
 
     @contextmanager
     def engine_command(self, command, project, service):
@@ -158,10 +158,10 @@ def scoped_masks(defaults):
         paths = defaults.get(key)
         if not paths or not isinstance(paths, list) or not all(
                 isinstance(path, str) and path.startswith("/") for path in paths):
-            raise ValueError(f"Keine brauchbaren Docker-Vorgaben für {key}")
+            raise ValueError(f"No usable Docker defaults for {key}")
         result[key] = [path for path in paths if path != "/proc" and not path.startswith("/proc/")]
     if not result["MaskedPaths"]:
-        raise ValueError("Keine Docker-Maskierungen außerhalb von /proc gefunden")
+        raise ValueError("No Docker masked paths found outside /proc")
     return result
 
 
@@ -195,7 +195,7 @@ class EngineAdapter(ThreadingMixIn, UnixStreamServer):
                 or labels.get("com.docker.compose.oneoff", "").lower() == "true"):
             return False
         if labels.get(LABEL) != self.label:
-            raise ValueError("Workspace-Sandbox-Markierung des dev-Dienstes fehlt")
+            raise ValueError("Missing workspace sandbox marker on the dev service")
         host = document["HostConfig"]
         self.sandbox.require_private_pid(host.get("Privileged"), host.get("PidMode"), host.get("CapAdd"))
         options = [re.split("[=:]", option, maxsplit=1) for option in host.get("SecurityOpt") or []
@@ -204,7 +204,7 @@ class EngineAdapter(ThreadingMixIn, UnixStreamServer):
         seccomp = [json.loads(value) for key, value in options if key == "seccomp"]
         if (profiles != [PROFILE] or seccomp != [self.seccomp] or len(options) != 2
                 or any(host.get(key) is not None for key in MASKS)):
-            raise ValueError("Unerwartete Sicherheitsoptionen des dev-Dienstes")
+            raise ValueError("Unexpected security options on the dev service")
         with self.lock:
             if self.masks is None:
                 self.masks = self.sandbox.default_masks(document["Image"])
@@ -223,21 +223,21 @@ class EngineRequest(BaseHTTPRequestHandler):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 0 < length <= 16 * 1024 * 1024 or self.headers.get("Transfer-Encoding"):
-                    raise ValueError("Docker-Create-Anfrage mit ungültiger Länge")
+                    raise ValueError("Invalid Docker create request length")
                 body = self.rfile.read(length)
                 document = json.loads(body)
                 if self.server.apply(document):
                     body = json.dumps(document, separators=(",", ":")).encode()
             except (KeyError, TypeError, AttributeError, ValueError, OSError, subprocess.CalledProcessError):
-                self.failure(500, "Workspace-Sandbox konnte die Docker-Create-Anfrage nicht vorbereiten. "
-                             "Sicherheitsoptionen und Docker-Standardmasken prüfen.")
+                self.failure(500, "The workspace sandbox could not prepare the Docker create request. "
+                             "Check security options and the default Docker masked paths.")
                 return
 
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as daemon:
             try:
                 daemon.connect(self.server.sandbox.endpoint)
             except OSError:
-                self.failure(502, "Docker-Endpunkt für die Workspace-Sandbox nicht erreichbar.")
+                self.failure(502, "Cannot reach the Docker endpoint for the workspace sandbox.")
                 return
             # Each ordinary request gets a new connection so a later create
             # can never travel through an already forwarded keep-alive stream.

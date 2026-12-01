@@ -2,44 +2,54 @@
 
 ## Purpose
 
-Die getrennte Verwaltung von Quellen und Revisionen macht gemeinsame und private Anpassungen unabhängig aktualisierbar.
+Managing sources and revisions separately allows shared and private customizations to be updated independently.
 
 ## ADDED Requirements
 
-### Requirement: Aktives Profil pro Checkout
-Ein Checkout MUST das Teamprofil als Standard verwenden und lokal ein beliebig tief davon abgeleitetes Profil auswählen können. Der Verweis .local/workspace-path MUST ein extern versionierbares Verzeichnis mit workspace.yaml und workspace.lock unterstützen. Relative Beiträge MUST relativ zur deklarierenden Datei auflösen.
+### Requirement: Active profile per checkout
 
-#### Scenario: Lokale Auswahl
-- **WHEN** ein Entwickler ein Enkelprofil aus seinem eigenen Repository auswählt
-- **THEN** verwendet der Workspace dessen gesperrte Elternkette. Bei fehlendem Verweis gilt das Profil in .local/workspace/, falls vorhanden, andernfalls das Teamprofil. Ein ungültiger expliziter Verweis oder ein Profil ohne Abstammung vom Teamprofil führt vor dem Build zum Fehler.
+A checkout MUST default to the team profile and allow local selection of a descendant at any depth. The pointer `.local/workspace-path` MUST support an independently versioned directory with `workspace.yaml` and `workspace.lock`. Relative contributions MUST resolve against the declaring file.
 
-### Requirement: Updates im verwaltenden Profil
-make update MUST direkte Eltern- und Layerreferenzen des adressierten Profils aktualisieren. SCOPE=local MUST das lokal ausgewählte Profil adressieren. LAYER MUST die Auswahl auf einen direkten Layer begrenzen. Ein Rebuild MUST die gespeicherten Revisionen entlang der gesamten Kette verwenden.
+#### Scenario: Local selection
 
-#### Scenario: Unabhängige Übernahme
-- **WHEN** Anna einen aktualisierten Debug-Lock committet
-- **THEN** verwendet Kunde-A weiterhin die bisherige Debug-Revision, bis sein eigenes Update die neue Revision übernimmt. Laptop und Teamprofil behalten ihre Locks.
+- **WHEN** a developer selects a grandchild profile from their own repository
+- **THEN** the workspace uses its locked parent chain. Without a pointer, it uses the profile in `.local/workspace/` if present and otherwise the team profile. An invalid explicit pointer or a profile outside the team profile's ancestry tree fails before the build.
 
-#### Scenario: Zweiter Rechner übernimmt privaten Stand
-- **WHEN** Anna privat aktualisiert, die geänderte externe Lockdatei committet und sie in einem zweiten Checkout übernimmt
-- **THEN** baut der zweite Checkout denselben privaten Layer-Stand. Gemeinsame Lockdatei, Bens privater Stand und laufende Sitzungen bleiben während des Updates erhalten.
+### Requirement: Updates in the owning profile
 
-### Requirement: Erhalt eigener Arbeit
-Updates MUST Änderungen prüfbar machen und bei Konflikten lokale Arbeit erhalten. Gemeinsame Updates MUST unabhängig von privaten Quellen ausführbar sein. Release und gemeinsamer CI-Build MUST private Quellen unabhängig von lokalen Verweisen ausschließen.
+`make update` MUST update the targeted profile's direct parent and layer references. `SCOPE=local` MUST target the locally selected profile. `LAYER` MUST limit selection to one direct layer. A rebuild MUST use the stored revisions throughout the chain.
 
-#### Scenario: Dotfiles aus einem Dockerfile-Layer
-- **WHEN** ein Layer eine Konfigurationsdatei nach `/home/dev` kopiert und Docker das leere Home-Volume einhängt
-- **THEN** enthält das Home die Datei aus dem Image.
+#### Scenario: Independent adoption
 
-#### Scenario: Profilwechsel mit bestehendem Home
-- **WHEN** ein anderes Profil ein geändertes Image für denselben Checkout bereitstellt
-- **THEN** MUST das Template dasselbe Home-Volume verwenden und seine Dotfiles der Verwaltung durch den Anwender überlassen.
+- **WHEN** Anna commits an updated Debug lock
+- **THEN** Customer-A continues to use the previous Debug revision until its own update adopts the new revision. Laptop and the team profile keep their locks.
 
-#### Scenario: Team-Build aus einem persönlich konfigurierten Checkout
-- **WHEN** Annas lokaler Verweis gesetzt bleibt und die private Profilquelle unerreichbar ist
-- **THEN** MUST `make build SCOPE=team` das gemeinsame Image bauen und `make release OUT=<Verzeichnis>` das Projektarchiv erzeugen. Für beide gilt das Teamprofil samt Lock aus HEAD des App-Checkouts. Teammarker sind im jeweiligen Artefakt vorhanden und private Marker fehlen.
+#### Scenario: Second machine adopts private revisions
 
-#### Scenario: Benachbarte Git-Quelle beim HEAD-Export
-- **WHEN** das Teammanifest in App-HEAD auf `../org-layer` verweist, der Lock Commit A festhält und das ursprüngliche Nachbarrepository inzwischen Commit B sowie uncommittierte Änderungen enthält
-- **THEN** MUST `make build SCOPE=team` und `make release OUT=<Verzeichnis>` die Git-Quelle relativ zum ursprünglichen Manifestort finden und Commit A verwenden. Das Image enthält den Beitrag aus A und das Projektarchiv den App-Lock mit A.
-- **AND** ist A auch im Cache nicht verfügbar, MUST bei fehlendem Zugriff auf A jeder Befehl vor Ausgabe seines Artefakts mit Quelle und Revision fehlschlagen.
+- **WHEN** Anna runs a private update, commits the changed external lock and adopts it in a second checkout
+- **THEN** the second checkout builds the same private layer revision. The update preserves the shared lock, Ben's private revision and running sessions.
+
+### Requirement: Preserve local work
+
+Updates MUST make changes reviewable and preserve local work on conflict. Shared updates MUST run independently of private sources. Releases and shared CI builds MUST exclude private sources regardless of local pointers.
+
+#### Scenario: Dotfiles from a Dockerfile layer
+
+- **WHEN** a layer copies a configuration file into `/home/dev` and Docker mounts the empty home volume
+- **THEN** the home contains the file from the image.
+
+#### Scenario: Profile switch with an existing home
+
+- **WHEN** a different profile supplies a changed image for the same checkout
+- **THEN** the template MUST use the same home volume and leave its dotfiles under user control.
+
+#### Scenario: Team build from a personally configured checkout
+
+- **WHEN** Anna's local pointer remains set and the private profile source is unreachable
+- **THEN** `make build SCOPE=team` MUST build the shared image and `make release OUT=<directory>` MUST produce the project archive. Both use the team profile and lock from app checkout HEAD. Each artifact contains team markers and excludes private markers.
+
+#### Scenario: Neighboring Git source during HEAD export
+
+- **WHEN** the team manifest in app HEAD references `../org-layer`, the lock pins commit A, and the original neighboring repository now contains commit B and uncommitted changes
+- **THEN** `make build SCOPE=team` and `make release OUT=<directory>` MUST find the Git source relative to the original manifest location and use commit A. The image contains the contribution from A and the project archive contains the app lock pinning A.
+- **AND** if A is inaccessible and absent from the cache, each command MUST fail with the source and revision before producing its artifact.
