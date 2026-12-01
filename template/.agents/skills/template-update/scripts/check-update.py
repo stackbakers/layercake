@@ -335,12 +335,18 @@ def verify_profile_lock(root, base_commit, revision=None):
     run_profile_resolver(root, base_commit, revision=revision)
 
 
-def verify_existing_answers(base, current, retired):
+def verify_existing_answers(base, current, interface_migration):
+    # Interface 2 moves these settings from Copier to Compose and Dockerfiles.
+    retired = {'container_command', 'container_home', 'container_shell', 'custom_build',
+               'custom_image', 'custom_user', 'personal_enabled'} if interface_migration else set()
+    migrated = interface_migration and current['_source_commit'] != base['_source_commit']
     for key, value in base.items():
+        if not isinstance(key, str) or key.startswith('_'):
+            continue
         if key in retired and key not in current:
             continue
-        if isinstance(key, str) and not key.startswith('_') and (
-                key not in current or type(current[key]) is not type(value) or current[key] != value):
+        expected = ('debian', 'alpine') if migrated and key == 'variant' and value == 'custom' else (value,)
+        if key not in current or type(current[key]) is not type(value) or current[key] not in expected:
             raise ValueError(f'The update changed the existing Copier answer {key!r}.')
 
 
@@ -382,10 +388,7 @@ def inspect(state, ready=False, *, verify_lock=True):
     if (base['_commit'], base['_source_commit']) != (state['source_ref'], state['source_commit']):
         raise ValueError('Baseline does not match the update record.')
     interface_migration = (state.get('source_interface'), state.get('target_interface')) == (1, 2)
-    # Interface 2 moves these settings from Copier to Compose and Dockerfiles.
-    retired_answers = {'container_command', 'container_home', 'container_shell', 'custom_build',
-                       'custom_image', 'custom_user', 'personal_enabled'} if interface_migration else set()
-    verify_existing_answers(base, current, retired_answers)
+    verify_existing_answers(base, current, interface_migration)
     pair = current['_commit'], current['_source_commit']
     target = state['target_ref'], state['target_commit']
     # Copier describes a commit with Git's preferred tag, which can differ
@@ -454,7 +457,7 @@ def inspect(state, ready=False, *, verify_lock=True):
             if name in blobs:
                 data = read_blob(batch, blobs[name])
                 if not integrated and name == b'.copier-answers.yml':
-                    verify_existing_answers(base, answers(data), retired_answers)
+                    verify_existing_answers(base, answers(data), interface_migration)
                 versions.append(data)
             if path.suffix == '.rej':
                 suspicious.append(relative)  # Never exempt rejected patches or unmerged index entries.

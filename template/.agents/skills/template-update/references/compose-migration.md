@@ -6,7 +6,10 @@ its checker and `infra/template-update.py` from a verified checkout of the new
 source. Keep the existing Copier metadata as the baseline.
 
 1. For comparison, render the verified target with Copier into a temporary
-   directory using the original base variant and project name. Compare the
+   directory using the original project name and the target's recorded base
+   variant. For an interface 1 project with `variant: custom`, the target's
+   Copier choices are `debian` and `alpine`. Preserve the custom image, user
+   and build settings in the project Compose file and Dockerfile. Compare the
    generated `compose.yaml` and Dockerfile with the project versions.
 2. Transfer the new `base` build and `dev.extends` into `compose.yaml`.
    Preserve project and service names, volume name and home path. Carry over

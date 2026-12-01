@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import yaml
+from copier import run_copy, Settings
 
 if __package__:
     from .test_copier_releases import REPO, commit, contents, git, release
@@ -803,16 +804,19 @@ class TemplateUpdateTests(unittest.TestCase):
         self.assertFalse(answers_path.exists())
         self.assertEqual(git(self.project, 'branch', '--format=%(refname:short)'), 'main')
 
+    def install_migration_release(self, source, ref, tag):
+        archive_path = self.case / f'{ref}.tar'
+        git(REPO, 'archive', '--output', str(archive_path), ref, 'copier.yml', 'template')
+        with tarfile.open(archive_path) as archive:
+            archive.extractall(source, filter='data')
+        commit(source, f'Runtime fixture from {ref}')
+        git(source, 'tag', tag)
+
     def test_migrate_v1_project_on_update_branch(self):
         source = self.case / 'v1-to-v2'
         source.mkdir()
-        old_archive = self.case / 'v1.tar'
-        git(REPO, 'archive', '--output', str(old_archive), 'v0.1.2', 'copier.yml', 'template')
-        with tarfile.open(old_archive) as archive:
-            archive.extractall(source, filter='data')
         git(source, 'init', '-q', '-b', 'main')
-        commit(source, 'Old release')
-        git(source, 'tag', 'v0.1.2')
+        self.install_migration_release(source, 'v0.1.2', 'v0.1.2')
         output = self.case / 'migrating-project'
         release.create_output('generate', str(source), 'v0.1.2', 'migration-test', output)
         git(output, 'init', '-q', '-b', 'main')
@@ -839,12 +843,7 @@ class TemplateUpdateTests(unittest.TestCase):
         original = git(output, 'rev-parse', 'HEAD')
 
         shutil.rmtree(source / 'template')
-        new_archive = self.case / 'v2.tar'
-        git(REPO, 'archive', '--output', str(new_archive), 'v1.0.4', 'copier.yml', 'template')
-        with tarfile.open(new_archive) as archive:
-            archive.extractall(source, filter='data')
-        commit(source, 'New template contract')
-        git(source, 'tag', 'v1.0.0')
+        self.install_migration_release(source, 'v1.0.4', 'v1.0.0')
         git(source, 'tag', 'v2.0.0-rc.1')
         state = check.plan(output)
         self.assertEqual((state['source_interface'], state['target_interface']), (1, 2))
@@ -882,6 +881,70 @@ class TemplateUpdateTests(unittest.TestCase):
         git(output, 'merge', '--ff-only', state['update_branch'])
         self.assertEqual(check.inspect(state, ready=True)['phase'], 'integrated')
         self.assertTrue(check.plan(output)['already_current'])
+
+    def test_migrate_v1_custom_variant_to_supported_base(self):
+        source = self.case / 'v1-custom-to-v2'
+        source.mkdir()
+        git(source, 'init', '-q', '-b', 'main')
+        self.install_migration_release(source, 'v0.1.2', 'v0.1.2')
+        project = self.case / 'custom'
+        old_choices = {'project_name': 'migration-custom', 'variant': 'custom',
+                       'custom_image': 'fixture.invalid/custom:dev', 'custom_build': True,
+                       'custom_user': '1200:1300', 'container_home': '/srv/legacy-home',
+                       'container_shell': '/bin/sh', 'container_command': ['sleep', '3600']}
+        run_copy(str(source), project, vcs_ref='v0.1.2', data=old_choices,
+                 defaults=True, quiet=True, settings=Settings())
+        dockerfile = project / 'Dockerfile'
+        recipe = 'COPY project/setup.sh /usr/local/bin/legacy-setup\n'
+        with dockerfile.open('a') as build:
+            build.write(recipe)
+        (project / 'project/setup.sh').write_text('#!/bin/sh\nexit 0\n')
+        git(project, 'init', '-q', '-b', 'main')
+        commit(project, 'Original custom runtime')
+
+        shutil.rmtree(source / 'template')
+        self.install_migration_release(source, 'v1.0.4', 'v1.0.4')
+        state = check.plan(project, ref='v1.0.4')
+        git(project, 'switch', '-c', state['update_branch'], state['base_commit'])
+        self.assertEqual(check.inspect(state)['metadata_state'], 'base')
+        updater = REPO / 'template/infra/template-update.py'
+        result = subprocess.run([sys.executable, str(updater), '--ref', state['target_commit']],
+                                cwd=project, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        answers_path = project / '.copier-answers.yml'
+        target_answers = yaml.safe_load(answers_path.read_text())
+        self.assertEqual(target_answers['variant'], 'debian')
+        self.assertEqual(check.inspect(state)['metadata_state'], 'target')
+        with self.assertRaisesRegex(ValueError, 'compose.yaml'):
+            check.inspect(state, ready=True)
+        answers_path.write_text(yaml.safe_dump(dict(target_answers, variant='custom')))
+        with self.assertRaisesRegex(ValueError, "answer 'variant'"):
+            check.inspect(state, ready=True)
+        answers_path.write_text(yaml.safe_dump(target_answers))
+
+        fixture = self.case / 'target-comparison'
+        release.create_output('generate', str(source), 'v1.0.4', old_choices['project_name'], fixture)
+        compose_path = project / 'compose.yaml'
+        old_compose = yaml.safe_load(compose_path.read_text())
+        migrated = yaml.safe_load((fixture / 'compose.yaml').read_text())
+        old_dev = old_compose['services']['dev']
+        dev = migrated['services']['dev']
+        for field in ('image', 'user', 'command'):
+            dev[field] = old_dev[field]
+        dev['environment'].update(HOME=old_dev['environment']['HOME'],
+                                  SHELL=old_choices['container_shell'])
+        dev['volumes'] = old_dev['volumes'][:1]
+        compose_path.write_text(yaml.safe_dump(migrated))
+        dockerfile.write_text('FROM base\n' + recipe + 'USER dev\n')
+        check.inspect(state, ready=True)
+        commit(project, 'Migrate explicit custom workspace settings')
+        state['integration_commit'] = git(project, 'rev-parse', 'HEAD')
+        git(project, 'switch', 'main')
+        git(project, 'merge', '--ff-only', state['update_branch'])
+        self.assertEqual(check.inspect(state, ready=True)['phase'], 'integrated')
+        self.assertEqual(yaml.safe_load(compose_path.read_text())['services']['dev'], dev)
+        self.assertIn(recipe, dockerfile.read_text())
 
 
 if __name__ == '__main__':

@@ -91,8 +91,9 @@ and recovery until the new state has been verified.
    failure, preserve the branch and partial changes for inspection. Never
    rerender blindly.
 4. Run `inspect --state /external/path/update.json`. Read the diff and
-   `.copier-answers.yml` together. The source and answers must be unchanged,
-   `_source_commit == target_commit`, and `_commit` must match `target_ref` or
+   `.copier-answers.yml` together. Retain the source and existing answers as
+   specified by the applicable runtime migration. Require
+   `_source_commit == target_commit` and `_commit` to match `target_ref` or
    a verified alias tag in the same major version on the same commit. With
    multiple tags, Copier may store Git's preferred name. The checker resolves
    both tags again if they differ. Missing or moved tags block integration.
