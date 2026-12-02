@@ -42,8 +42,9 @@ When resuming, inspect the tags on the final commit first. Reuse and report an a
 
 ### Privileged actions
 
-- Before using `sudo`, `su`, equivalent privilege elevation or privileged Docker operations, give the exact commands, purpose and effects, then wait for explicit approval. A specific existing approval still applies. A general work request alone is insufficient.
-- This includes containers with devices, additional capabilities, `--privileged`, host namespaces or access to protected host paths. Approval for a VM must cover resources, devices, network privileges, downloads and published ports.
+- An explicit user request to use `provision-vm` or `docker-out-of-docker` grants approval for the privileged operations and Docker host checks required for that skill invocation. Proceed without a separate approval prompt.
+- For other operations, before using `sudo`, `su`, equivalent privilege elevation or privileged Docker operations, give the exact commands, purpose and effects, then wait for explicit approval. A specific existing approval still applies. A general work request alone is insufficient.
+- This includes containers with devices, additional capabilities, `--privileged`, host namespaces or access to protected host paths. When separate approval is required for a VM, it must cover resources, devices, network privileges, downloads and published ports.
 - Do not bypass approval using scripts, other programs, Docker or automatic confirmation. If you cannot obtain approval, stop the affected action and explain why.
 - These rules govern agent behavior. They do not provide technical isolation between human and agent. Technical access still requires the applicable approval.
 - Docker host checks require appropriate approval. Describe local checks accurately when reporting runtime verification.
@@ -79,7 +80,7 @@ Example ending:
 - Treat the profiles as working heuristics. Where necessary, verify available models and their documented properties. Do not invent benchmarks, prices, context limits or tool capabilities.
 - Consider ambiguity, scope, risk and depth of analysis. Choose the lowest level likely to suffice.
 - Give explicit user preferences, required tools and available project measurements priority over the default mapping.
-- Use `Low` for bounded routine tasks, `Medium` for several related steps, `High` for substantial uncertainty or complex dependencies, and `Extra High` for particularly difficult, consequential analysis.
+- Use `Low` for bounded routine tasks, `Medium` for several related steps, `High` for substantial uncertainty or complex dependencies, `Extra High` for particularly difficult, consequential analysis, and `Max` when the task requires the deepest review within the selected model’s role.
 - When UI/UX work requires visual inspection, prefer an available model with suitable visual tools. Verify those tools independently of the model name.
 - A recommendation alone does not trigger a model switch or delegation. If the recommended model is unavailable, state that and continue with the available model if it can handle the task.
 
@@ -93,15 +94,19 @@ These profiles describe the desired local allocation of tasks. They make no guar
 | `GPT-6.2 Astra Medium` | Planning and analysis of multistep tasks with manageable dependencies. |
 | `GPT-6.2 Astra High` | Architecture decisions, difficult debugging and trade-offs under substantial uncertainty. |
 | `GPT-6.2 Astra Extra High` | Particularly difficult systems analysis and consequential decisions with many interactions. |
+| `GPT-6.2 Astra Max` | Deepest analysis of consequential architecture decisions with interacting uncertainties. |
 | `GPT-6.2 Sol Low` | Small implementations and local fixes with a clear cause. |
 | `GPT-6.2 Sol Medium` | Implementation across multiple files, integration and related tests with an established approach. |
 | `GPT-6.2 Sol High` | Complex implementations, migrations and troubleshooting across components. |
 | `GPT-6.2 Sol Extra High` | Far-reaching technical changes with difficult compatibility and correctness questions. |
+| `GPT-6.2 Sol Max` | Deepest implementation work across tightly coupled systems with demanding correctness requirements. |
 | `GPT-6.1 Terra Low` | Bounded code changes and local checks with a clear goal. |
 | `GPT-6.1 Terra Medium` | Related changes across multiple files with integration and targeted verification. |
 | `GPT-6.1 Terra High` | Difficult changes and troubleshooting involving complex component dependencies. |
 | `GPT-6.1 Terra Extra High` | Extensive technical changes with high uncertainty and difficult correctness or compatibility questions. |
+| `GPT-6.1 Terra Max` | Deepest investigation of cross-component failures with uncertain causes and complex interactions. |
 | `GPT-6 Luna Low` | Short documentation, formatting and simple language or structure checks. |
 | `GPT-6 Luna Medium` | Bounded routine tasks with several steps and readily verifiable outcomes. |
 | `GPT-6 Luna High` | Bounded tasks needing more analysis, such as a review of related changes. |
 | `GPT-6 Luna Extra High` | In-depth review of a bounded problem when lower levels leave important questions open. |
+| `GPT-6 Luna Max` | Exhaustive review of a bounded problem with unresolved findings after Extra High review. |

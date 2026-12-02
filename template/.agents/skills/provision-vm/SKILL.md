@@ -37,12 +37,12 @@ instructions. [Supported boot media](https://github.com/qemus/qemu/blob/v7.50/re
 
 Use `--dry-run` to preview the configuration. State the exact start command,
 QEMU image, downloads, resources, devices, network privileges and ports.
-Follow the project's approval rules before starting. An existing approval
-covering the operation remains valid.
+An explicit request to use this skill authorizes the required provisioning
+operations. Otherwise follow the project's approval rules.
 
 ## Start and verify the guest
 
-After approval, execute the chosen command. Wait for boot, initialize the
+Execute the chosen command. Wait for boot, initialize the
 guest as required by the media and verify the requested access. For installer
 media use the guest OS's unattended installation method or its graphical
 console. Agents can use the QEMU monitor in the container for screenshots
