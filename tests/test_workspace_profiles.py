@@ -43,22 +43,23 @@ class WorkspaceProfileTests(unittest.TestCase):
         config = {"services": {"dev": {}, "base": {"profiles": [runtime.BUILD_PROFILE]}}}
         effective = {"name": "override", "services": {**config["services"], "db": {}}}
         compose = ["docker", "compose", "-p", "override"]
-        with (chdir(self.root), patch.object(runtime, "compose_config", return_value="base h1\ndev h2\ndb h3"),
+        with (chdir(self.root), patch.object(runtime, "compose_config", return_value="base\ndev\ndb"),
               patch.object(runtime, "compose_json", return_value=effective),
               patch.object(runtime.subprocess, "check_output") as status,
               patch.object(runtime.subprocess, "run") as run,
               patch.object(runtime, "remove_inactive") as cleanup, patch.object(runtime.prepare, "cleanup_x11")):
             (self.root / ".local").mkdir()
-            status.return_value = "dev h2\ndb h3\n"
+            status.return_value = "dev\ndb\nold-service\n"
             runtime.start(compose, config, session=True)
             run.assert_not_called()
             self.assertIn("label=com.docker.compose.project=override", status.call_args.args[0])
-            for rows in ("dev h2\n", "dev old\ndb h3\n"):
+            self.assertNotIn("config-hash", status.call_args.args[0][-1])
+            for rows in ("dev\n", ""):
                 with self.subTest(rows=rows):
                     status.return_value = rows
                     runtime.start(compose, config, session=True)
-                    cleanup.assert_called_with("override", ["dev", "db"], docker="docker")
-                    run.assert_called_once_with([*compose, "up", "-d", "--build", "dev", "db"], check=True)
+                    cleanup.assert_not_called()
+                    run.assert_called_once_with([*compose, "up", "-d", "--build", "--no-recreate", "dev", "db"], check=True)
                     run.reset_mock()
 
     def test_stop_and_down_clean_up_deselected_managed_services(self):

@@ -707,22 +707,25 @@ def start(compose, config, *, session=False, sandbox=None):
     app = Path.cwd()
     effective = compose_json(compose, "--no-env-resolution", app=app)
     name = effective["name"]
-    hashes = compose_config(compose, "--hash", "*", app=app).splitlines()
-    expected = {service: digest for service, digest in (row.split() for row in hashes)
-                if BUILD_PROFILE not in effective["services"][service].get("profiles", [])}
-    services = list(expected)
+    active = compose_config(compose, "--services", app=app).splitlines()
+    services = [service for service in active
+                if BUILD_PROFILE not in effective["services"][service].get("profiles", [])]
     if session:
         rows = subprocess.check_output(
             [compose[0], "ps", "--filter", f"label=com.docker.compose.project={name}",
              "--filter", "label=com.docker.compose.oneoff=False", "--format",
-             '{{.Label "com.docker.compose.service"}} {{.Label "com.docker.compose.config-hash"}}'],
+             '{{.Label "com.docker.compose.service"}}'],
             text=True).splitlines()
-        if expected and set(rows) == {f"{service} {digest}" for service, digest in expected.items()}:
+        if services and set(services).issubset(rows):
             if sandbox:
                 sandbox.verify(compose)
             return
-    remove_inactive(name, services, docker=compose[0])
-    command = [*compose, "up", "-d", "--build", *services]
+    else:
+        remove_inactive(name, services, docker=compose[0])
+    command = [*compose, "up", "-d", "--build"]
+    if session:
+        command.append("--no-recreate")
+    command.extend(services)
     if sandbox:
         with sandbox.engine_command(command, name, config["services"]["dev"]) as proxied:
             subprocess.run(proxied, check=True)
