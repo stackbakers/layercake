@@ -19,6 +19,8 @@ PACKAGE = Path('.agents/skills/project-review')
 SCRIPT = PACKAGE / 'scripts/review-scope.py'
 MIXED = Path('infra/mixed.txt')
 MOVED = Path('infra/moved.txt')
+RENAMED = Path('infra/renamed.txt')
+RENAMED_DESTINATION = Path('infra/renamed-destination.txt')
 RETIRED_DEFAULT = Path('project/example.mk')
 UPDATER = Path('infra/template-update.py')
 
@@ -36,6 +38,9 @@ class ProjectReviewFixture(unittest.TestCase):
         tree = cls.source / 'template'
         (tree / MIXED).write_text('heading\nrelease A\nsetting=default\ntrailer\n')
         (tree / MOVED).write_text('one\nsetting\nneighbor\ntwo\nthree\nfour\nfive\nsix\nseven\n')
+        (tree / RENAMED).write_text('header\nsetting=default\nneighbor=default\n')
+        for name in ('infra/duplicate-a.txt', 'infra/duplicate-b.txt'):
+            (tree / name).write_text('duplicate template default\n')
         (tree / RETIRED_DEFAULT).parent.mkdir(exist_ok=True)
         (tree / RETIRED_DEFAULT).write_text('value := from-template\n')
         (tree / 'infra/deleted.txt').write_text('first\nsecond\n')
@@ -45,6 +50,9 @@ class ProjectReviewFixture(unittest.TestCase):
         git(cls.source, 'tag', '-a', 'v1.0.0', '-m', 'Release A')
         (tree / MIXED).write_text('heading\nrelease B\nsetting=default\ntrailer\n')
         (tree / MOVED).write_text('two\nthree\nfour\nfive\nsix\nseven\none\nsetting\nneighbor\n')
+        (tree / RENAMED).rename(tree / RENAMED_DESTINATION)
+        for suffix in ('a', 'b'):
+            (tree / f'infra/duplicate-{suffix}.txt').rename(tree / f'infra/new-duplicate-{suffix}.txt')
         (tree / RETIRED_DEFAULT).unlink()
         with (tree / 'compose.yaml.jinja').open('a') as stream:
             stream.write('# Later release default\n')
@@ -138,6 +146,27 @@ class ProjectReviewTests(ProjectReviewFixture):
         self.assertEqual(report['status'], 'blocked', report)
         self.assertIn(f'first parent {parent}', report['reason'])
 
+    def test_shallow_history_reports_only_unresolved_retained_paths(self):
+        self.generate()
+        self.updated('v1.1.0')
+        (self.project / 'app.py').write_text('local application\n')
+        commit(self.project, 'Upgrade while retaining retired default')
+        cloned = self.case / 'shallow'
+        git(self.case, 'clone', '--depth=1', self.project.as_uri(), str(cloned))
+        self.project = cloned
+        git(cloned, 'branch', 'review-base')
+        report = self.scope()
+        self.assertEqual([item['path'] for item in report['scope']], ['app.py'], report)
+        self.assertEqual(set(report['gaps']), {'compose.yaml', RETIRED_DEFAULT.as_posix()}, report)
+        self.assertIn('Shallow project history', report['gaps'][RETIRED_DEFAULT.as_posix()])
+
+        (cloned / RETIRED_DEFAULT).write_text('unresolved change\n')
+        (cloned / 'project/local.mk').write_text('verified addition after the boundary\n')
+        commit(cloned, 'Change a retained path and add a local file')
+        report = self.scope('--branch', 'review-base')
+        self.assertEqual([item['path'] for item in report['scope']], ['project/local.mk'], report)
+        self.assertEqual(set(report['gaps']), {RETIRED_DEFAULT.as_posix()}, report)
+
     def test_worktree_line_endings_use_git_attributes_without_running_filters(self):
         self.generate()
         assets = ('automatic.txt', 'explicit.txt', 'literal.txt', 'existing-crlf.txt')
@@ -168,6 +197,59 @@ class ProjectReviewTests(ProjectReviewFixture):
         report = self.scope('--branch', 'main')
         self.assertEqual([item['path'] for item in report['scope']], ['automatic.txt', 'literal.txt'], report)
         self.assertFalse(sentinel.exists())
+
+    def test_worktree_clean_conversion_handles_ident_and_working_tree_encoding(self):
+        self.generate()
+        (self.project / '.gitattributes').write_text(
+            'ident.txt ident filter=unsafe\nencoded.txt working-tree-encoding=UTF-16LE text eol=crlf\n')
+        ident = self.project / 'ident.txt'
+        encoded = self.project / 'encoded.txt'
+        ident.write_bytes(b'$Id$\noriginal\n')
+        encoded.write_bytes('café\r\n'.encode('utf-16le'))
+        commit(self.project, 'Track files with built-in clean attributes')
+        ident.unlink()
+        encoded.unlink()
+        git(self.project, 'checkout-index', '-f', '--', ident.name, encoded.name)
+        self.assertIn(b'$Id: ', ident.read_bytes())
+        self.assertNotIn(b'\r\n', ident.read_bytes())
+        sentinel = self.case / 'external-filter-ran'
+        git(self.project, 'config', 'filter.unsafe.clean', f'touch {sentinel} && cat')
+        git(self.project, 'config', 'filter.unsafe.required', 'true')
+
+        report = self.scope('--branch', 'main')
+        self.assertEqual(report['status'], 'empty', report)
+        ident.write_bytes(ident.read_bytes().replace(b'original', b'changed'))
+        encoded.write_bytes('thé\r\n'.encode('utf-16le'))
+        report = self.scope('--branch', 'main')
+        self.assertEqual(report['scope'], [
+            dict(path=encoded.name, operation='modify', old=[[1, 1]], new=[[1, 1]], metadata=False),
+            dict(path=ident.name, operation='modify', old=[[2, 2]], new=[[2, 2]], metadata=False),
+        ], report)
+        patch = Path(report['patch']).read_text()
+        self.assertIn('+ 1 thé\n', patch)
+        self.assertNotIn('$Id:', patch)
+        encoded.write_bytes(b'\xff')
+        report = self.scope('--branch', 'main')
+        self.assertEqual(list(report['gaps']), [encoded.name], report)
+        self.assertEqual([item['path'] for item in report['scope']], [ident.name], report)
+        self.assertFalse(sentinel.exists())
+
+    def test_worktree_respects_index_executable_bit_when_filemode_is_disabled(self):
+        self.generate()
+        path = self.project / MIXED
+        git(self.project, 'config', 'core.fileMode', 'false')
+        path.chmod(0o755)
+        self.assertEqual(self.scope()['status'], 'empty')
+        git(self.project, 'config', 'core.fileMode', 'true')
+        mode_change = [dict(path=MIXED.as_posix(), operation='modify', old=[], new=[], metadata=True)]
+        self.assertEqual(self.scope()['scope'], mode_change)
+        git(self.project, 'config', 'core.fileMode', 'false')
+        git(self.project, 'update-index', '--chmod=+x', MIXED.as_posix())
+        path.chmod(0o644)
+        self.assertEqual(self.scope()['scope'], mode_change)
+        path.unlink()
+        path.symlink_to('variant.txt')
+        self.assertIn('+ 1 variant.txt', Path(self.scope()['patch']).read_text())
 
     def test_variant_and_missing_or_moved_baseline(self):
         mirror = self.case / 'source'
@@ -414,6 +496,60 @@ class ProjectReviewTests(ProjectReviewFixture):
         patch = Path(report['patch']).read_text()
         self.assertNotIn('- 2 override', patch)
         self.assertNotIn('+ 8 override', patch)
+
+    def test_template_file_move_preserves_original_paths_for_local_edits(self):
+        self.generate()
+        old = self.project / RENAMED
+        new = self.project / RENAMED_DESTINATION
+        customized = old.read_text().replace('=default', '=local')
+        old.write_text(customized)
+        commit(self.project, 'Customize the file before the move')
+        git(self.project, 'branch', 'before-rename')
+        self.updated('v1.1.0')
+        if old.exists():
+            old.unlink()
+        new.write_text(customized)
+        commit(self.project, 'Move the customized file as part of the template update')
+        report = self.scope('--commit', 'HEAD')
+        self.assertEqual(report['status'], 'empty', report)
+
+        new.write_text(customized.replace('neighbor=local', 'neighbor=edited'))
+        report = self.scope('--branch', 'before-rename')
+        self.assertEqual(report['scope'], [
+            dict(path=RENAMED_DESTINATION.as_posix(), operation='modify', old=[], new=[[3, 3]], metadata=False),
+            dict(path=RENAMED.as_posix(), operation='modify', old=[[3, 3]], new=[], metadata=False),
+        ], report)
+        patch = Path(report['patch']).read_text()
+        self.assertIn(f'(old path "{RENAMED}")', patch)
+        self.assertIn('- 3 neighbor=local\n', patch)
+        self.assertIn('+ 3 neighbor=edited\n', patch)
+        self.assertNotIn('- 2 setting=local', patch)
+        self.assertNotIn('+ 2 setting=local', patch)
+
+    def test_project_rename_without_a_template_move_remains_in_scope(self):
+        self.generate()
+        old = self.project / RENAMED
+        new = self.project / RENAMED_DESTINATION
+        old.rename(new)
+        commit(self.project, 'Rename a generated file independently of the template')
+        report = self.scope('--commit', 'HEAD')
+        self.assertEqual([(item['path'], item['operation']) for item in report['scope']],
+                         [(RENAMED_DESTINATION.as_posix(), 'add'), (RENAMED.as_posix(), 'delete')], report)
+
+    def test_ambiguous_template_renames_report_override_paths(self):
+        self.generate()
+        old = self.project / 'infra/duplicate-a.txt'
+        new = self.project / 'infra/new-duplicate-a.txt'
+        old.write_text('customized value\n')
+        commit(self.project, 'Customize one of two identical generated files')
+        self.updated('v1.1.0')
+        if old.exists():
+            old.unlink()
+        new.write_text('customized value\n')
+        commit(self.project, 'Upgrade with two possible origins for the customized file')
+        report = self.scope('--commit', 'HEAD')
+        self.assertEqual(report['status'], 'incomplete', report)
+        self.assertEqual(set(report['gaps']), {'infra/duplicate-a.txt', 'infra/new-duplicate-a.txt'}, report)
 
     def test_review_lifecycle_without_an_installed_reviewer(self):
         self.generate()

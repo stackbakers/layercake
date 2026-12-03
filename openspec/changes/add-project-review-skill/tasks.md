@@ -19,6 +19,7 @@
 
 ## Verification
 
-- The template check target passed with 150 tests passing and four opt-in Docker host tests skipped. Shell syntax checks passed as part of the target.
+- The template check target passed with 156 tests passing and four opt-in Docker host tests skipped. Shell syntax checks passed as part of the target.
+- The repair tests cover retained defaults at shallow history boundaries, exact and ambiguous template file moves, project-only renames, staged executable modes with `core.fileMode=false`, and built-in Git clean conversion with an external filter sentinel.
 - The skill package validator and strict OpenSpec validation passed. Generated-project integration tests exercised the delivered helper without an installed reviewer in the project.
-- The documented release bootstrap extracted the wrapper and its dependencies outside the project. A fresh installed `review-agent` received the captured contribution from that installation and reported one P1 at `infra/calculator.py:5` for the local CLI regression. The inherited defect was outside the findings. The review completed with no coverage gaps or working-tree drift.
+- The documented release bootstrap extracted the wrapper and its dependencies outside the project for the live delegation check on `2f2d35c`. A fresh installed `review-agent` received the captured contribution from that installation and reported one P1 at `infra/calculator.py:5` for the local CLI regression. The inherited defect was outside the findings. The review completed with no coverage gaps or working-tree drift.

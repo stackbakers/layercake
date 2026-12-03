@@ -184,17 +184,48 @@ def text_hunks(name, older, newer, difference, old_scope, new_scope):
     return list(spans(old_lines)), list(spans(new_lines)), ''.join(out)
 
 
+def template_moves(project, before, after, base_old, base_new, gaps):
+    """Pair unique exact moves in the renders that the project followed."""
+    removed = defaultdict(list)
+    added = defaultdict(list)
+    for path in sorted(base_old.keys() - base_new.keys()):
+        removed[base_old[path]].append(path)
+    for path in sorted(base_new.keys() - base_old.keys()):
+        added[base_new[path]].append(path)
+    moves = {}
+    for entry, sources in removed.items():
+        destinations = added.get(entry, [])
+        old_paths = [path for path in sources if path in before and path not in after]
+        new_paths = [path for path in destinations if path in after and path not in before]
+        if not old_paths or not new_paths:
+            continue
+        if len(sources) == len(destinations) == 1:
+            old_path, new_path = old_paths[0], new_paths[0]
+            moves[new_path] = old_path
+            if old_path in gaps or new_path in gaps:
+                reason = gaps.get(old_path) or gaps[new_path]
+                gaps.setdefault(old_path, reason)
+                gaps.setdefault(new_path, reason)
+            continue
+        for path, tree in [(path, before) for path in old_paths] + [(path, after) for path in new_paths]:
+            if project.materialize(tree[path]) != entry:
+                gaps.setdefault(path, 'Several template paths share the same content, so this move cannot be attributed.')
+    return moves
+
+
 def scoped_patch(project, before, after, base_old, base_new, gaps, *, bounded):
     scope = []
     patch = []
-    for name in sorted(before.keys() | after.keys()):
+    moves = template_moves(project, before, after, base_old, base_new, gaps) if bounded else {}
+    for name in sorted((before.keys() | after.keys()).difference(moves.values())):
         if name in gaps or before.get(name) == after.get(name):
             continue
-        old = project.materialize(before.get(name))
+        old_name = moves.get(name, name)
+        old = project.materialize(before.get(old_name))
         new = project.materialize(after.get(name))
         if old == new:
             continue
-        generated_old, generated_new = base_old.get(name), base_new.get(name)
+        generated_old, generated_new = base_old.get(old_name), base_new.get(name)
         operation = 'modify' if old and new else 'add' if new else 'delete'
         older, newer, old_default, new_default = map(lines, (old, new, generated_old, generated_new))
         binary = any(part is None for part in (older, newer, old_default, new_default))
@@ -214,12 +245,19 @@ def scoped_patch(project, before, after, base_old, base_new, gaps, *, bounded):
             left, right, hunks = text_hunks(name, older, newer, difference, old_scope, new_scope)
         if not (left or right or metadata):
             continue
-        scope.append(dict(path=name, operation=operation, old=left, new=right, metadata=metadata))
-        patch.append(f'{operation} {json.dumps(name)}\n')
+        heading = f'{operation} {json.dumps(name)}'
+        if old_name != name:
+            heading += f' (old path {json.dumps(old_name)})'
+            if left:
+                scope.append(dict(path=old_name, operation=operation, old=left, new=[], metadata=False))
+            left = []
+        if left or right or metadata:
+            scope.append(dict(path=name, operation=operation, old=left, new=right, metadata=metadata))
+        patch.append(heading + '\n')
         if metadata:
             description = '..'.join('absent' if entry is None else ' '.join(entry.fingerprint if binary else (entry.mode,))
                                     for entry in (old, new))
             patch.append(f'  file metadata: {description}\n')
         patch.append(hunks)
         patch.append('\n')
-    return scope, ''.join(patch)
+    return sorted(scope, key=lambda item: item['path']), ''.join(patch)

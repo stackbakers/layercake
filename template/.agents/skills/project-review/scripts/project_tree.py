@@ -131,18 +131,23 @@ class Project:
             raise ValueError('Specify the Git project root explicitly.')
         self.head = commit(self.root, 'HEAD')
 
-    def first_parent(self, revision):
+    def recorded_parent(self, revision):
         # rev-list hides parent edges at shallow boundaries. Read the actual
         # commit object before deciding that a commit has no parent.
         headers = git(self.root, 'cat-file', 'commit', revision).split(b'\n\n', 1)[0].split(b'\n')
         for line in headers:
             if line.startswith(b'parent '):
-                parent = line.split()[1].decode()
-                try:
-                    return commit(self.root, parent)
-                except ValueError:
-                    raise ValueError(f'The first parent {parent} of {revision} is unavailable. '
-                                     'Fetch the missing project history before reviewing this commit.') from None
+                return line.split()[1].decode()
+        return None
+
+    def first_parent(self, revision):
+        parent = self.recorded_parent(revision)
+        if parent:
+            try:
+                return commit(self.root, parent)
+            except ValueError:
+                raise ValueError(f'The first parent {parent} of {revision} is unavailable. '
+                                 'Fetch the missing project history before reviewing this commit.') from None
         return None
 
     @lru_cache(maxsize=256)
@@ -161,32 +166,33 @@ class Project:
             return Entry(entry.mode, git(self.root, 'cat-file', 'blob', entry.oid.decode()))
         return entry
 
-    def normalize_line_endings(self, tree, index, stored):
-        names = [name for name, entry in tree.items()
-                 if name not in stored and entry.mode.startswith('100') and b'\r\n' in entry.data]
+    def normalize_files(self, tree, index, stored, gaps):
+        regular = [name for name, entry in tree.items() if name not in stored and entry.mode.startswith('100')]
+        if not regular:
+            return
+        encoded = b''.join(os.fsencode(name) + b'\0' for name in regular)
+        fields = git(self.root, 'check-attr', '-z', '--stdin', 'text', 'eol', 'crlf', 'ident',
+                     'working-tree-encoding', data=encoded).split(b'\0')
+        attributes = {name: {} for name in regular}
+        for path, key, value in zip(fields[::3], fields[1::3], fields[2::3]):
+            if value != b'unspecified':
+                attributes[os.fsdecode(path)][key] = value
+        names = [name for name in regular
+                 if b'\r\n' in tree[name].data or b'working-tree-encoding' in attributes[name]
+                 or (attributes[name].get(b'ident') == b'set' and b'$Id:' in tree[name].data)]
         if not names:
             return
-        encoded = b''.join(os.fsencode(name) + b'\0' for name in names)
-        fields = git(self.root, 'check-attr', '-z', '--stdin', 'text', 'eol', 'crlf', data=encoded).split(b'\0')
-        attributes = {name: [] for name in names}
-        permitted = {b'text': {b'set', b'unset', b'auto'}, b'eol': {b'lf', b'crlf'},
-                     b'crlf': {b'set', b'unset', b'input'}}
-        for path, key, value in zip(fields[::3], fields[1::3], fields[2::3]):
-            if value not in permitted[key]:
-                continue
-            flag = key if value == b'set' else b'-' + key if value == b'unset' else key + b'=' + value
-            attributes[os.fsdecode(path)].append(flag)
         autocrlf = git(self.root, 'config', '--get', 'core.autocrlf', missing=(1,))
         if autocrlf and autocrlf.strip().lower() == b'input':
             autocrlf = b'input'
         else:
             autocrlf = git(self.root, 'config', '--bool', '--get', 'core.autocrlf', missing=(1,)) or b'false'
-        # Use Git's built-in clean conversion in a new repository. Transfer
-        # only EOL rules and staged blobs, so no project filters or hooks can run.
+        # Transfer only built-in clean attributes and staged blobs into an
+        # isolated repository, so no project filters or hooks can run.
         environment = {key: value for key, value in git_env().items()
                        if not key.startswith('GIT_CONFIG') and key != 'GIT_ATTR_SOURCE'}
         environment.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM='1')
-        with tempfile.TemporaryDirectory(prefix='project-review-eol-', dir=temporary_base(self.root)) as directory:
+        with tempfile.TemporaryDirectory(prefix='project-review-clean-', dir=temporary_base(self.root)) as directory:
             scratch = Path(directory)
 
             def conversion(*args, data=None):
@@ -197,12 +203,20 @@ class Project:
             conversion('config', 'core.attributesFile', os.devnull)
             rules = []
             for number, name in enumerate(names):
-                if attributes[name]:
-                    rules.append(str(number).encode() + b' ' + b' '.join(attributes[name]) + b'\n')
+                flags = []
+                for key, value in attributes[name].items():
+                    if any(character in b' \t\r\n\v\f' for character in value):
+                        gaps[name] = 'Git reported an unsupported clean attribute value.'
+                        break
+                    flags.append(key if value == b'set' else b'-' + key if value == b'unset' else key + b'=' + value)
+                if flags and name not in gaps:
+                    rules.append(str(number).encode() + b' ' + b' '.join(flags) + b'\n')
             info = scratch / '.git/info'
             info.mkdir(exist_ok=True)
             (info / 'attributes').write_bytes(b''.join(rules))
             for number, name in enumerate(names):
+                if name in gaps:
+                    continue
                 stage = self.materialize(index.get(name))
                 if stage and stage.mode.startswith('100') and b'\r\n' in stage.data:
                     oid = conversion('hash-object', '-w', '--stdin', '--no-filters', data=stage.data).decode().strip()
@@ -211,8 +225,11 @@ class Project:
                 # git add consults the staged blob to retain previously
                 # committed CRLF in auto mode. git hash-object does not.
                 (scratch / str(number)).write_bytes(entry.data)
-                conversion('add', '--', str(number))
-                tree[name] = Entry(entry.mode, conversion('show', f':{number}'))
+                try:
+                    conversion('add', '--', str(number))
+                    tree[name] = Entry(entry.mode, conversion('show', f':{number}'))
+                except ValueError:
+                    gaps[name] = 'Git could not apply the built-in clean conversion.'
 
     def working_tree(self, *, include_untracked):
         raw_index = git(self.root, 'ls-files', '--stage', '-z')
@@ -228,21 +245,25 @@ class Project:
         gaps = {}
         stored = set()
         flags = git(self.root, 'ls-files', '-v', '-z')
+        trust_mode = git(self.root, 'config', '--bool', '--get', 'core.fileMode', missing=(1,)) != b'false\n'
         skipped = {os.fsdecode(item[2:]) for item in flags.split(b'\0') if item.startswith((b'S ', b's '))}
         untracked = git(self.root, 'ls-files', '--others', '--exclude-standard', '-z') if include_untracked else b''
         names = {os.fsdecode(name).rstrip('/') for name in untracked.split(b'\0') if name}
         for name in sorted(index.keys() | names):
             try:
-                entry = file_at(self.root, name, index.get(name))
+                staged = index.get(name)
+                entry = file_at(self.root, name, staged)
                 if entry is None and name in skipped:
-                    entry = self.materialize(index[name])
+                    entry = self.materialize(staged)
                     stored.add(name)
                 if entry is not None:
+                    if not trust_mode and staged and staged.mode.startswith('100') and entry.mode.startswith('100'):
+                        entry = Entry(staged.mode, entry.data)
                     tree[name] = entry
             except (OSError, ValueError) as error:
                 gaps[name] = error.strerror if isinstance(error, OSError) else str(error)
         data = [(name, entry.fingerprint) for name, entry in sorted(tree.items())]
-        self.normalize_line_endings(tree, index, stored)
+        self.normalize_files(tree, index, stored, gaps)
         original = self.materialize(self.tree(self.head).get(ANSWERS))
         if (ANSWERS in gaps or original != tree.get(ANSWERS)
                 or original != self.materialize(index.get(ANSWERS))):
@@ -454,7 +475,7 @@ class Provenance:
             raise ValueError('Workspace lock could not be verified against its manifest and pinned inputs.')
         return Entry('100644', (profile / LOCK).read_bytes())
 
-    def retained(self, revision, tree, baseline, parents, known):
+    def retained(self, revision, tree, baseline, parents, known, shallow):
         defaults = {}
         gaps = {}
         for name in known:
@@ -462,8 +483,10 @@ class Provenance:
             if not parents:
                 if baseline.unavailable:
                     gaps[name] = f'The original generated default cannot be reconstructed. {baseline.unavailable}'
-                elif self.matches(tree, name, expected) or expected is None:
+                elif self.matches(tree, name, expected):
                     defaults[name] = expected
+                elif shallow:
+                    gaps[name] = f'Shallow project history at {revision} cannot prove which generated default was retained.'
                 else:
                     gaps[name] = f'First recorded tree at {revision} does not prove which generated default was retained.'
                 continue
@@ -506,11 +529,12 @@ class Provenance:
             if not parents and baseline.unavailable:
                 origin_unavailable = f'The original generated default cannot be reconstructed. {baseline.unavailable}'
             known = {name for name in baseline.tree if self.checker['protected'](name)}
-            if not parents and baseline.unavailable:
+            shallow = not raw_parents and project.recorded_parent(current) is not None
+            if not parents and (baseline.unavailable or shallow):
                 known.update(name for name in tree if self.checker['protected'](name))
             for parent in states:
                 known.update(parent.retained.keys() | parent.gaps.keys())
-            retained, gaps = self.retained(current, tree, baseline, parents, known)
+            retained, gaps = self.retained(current, tree, baseline, parents, known, shallow)
             raw_lock = tree.get(LOCK)
             inherited = [parent for parent, parent_tree in parents if raw_lock == parent_tree.get(LOCK)]
             if inherited and all((p.lock, p.lock_gap) == (inherited[0].lock, inherited[0].lock_gap) for p in inherited):
