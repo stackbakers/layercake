@@ -185,27 +185,67 @@ Private state directory: {json.dumps(str(state))}
 Read that exact skill file explicitly and follow it with the target project's rules.
 Use its relative references, including the installed checker. After pinning the
 release, consult its verified first-adoption instructions for newly delivered
-skills before rendering. Keep a checker copy,
-update.json (the single-project state), and all recovery artifacts in the
-private state directory. Preserve unrelated projects and their working state.
+skills before rendering. The source guide is docs/development.md, under
+Adopting bulk template update. Keep a checker copy, update.json (the
+single-project state), and all recovery artifacts in the private state directory. Preserve unrelated projects and their working state.
 The request authorizes the target's normal local update. Stop and report a
 blocker when a required approval or unresolved decision needs user input.
 Leave partial changes and diagnostic branches in place for recovery.
 Publishing, pushing, deployment and extra privileged authority are outside this request.
 
 For an already current result, save the verified checker plan in update.json.
-For an updated result, record the exact integration commit in update.json and
-save the successful post-integration checker review JSON in review.json.
-Include the target release tag, full template source commit, full project
-integration commit, and the project check results in the final structured
-response. Use an empty integration_commit for an already current result.
+Before executing checks for an update, save their required names in the
+required_checks array in update.json, including the checker review. Save all
+final check evidence in check_results as objects with name, result and required.
+Use the identical checks array in the final response. Preserve the checker
+plan's original_branch and original_commit and return to that branch before
+reporting success. Record the exact integration commit in update.json and save
+the successful post-integration checker review JSON in review.json.
+Include the target release tag, full template source commit and full project
+integration commit in the final structured response. Use an empty
+integration_commit and an empty checks array for an already current result.
 For a blocked result, give a concise actionable reason. Keep secrets out of
 the result and recovery artifacts. Use empty strings and an empty checks array for evidence that is unavailable.
 Set project to the literal project path for every outcome.
 """
 
 
-def verify_result(root, state_dir, env):
+def checkout(root, env):
+    ref = git(root, env, 'symbolic-ref', '--quiet', 'HEAD')
+    if not ref.startswith('refs/heads/'):
+        raise ValueError('The project must be checked out on a local branch.')
+    return ref.removeprefix('refs/heads/'), git(root, env, 'rev-parse', '--verify', 'HEAD^{commit}')
+
+
+def verify_checks(state, checks):
+    required = state.get('required_checks')
+    if (not isinstance(required, list) or not required
+            or any(not isinstance(name, str) or not name.strip() for name in required)
+            or len(required) != len(set(required))):
+        raise ValueError('Selected required checks are missing or malformed in update.json.')
+    recorded = state.get('check_results')
+    if not isinstance(checks, list) or not isinstance(recorded, list) or checks != recorded:
+        raise ValueError('Worker checks disagree with the recorded check results.')
+    if any(not isinstance(check, dict) or type(check.get('required')) is not bool for check in checks):
+        raise ValueError('Worker check results are malformed.')
+    names = set()
+    passed = set()
+    for check in recorded:
+        if (not isinstance(check, dict) or set(check) != {'name', 'result', 'required'}
+                or not isinstance(check['name'], str) or not check['name'].strip()
+                or check['name'] in names or check['result'] not in ('passed', 'failed', 'skipped')
+                or type(check['required']) is not bool):
+            raise ValueError('Recorded check results are malformed.')
+        names.add(check['name'])
+        if check['required'] and check['result'] == 'passed':
+            passed.add(check['name'])
+    if passed != set(required) or any(
+        check['required'] != (check['name'] in required) for check in checks
+    ):
+        raise ValueError('Required check results are missing or unsuccessful.')
+
+
+def verify_result(root, state_dir, env, original):
     result = read_json(state_dir / 'result.json')
     if result.get('project') != str(root):
         raise ValueError('Worker result identifies a different project.')
@@ -225,16 +265,13 @@ def verify_result(root, state_dir, env):
             or not all(isinstance(oid, str) and OID.fullmatch(oid) for oid in (commit, baseline, base))
             or (ref, commit) != (state.get('target_ref'), state.get('target_commit'))):
         raise ValueError('Release evidence disagrees with the target update state.')
+    if (state.get('original_branch'), state.get('original_commit')) != original:
+        raise ValueError('The original branch or commit in update.json differs from the prelaunch checkout.')
     checks = result.get('checks')
-    if not isinstance(checks, list) or any(
-        not isinstance(check, dict) or set(check) != {'name', 'result', 'required'}
-        or not isinstance(check['name'], str) or not check['name'].strip()
-        or check['result'] not in ('passed', 'failed', 'skipped')
-        or type(check['required']) is not bool
-        or check['required'] and check['result'] != 'passed'
-        for check in checks
-    ):
-        raise ValueError('Required check results are missing, malformed or unsuccessful.')
+    if outcome == 'updated':
+        verify_checks(state, checks)
+    elif checks != []:
+        raise ValueError('An already current result must use an empty checks array.')
     branch = state.get('target_branch')
     if not isinstance(branch, str) or not branch:
         raise ValueError('The target branch is missing from the update state.')
@@ -243,6 +280,11 @@ def verify_result(root, state_dir, env):
     head = git(root, env, 'rev-parse', '--verify', f'{branch_ref}^{{commit}}')
     if git(root, env, 'status', '--porcelain=v1', '--untracked-files=all'):
         raise ValueError('The target worktree or index has pending changes.')
+
+    original_branch, original_commit = original
+    expected_commit = head if outcome == 'updated' and branch == original_branch else original_commit
+    if checkout(root, env) != (original_branch, expected_commit):
+        raise ValueError('The worker did not restore the original branch and expected commit.')
 
     integration = result.get('integration_commit')
     evidence = {'outcome': outcome, 'target_ref': ref, 'target_commit': commit,
@@ -278,6 +320,7 @@ def run_entry(entry, state, env, codex):
         write_json(schema, RESULT_SCHEMA)
         if identity(root, env) != entry.identity:
             raise ValueError('Target Git identity changed after preflight.')
+        original = checkout(root, env)
         worker_env = {**env, 'PWD': str(root), 'TMPDIR': str(state)}
         for key in ('OLDPWD', 'CODEX_THREAD_ID'):
             worker_env.pop(key, None)
@@ -286,13 +329,13 @@ def run_entry(entry, state, env, codex):
              '--output-schema', str(schema), '--output-last-message', str(state / 'result.json'),
              worker_prompt(root, state)],
             cwd=root, env=worker_env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, umask=0o077,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         if process.returncode:
             raise ValueError(f'Codex worker exited with status {process.returncode}.')
         if identity(root, env) != entry.identity:
             raise ValueError('Target Git identity changed during the worker session.')
-        return verify_result(root, state, env)
+        return verify_result(root, state, env, original)
     except (OSError, RuntimeError, ValueError) as error:
         return {'outcome': 'blocked', 'reason': str(error)}
 

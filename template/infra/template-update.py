@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 
@@ -24,6 +25,14 @@ def update(root, ref):
         managed.remove('provision-vm')
     patterns = list(OWNED)
     skill_root = root / '.agents/skills'
+    bulk_skill = skill_root / 'bulk-template-update'
+    if os.path.lexists(bulk_skill):
+        checker = Path(__file__).resolve().parents[1] / '.agents/skills/template-update/scripts/check-update.py'
+        baseline = runpy.run_path(str(checker))['recorded_baseline_has_skill']
+        if baseline(root, bulk_skill.relative_to(root).as_posix()):
+            managed.add(bulk_skill.name)
+        else:
+            patterns.append(bulk_skill.relative_to(root).as_posix())
     if skill_root.is_dir():
         patterns += [f'.agents/skills/{path.name}/**'
                      for path in skill_root.iterdir() if path.name not in managed]

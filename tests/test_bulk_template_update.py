@@ -50,9 +50,12 @@ def git(*args):
 event('start')
 try:
     time.sleep(0.03)
-    base = git('rev-parse', 'HEAD')
+    base = git('rev-parse', 'main')
+    original_branch = git('branch', '--show-current')
+    original_commit = git('rev-parse', 'HEAD')
     state_data = dict(project=str(root), source_commit='a' * 40, target_commit='a' * 40,
                       target_ref='v1.0.0', base_commit=base, target_branch='main',
+                      original_branch=original_branch, original_commit=original_commit,
                       already_current=True)
     evidence = dict(project=str(root), outcome='already current', reason='', target_ref='v1.0.0',
                     target_commit='a' * 40, integration_commit='', checks=[])
@@ -61,14 +64,22 @@ try:
         (root / 'unfinished.txt').write_text('preserve the partial render')
         state_data.update(phase='rendered', update_branch='chore/template-update')
         evidence.update(outcome='blocked', reason='Approval needed for a required runtime check.')
-    if mode in ('updated', 'wrong-commit', 'failed-review', 'failed-check'):
-        git('commit', '--allow-empty', '-m', 'Integrate verified update')
+    if mode in ('updated', 'wrong-commit', 'failed-review', 'failed-check', 'missing-selection',
+                'omitted-check', 'downgraded-check', 'mismatched-checks', 'unrestored-feature',
+                'wrong-original', 'changed-feature'):
+        state_data['required_checks'] = ['checker review', 'project tests']
+        (state / 'update.json').write_text(json.dumps(state_data))
+        git('switch', 'main')
+        (root / 'integrated.txt').write_text('recorded integration')
+        git('add', 'integrated.txt')
+        git('commit', '-m', 'Integrate verified update')
         integration = git('rev-parse', 'HEAD')
         state_data.update(target_ref='v1.1.0', target_commit='b' * 40,
                           integration_commit=integration, already_current=False)
         evidence.update(outcome='updated', target_ref='v1.1.0', target_commit='b' * 40,
                         integration_commit=integration,
-                        checks=[dict(name='project tests', required=True, result='passed')])
+                        checks=[dict(name=name, required=True, result='passed')
+                                for name in state_data['required_checks']])
         review = dict(phase='integrated', integration_commit=integration, status='',
                       metadata_state='target', unmerged=False, suspicious_paths=[])
         if mode == 'wrong-commit':
@@ -76,7 +87,22 @@ try:
         if mode == 'failed-review':
             review['phase'] = 'updating'
         if mode == 'failed-check':
-            evidence['checks'][0]['result'] = 'failed'
+            evidence['checks'][1]['result'] = 'failed'
+        if mode == 'missing-selection':
+            del state_data['required_checks']
+        if mode == 'omitted-check':
+            evidence['checks'].pop()
+        if mode == 'downgraded-check':
+            evidence['checks'][1].update(required=False, result='skipped')
+        state_data['check_results'] = [dict(check) for check in evidence['checks']]
+        if mode == 'mismatched-checks':
+            evidence['checks'][1]['name'] = 'different tests'
+        if mode != 'unrestored-feature':
+            git('switch', original_branch)
+        if mode == 'wrong-original':
+            state_data.update(original_branch='main', original_commit=base)
+        if mode == 'changed-feature':
+            git('commit', '--allow-empty', '-m', 'Unexpected feature change')
         (state / 'review.json').write_text(json.dumps(review))
     if mode == 'wrong-current':
         state_data['source_commit'] = 'b' * 40
@@ -128,12 +154,13 @@ class BulkTemplateUpdateTests(unittest.TestCase):
         self.modes[str(root)] = mode
         return root
 
-    def batch(self, *paths, expected=0, **overrides):
+    def batch(self, *paths, expected=0, umask=0o022, **overrides):
         command = [sys.executable, str(SCRIPT), '--', *map(str, paths)]
         env = dict(self.env, PATH=f'{self.bin}{os.pathsep}{self.env["PATH"]}',
                    TMPDIR=str(self.directory), FAKE_EVENTS=str(self.events),
                    FAKE_WORKERS=json.dumps(self.modes), **overrides)
-        result = subprocess.run(command, cwd=self.directory, env=env, text=True, capture_output=True)
+        result = subprocess.run(command, cwd=self.directory, env=env, text=True,
+                                capture_output=True, umask=umask)
         self.assertEqual(result.returncode, expected, result.stderr + result.stdout)
         return json.loads(result.stdout)
 
@@ -184,7 +211,10 @@ class BulkTemplateUpdateTests(unittest.TestCase):
         self.assertEqual(rows[0]['target_commit'], TARGET)
         self.assertEqual(rows[0]['integration_commit'], self.git(first, 'rev-parse', 'HEAD'))
         self.assertEqual(rows[0]['review'], 'passed')
-        self.assertEqual(rows[0]['checks'], [dict(name='project tests', required=True, result='passed')])
+        self.assertEqual(rows[0]['checks'], [
+            dict(name='checker review', required=True, result='passed'),
+            dict(name='project tests', required=True, result='passed'),
+        ])
         self.assertEqual(self.git(second, 'rev-parse', 'HEAD'), before)
         self.assertEqual((second / '.git/index').read_bytes(), index)
 
@@ -205,7 +235,8 @@ class BulkTemplateUpdateTests(unittest.TestCase):
 
     def test_unusable_results_block_and_a_later_worker_runs(self):
         modes = ('exit', 'missing-result', 'malformed', 'wrong-project', 'wrong-current',
-                 'wrong-commit', 'failed-review', 'failed-check')
+                 'wrong-commit', 'failed-review', 'failed-check', 'missing-selection',
+                 'omitted-check', 'downgraded-check', 'mismatched-checks')
         roots = [self.repo(mode, mode) for mode in modes]
         missing = self.repo('missing skill', skill=False)
         redirected = self.repo('redirected skill', skill=False)
@@ -216,13 +247,41 @@ class BulkTemplateUpdateTests(unittest.TestCase):
         for row, fragment in zip(rows, (
             'status 7', 'Missing or invalid result.json', 'Malformed result.json',
             'different project', 'verified baseline', 'successful review', 'successful review',
-            'Required check results', 'Missing target-local skill', 'Missing target-local skill',
+            'Required check results', 'Selected required checks', 'Required check results',
+            'Required check results', 'disagree with the recorded check results',
+            'Missing target-local skill', 'Missing target-local skill',
         )):
             self.assertEqual(row['outcome'], 'blocked')
             self.assertIn(fragment, row['reason'])
             self.assertTrue(Path(row['state_directory']).is_dir())
         self.assertEqual(rows[-1]['outcome'], 'already current')
         self.assertEqual(json.loads(self.events.read_text().splitlines()[-1])[:2], ['end', str(final)])
+
+    def test_feature_branch_must_be_restored_at_its_original_commit(self):
+        modes = ('updated', 'unrestored-feature', 'wrong-original', 'changed-feature')
+        roots = [self.repo(mode, mode) for mode in modes]
+        feature_commits = {}
+        for root in roots:
+            self.git(root, 'switch', '-c', 'feature')
+            self.git(root, 'commit', '--allow-empty', '-m', 'Independent feature work')
+            feature_commits[root] = self.git(root, 'rev-parse', 'HEAD')
+        rows = self.batch(*roots, expected=1)
+        self.assertEqual([row['outcome'] for row in rows], ['updated', 'blocked', 'blocked', 'blocked'])
+        self.assertIn('restore the original branch', rows[1]['reason'])
+        self.assertIn('prelaunch checkout', rows[2]['reason'])
+        self.assertIn('restore the original branch', rows[3]['reason'])
+        restored = roots[0]
+        self.assertEqual(self.git(restored, 'branch', '--show-current'), 'feature')
+        self.assertEqual(self.git(restored, 'rev-parse', 'HEAD'), feature_commits[restored])
+        self.assertEqual(self.git(restored, 'rev-parse', 'main'), rows[0]['integration_commit'])
+
+    def test_worker_keeps_project_umask_with_private_state_directory(self):
+        project = self.repo('umask', 'updated')
+        row, = self.batch(project, umask=0o002)
+        self.assertEqual(stat.S_IMODE((project / 'integrated.txt').stat().st_mode), 0o664)
+        state = Path(row['state_directory'])
+        self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(state.parent.stat().st_mode), 0o700)
 
     def test_approval_preserves_partial_render_and_next_target_completes(self):
         paused = self.repo('paused', 'approval')

@@ -185,6 +185,22 @@ def has_skill(source, revision, package):
     return bool(git(source, 'ls-tree', '-r', revision, '--', f'template/{package}/SKILL.md'))
 
 
+def recorded_baseline_has_skill(root, package):
+    recorded = answers(git(root, 'show', 'HEAD:.copier-answers.yml'))
+    if recorded != read_answers(root):
+        raise ValueError('Copier answers differ from the committed baseline.')
+    ref = f"refs/tags/{recorded['_commit']}"
+    commit = recorded['_source_commit']
+    with tempfile.TemporaryDirectory(prefix='template-skill-baseline-') as temporary:
+        mirror = Path(temporary)
+        hash_format = ['--object-format=sha256'] if len(commit) == 64 else []
+        git(mirror, 'init', '--bare', *hash_format)
+        git(mirror, 'fetch', '--depth=1', '--no-tags', '--', recorded['_src_path'], f'{ref}:{ref}')
+        if git(mirror, 'rev-parse', '--verify', f'{ref}^{{commit}}') != commit:
+            raise ValueError('Base tag changed or provenance could not be verified. Stop the update.')
+        return has_skill(mirror, commit, package)
+
+
 def require_no_skill_collision(root, revision, package):
     recorded = git(root, 'ls-tree', '-z', revision, '--', '.agents', '.agents/skills', package)
     target = root / package

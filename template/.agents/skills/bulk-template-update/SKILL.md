@@ -33,3 +33,14 @@ For an interrupted update, consult the specific target's `template-update`
 recovery instructions with its saved checker and `update.json`. Confirm that
 any interrupted worker has stopped before launching another worker or retrying
 that checkout. Use the existing update record to decide how to resume.
+
+## Worker evidence
+
+For an update, record a unique list of required check names as
+`required_checks` in `update.json` before running the checks. Include the
+single-project checker review. Record their outcomes and any optional check
+outcomes as `check_results` in the same file. Each entry has a `name`, a
+`result` of `passed`, `failed` or `skipped`, and a boolean `required`.
+The final response repeats these entries in `checks`. The update state also
+retains the plan's original branch and commit, and the worker returns to
+that branch before reporting success.

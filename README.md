@@ -51,6 +51,7 @@ See the [development guide](docs/development.md) for generation inputs, test req
 
 | Task | Guide |
 | --- | --- |
+| Adopt the bulk update skill from an older checkout | [Bulk update upgrade guide](docs/development.md#adopting-bulk-template-update) |
 | Run a workspace, customize profiles, update locks or release an app | [Workspace guide](template/docs/workspace.md) |
 | Install tools, seed dotfiles or reuse a layer | [Worked examples](docs/examples.md) |
 | Maintain and test the template or package a tagged version | [Development guide](docs/development.md) |

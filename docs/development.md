@@ -81,3 +81,28 @@ make release NAME=my-app REF="$ref" OUT="$HOME/releases/my-app-$ref"
 ```
 
 The new or empty output directory receives a rendered project archive, a manifest identifying the tag, source commit, Copier version and file inventory, and a checksum file covering both outputs. `SOURCE` and `VARIANT` work as for generation. The command creates a local bundle. For a release of an existing generated app, use the [team release instructions](../template/docs/workspace.md#updates-and-team-releases).
+
+### Adopting bulk template update
+
+An installed checker from before the first `bulk-template-update` release
+treats the new skill as project-owned. Follow
+the project's installed `template-update` skill to pin the release and save
+the verified plan in a private directory outside the project. Read the
+[first-adoption instructions](../template/.agents/skills/template-update/SKILL.md#first-adoption-of-template-skills)
+from the verified template source release.
+
+Before switching branches or rendering, extract
+`template/.agents/skills/template-update/scripts/check-update.py` from the exact
+target commit in the verified source clone. Run the extracted checker with
+`preflight-bulk-template-update --state /private/path/update.json` using the
+Copier Python environment. If the release also first delivers
+`project-review`, run `preflight-project-review` on the same saved state.
+A collision requires resolving ownership of the existing path before updating.
+For a clear first adoption, keep the installed checker for recovery, use the
+installed updater to render once, and use the extracted checker for inspection
+and review through integration.
+
+If Copier already rendered the update, keep the saved state and existing
+update branch. Use the extracted checker to inspect and review that render,
+then follow the installed skill's interrupted-update procedure. A successful
+review verifies the installed package against the pinned Copier release.
