@@ -25,7 +25,7 @@ Plan every repository change before implementation, including small edits. Keep 
 
 - If OpenSpec is available for the project, reuse a matching change or create one from the request. Carry the decisions from any existing written plan into the matching OpenSpec change. Before the first implementation edit, ensure the change and its current planning artifacts are committed as described in section 3. Reuse an existing commit if it already contains the current plan.
 - For a committed OpenSpec change, use `delegate-change` when available and follow its implementation and independent review workflow. Otherwise, assign the committed change to an implementer using `openspec-apply-change`.
-- If OpenSpec is unavailable for the project, such as when the CLI is absent or there is no OpenSpec root, reuse a suitable written plan or write one and assign it directly to an implementer. Resolve errors in the project's OpenSpec configuration before choosing a workflow.
+- If OpenSpec is unavailable for the project, such as when the CLI is absent or the project has neither an OpenSpec root nor a declared store, reuse a suitable written plan or write one and assign it directly to an implementer. If OpenSpec reports an error, follow the applicable OpenSpec skill's guidance to determine whether to continue or stop.
 
 ### Review directly assigned changes
 
