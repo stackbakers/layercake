@@ -59,5 +59,5 @@ For the OpenSpec apply and written-plan paths, the guidelines SHALL require an i
 #### Scenario: The reviewed commit is ready for release
 
 - **WHEN** all required checks pass and a complete independent review finds no open defects on the final commit
-- **THEN** the agent can apply the existing single annotated local version tag to that commit
+- **THEN** the agent follows the local release procedure, with exactly one annotated local version tag on that commit
 - **AND** a later edit requires the affected checks and another complete review before tagging
