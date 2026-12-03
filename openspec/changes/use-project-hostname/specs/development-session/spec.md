@@ -8,7 +8,7 @@ Developers can use the same persistent environment from the terminal or editor.
 
 ### Requirement: Project hostname
 
-The development container SHALL default to the first 64 ASCII characters of the Copier project name and SHALL honor an explicit Compose hostname for the development service. The template SHALL omit the default when the resolved workspace profile sets a host UTS namespace or shares the network namespace of a service or container.
+The development container SHALL default to the first 64 ASCII characters of the Copier project name and SHALL honor an explicit Compose hostname for the development service. The template SHALL omit the default when the effective Compose configuration sets a host UTS namespace or shares the network namespace of a service or container. A Compose hostname reset SHALL restore Docker's default hostname behavior.
 
 #### Scenario: Identify a project in tmux
 
@@ -27,5 +27,10 @@ The development container SHALL default to the first 64 ASCII characters of the 
 
 #### Scenario: Shared container namespaces
 
-- **WHEN** the effective profile sets `uts: host`, `network_mode: service:<service>`, or `network_mode: container:<container>`
+- **WHEN** the effective configuration, including Compose files appended by `project.mk`, sets `uts: host`, `network_mode: service:<service>`, or `network_mode: container:<container>`
 - **THEN** the template supplies no hostname default.
+
+#### Scenario: Reset the hostname
+
+- **WHEN** the effective project or profile configuration clears the development service hostname with `hostname: !reset null`
+- **THEN** Compose lets Docker supply the container hostname.

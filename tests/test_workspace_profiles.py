@@ -324,6 +324,69 @@ class WorkspaceProfileTests(unittest.TestCase):
                 else:
                     self.assertEqual(dev["hostname"], expected)
 
+    def test_project_and_profile_can_reset_dev_hostname(self):
+        cases = ("project", "profile", "project-with-inherited-hostname")
+        for case in cases:
+            with self.subTest(case=case):
+                app = self.repo(case)
+                (app / ".copier-answers.yml").write_text("project_name: maintenance\n")
+                (app / "reset.yaml").write_text("services:\n  dev:\n    hostname: !reset null\n")
+                reset = {"compose": "reset.yaml"}
+                layers = []
+                if case == "profile":
+                    layers.append({"id": "reset", "contributes": reset})
+                if case == "project-with-inherited-hostname":
+                    (app / "inherited.yaml").write_text("services:\n  dev:\n    hostname: buildbox\n")
+                    layers.append({"id": "inherited", "contributes": {"compose": "inherited.yaml"}})
+                manifest(app / "workspace.yaml", layers=layers, contributes={} if case == "profile" else reset)
+
+                stack = runtime.update_workspace(app)
+                with patch.dict(os.environ, DEVENV_DOCKER_SOCKET=""):
+                    model, _, _ = runtime.compose_model(app, stack, app / ".local" / runtime.CONTEXTS,
+                                                        ["docker", "compose"])
+
+                self.assertNotIn("hostname", model["services"]["dev"])
+
+    @unittest.skipIf(os.getuid() == 0, "Host preparation requires a non-root user")
+    def test_project_make_compose_overrides_control_default_hostname(self):
+        app = self.repo("make-project")
+        shutil.copytree(RUNTIME, app / ".devenv")
+        shutil.copyfile(RUNTIME.parent / "Makefile", app / "Makefile")
+        (app / ".copier-answers.yml").write_text("project_name: maintenance\n")
+        manifest(app / "workspace.yaml", contributes={"compose": "profile.yaml"})
+        (app / "project.mk").write_text("COMPOSE += -fgenerated.yaml\n"
+                                        "config: generated.yaml\n"
+                                        "generated.yaml: prepare\n"
+                                        "\ttest -s .local/compose.json && cp extra.yaml $@\n")
+        extra, profile = app / "extra.yaml", app / "profile.yaml"
+        profile.write_text("services:\n  dev: {}\n")
+        runtime.update_workspace(app)
+        env = dict(os.environ, COMPOSE_PROFILES="", DEVENV_DOCKER_SOCKET="", DEVENV_SANDBOX="off")
+        command = ["docker", "compose", "--project-directory", ".", "-f", ".local/compose.json",
+                   "-f", "generated.yaml", "config", "--format", "json", "--no-env-resolution"]
+        cases = (
+            ("host-uts", "{}", "uts: host", None),
+            ("shared-network", "{}", "network_mode: service:namespace-owner\n    networks: !reset null", None),
+            ("restore-default", "\n    uts: host", "uts: !reset null", "maintenance"),
+            ("explicit-same-name", "\n    hostname: maintenance", "uts: host", "maintenance"),
+            ("late-explicit-hostname", "{}", "uts: host\n    hostname: buildbox", "buildbox"),
+            ("late-reset-hostname", "{}", "hostname: !reset null", None),
+        )
+        optional = ("  optional:\n    image: scratch\n    profiles: [optional]\n"
+                    "    depends_on: [unavailable]\n")
+        for case, profile_fields, extra_fields, expected in cases:
+            with self.subTest(case=case):
+                profile.write_text(f"services:\n  dev: {profile_fields}\n")
+                extra.write_text(f"services:\n  dev:\n    {extra_fields}\n  namespace-owner:\n    image: scratch\n"
+                                 + optional)
+                (app / "generated.yaml").unlink(missing_ok=True)
+                result = subprocess.run(["make", "config"], cwd=app, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                result = subprocess.run(command, cwd=app, env=env, check=True, capture_output=True, text=True)
+                dev = json.loads(result.stdout)["services"]["dev"]
+                self.assertEqual(dev.get("hostname"), expected)
+                self.assertNotIn("devenv-hostname-", (app / ".local/compose.json").read_text())
+
     def test_dynamic_short_binds_are_anchored_and_dollars_survive_one_pass(self):
         app = self.repo("workspace app")
         layer = self.repo("layer with $dollar")

@@ -47,9 +47,11 @@ ComposeFields.add_constructor("!reset", lambda loader, node: None)
 ComposeFields.add_constructor("!override", override_value)
 
 
-def compose_config(command, *options, app, workdir=None, input_text=None):
+def compose_config(command, *options, app, workdir=None, input_text=None, project_name=None):
     environment = git_environment()
     environment["PWD"] = str(app)
+    if project_name is not None:
+        environment["COMPOSE_PROJECT_NAME"] = project_name
     result = subprocess.run([*command, "config", *options], cwd=workdir or app, env=environment,
                             input=input_text, text=True, capture_output=True)
     if result.returncode:
@@ -64,8 +66,9 @@ def compose_config(command, *options, app, workdir=None, input_text=None):
     return result.stdout
 
 
-def compose_json(command, *options, app, workdir=None):
-    return json.loads(compose_config(command, "--format", "json", *options, app=app, workdir=workdir))
+def compose_json(command, *options, app, workdir=None, project_name=None):
+    return json.loads(compose_config(command, "--format", "json", *options, app=app,
+                                     workdir=workdir, project_name=project_name))
 
 
 def with_build_profile(command, app):
@@ -403,7 +406,7 @@ def effective_mounts(stack, mount_sources, defaults):
 
 
 
-def compose_contributions(stack, name, defaults, app):
+def compose_contributions(stack, name, defaults, app, *, initial=None):
     sources = [(item, source_model(item, name, app) if item.compose else ({}, None))
                for item in stack.contributions.values()]
     required = {}
@@ -429,7 +432,8 @@ def compose_contributions(stack, name, defaults, app):
         if options and not item.dockerfile:
             raise ValueError(f"{item.origin}: build options for dev require a Dockerfile contribution")
         volumes = {service: settings["volumes"] for service, settings in services.items() if settings.get("volumes")}
-        prior = [earlier for _, earlier, _ in fragments if earlier]
+        prior = [initial] if initial else []
+        prior.extend(earlier for _, earlier, _ in fragments if earlier)
         if item.compose and prior and has_merge_directives(item.compose):
             model = merge_directive_fragment(item, prior, model, mount_sources, name, app)
             for earlier in prior:
@@ -498,18 +502,13 @@ def paths_and_metadata(app):
     return project, variant
 
 
-def compose_inputs(app, stack, name, variant, settings, image, *, project):
+def compose_inputs(app, stack, name, variant, settings, image, *, hostname):
     uid_args = settings["build"]["args"]
     defaults = dev_defaults(app)
-    fragments, mounts = compose_contributions(stack, name, defaults["volumes"], app)
-    # These scalar settings use the last fragment that supplies them.
-    namespace = {}
-    for _, model, _ in fragments:
-        dev = model.get("services", {}).get("dev", {})
-        namespace.update({key: dev[key] for key in ("uts", "network_mode") if key in dev})
-    network_mode = namespace.get("network_mode") or ""
-    if namespace.get("uts") != "host" and not network_mode.startswith(("service:", "container:")):
-        defaults["hostname"] = project[:64]
+    # Give native overlay processing the hostname so !reset can clear it.
+    hostname_default = {"services": {"dev": {"hostname": hostname}}}
+    fragments, mounts = compose_contributions(stack, name, defaults["volumes"], app,
+                                             initial=hostname_default)
     root = {"name": name, "services": {"dev": defaults}, "volumes": {"home": {}}}
     services = {}
     system = app / ".devenv"
@@ -531,7 +530,7 @@ def compose_inputs(app, stack, name, variant, settings, image, *, project):
     for service in {"dev", *(key for _, model, _ in fragments for key in model.get("services", {}))}:
         services.setdefault(service, {}).setdefault("labels", {})[MANAGED] = "true"
 
-    return [root, *(model for _, model, _ in fragments), {"services": services}]
+    return [root, hostname_default, *(model for _, model, _ in fragments), {"services": services}]
 
 
 @contextmanager
@@ -561,19 +560,48 @@ def validate_profile_compose(stack, app):
     with tempfile.TemporaryDirectory(prefix="devenv-compose-check-") as temporary:
         contexts = Path(temporary)
         models = compose_inputs(app, stack, project, variant, team_settings(),
-                                "workspace-check:validation", project=project)
+                                "workspace-check:validation", hostname=project[:64])
         with compose_files(["docker", "compose"], app, project, contexts, models) as args:
             compose_config(args, "--quiet", app=app)
 
 
-def compose_model(app, stack, contexts, command, *, team_commit=None):
+def with_runtime_overrides(command, model, app, path, name):
+    files = {}
+    for index, option in enumerate(command[2:], 2):
+        if option in ("-f", "--file") and index + 1 < len(command):
+            files[index + 1] = "", command[index + 1]
+        elif option.startswith(("-f=", "--file=")):
+            flag, filename = option.split("=", 1)
+            files[index] = flag + "=", filename
+        elif option.startswith("-f"):
+            files[index] = "-f", option[2:]
+    generated = {index: flag for index, (flag, filename) in files.items() if app / filename == path}
+    if not generated or len(files) == len(generated):
+        return None
+
+    # Compose must see the actual project command, including all appended
+    # files. Keep the probe alongside the generated model for path resolution.
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", dir=path.parent) as probe:
+        json.dump(model, probe)
+        probe.flush()
+        args = list(command)
+        for index, flag in generated.items():
+            args[index] = flag + probe.name
+        effective = compose_json(args, "--no-consistency", "--no-env-resolution", app=app, project_name=name)
+        return effective.get("services", {}).get("dev")
+
+
+def compose_model(app, stack, contexts, command, *, team_commit=None, runtime_path=None):
     project, variant = paths_and_metadata(app)
     checkout = hashlib.sha256(os.fsencode(app)).hexdigest()[:16]
     name = f"{project}-team" if team_commit else f"{project}-{checkout}"
     profile = hashlib.sha256(repr(stack.profiles[-1].identity).encode()).hexdigest()[:16]
     image = f"{name}:{team_commit}" if team_commit else f"{name}-dev:{profile}"
     settings = team_settings() if team_commit else prepare.host_settings(command[0])
-    models = compose_inputs(app, stack, name, variant, settings, image, project=project)
+    # A probe value records whether native merges kept the default, even
+    # when the explicit hostname is exactly the Copier project name.
+    hostname_probe = f"devenv-hostname-{os.urandom(16).hex()}"
+    models = compose_inputs(app, stack, name, variant, settings, image, hostname=hostname_probe)
     with compose_files(command, app, name, contexts, models) as args:
         result = compose_json(args, "--no-interpolate", "--no-env-resolution", app=app)
         if not team_commit:
@@ -583,6 +611,16 @@ def compose_model(app, stack, contexts, command, *, team_commit=None):
     # when variable interpolation is deferred to the actual runtime.
     dev = result["services"]["dev"]
     dev["environment"] = mapping_options(dev["environment"])
+    if dev.get("hostname") == hostname_probe:
+        dev.pop("hostname")
+        namespace = expanded["services"]["dev"] if not team_commit else dev
+        if runtime_path is not None:
+            overrides = with_runtime_overrides(command, result, app, runtime_path, name)
+            if overrides is not None:
+                namespace = overrides
+        network_mode = namespace.get("network_mode") or ""
+        if namespace.get("uts") != "host" and not network_mode.startswith(("service:", "container:")):
+            dev["hostname"] = project[:64]
     # Build-only service dependency contexts are followed by Compose build
     # without enabling their runtime profile.
     return result, name, image
@@ -793,7 +831,8 @@ def run(action, compose):
             stack = resolve(profile, sources)
             if selected:
                 verify_team_ancestry(stack, app)
-            model, name, _ = compose_model(app, stack, local / CONTEXTS, compose)
+            model, name, _ = compose_model(app, stack, local / CONTEXTS, compose,
+                                           runtime_path=path if action != "prepare" else None)
             sandbox = select_sandbox(compose[0], local)
             if sandbox:
                 sandbox.configure(model["services"]["dev"])
