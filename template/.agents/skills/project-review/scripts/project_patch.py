@@ -184,32 +184,66 @@ def text_hunks(name, older, newer, difference, old_scope, new_scope):
     return list(spans(old_lines)), list(spans(new_lines)), ''.join(out)
 
 
-def template_moves(project, before, after, base_old, base_new, gaps):
-    """Pair unique exact moves in the renders that the project followed."""
+def template_move_candidates(base_old, base_new):
+    """Find exact moves first, then text moves with substantial shared lines."""
+    old_names = base_old.keys() - base_new.keys()
+    new_names = base_new.keys() - base_old.keys()
     removed = defaultdict(list)
     added = defaultdict(list)
-    for path in sorted(base_old.keys() - base_new.keys()):
+    for path in sorted(old_names):
         removed[base_old[path]].append(path)
-    for path in sorted(base_new.keys() - base_old.keys()):
+    for path in sorted(new_names):
         added[base_new[path]].append(path)
+    sources = defaultdict(set)
+    destinations = defaultdict(set)
+    for entry in removed.keys() & added.keys():
+        for old_name in removed[entry]:
+            destinations[old_name].update(added[entry])
+        for new_name in added[entry]:
+            sources[new_name].update(removed[entry])
+    old_lines = {name: lines(base_old[name]) for name in old_names - destinations.keys()
+                 if base_old[name].mode.startswith('100')}
+    new_lines = {name: lines(base_new[name]) for name in new_names - sources.keys()
+                 if base_new[name].mode.startswith('100')}
+    for old_name, older in old_lines.items():
+        if not older or len(older) < 3:
+            continue
+        for new_name, newer in new_lines.items():
+            if not newer or len(newer) < 3:
+                continue
+            similarity = compare(older, newer)
+            if similarity.quick_ratio() >= 0.6 and similarity.ratio() >= 0.6 and sum(
+                    block.size for block in similarity.get_matching_blocks()) >= 3:
+                destinations[old_name].add(new_name)
+                sources[new_name].add(old_name)
+    return destinations, sources
+
+
+def template_moves(project, before, after, base_old, base_new, gaps):
+    """Pair unambiguous moves in the renders that the project followed."""
+    destinations, sources = template_move_candidates(base_old, base_new)
+    additions = after.keys() - before.keys()
     moves = {}
-    for entry, sources in removed.items():
-        destinations = added.get(entry, [])
-        old_paths = [path for path in sources if path in before and path not in after]
-        new_paths = [path for path in destinations if path in after and path not in before]
-        if not old_paths or not new_paths:
+    for old_name in sorted(destinations.keys() & (before.keys() - after.keys())):
+        candidates = destinations[old_name]
+        present = candidates & additions
+        if not present:
             continue
-        if len(sources) == len(destinations) == 1:
-            old_path, new_path = old_paths[0], new_paths[0]
-            moves[new_path] = old_path
-            if old_path in gaps or new_path in gaps:
-                reason = gaps.get(old_path) or gaps[new_path]
-                gaps.setdefault(old_path, reason)
-                gaps.setdefault(new_path, reason)
-            continue
-        for path, tree in [(path, before) for path in old_paths] + [(path, after) for path in new_paths]:
-            if project.materialize(tree[path]) != entry:
-                gaps.setdefault(path, 'Several template paths share the same content, so this move cannot be attributed.')
+        if len(candidates) == 1:
+            new_name = next(iter(present))
+            if len(sources[new_name]) == 1:
+                moves[new_name] = old_name
+                if old_name in gaps or new_name in gaps:
+                    reason = gaps.get(old_name) or gaps[new_name]
+                    gaps.setdefault(old_name, reason)
+                    gaps.setdefault(new_name, reason)
+                continue
+        reason = 'Several template paths have matching or similar content, so this move cannot be attributed.'
+        if project.materialize(before[old_name]) != base_old[old_name]:
+            gaps.setdefault(old_name, reason)
+        for new_name in sorted(present):
+            if project.materialize(after[new_name]) != base_new[new_name]:
+                gaps.setdefault(new_name, reason)
     return moves
 
 

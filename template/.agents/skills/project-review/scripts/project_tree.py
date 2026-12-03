@@ -32,6 +32,13 @@ def git_env():
                 item for item in ('file', 'git', 'http', 'https', 'ssh') if item in protocols)}
 
 
+def isolated_git_env():
+    environment = {key: value for key, value in git_env().items()
+                   if not key.startswith('GIT_CONFIG') and key != 'GIT_ATTR_SOURCE'}
+    environment.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM='1')
+    return environment
+
+
 def git(root, *args, missing=(), data=None, environment=None):
     result = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-C', str(root), *args],
                             env=git_env() if environment is None else environment, input=data, capture_output=True)
@@ -166,32 +173,69 @@ class Project:
             return Entry(entry.mode, git(self.root, 'cat-file', 'blob', entry.oid.decode()))
         return entry
 
-    def normalize_files(self, tree, index, stored, gaps):
+    @cached_property
+    def external_filters(self):
+        output = git(self.root, 'config', '--null', '--get-regexp',
+                     r'^filter\..*\.(clean|smudge|process|required)$', missing=(1,)) or b''
+        settings = {}
+        for record in output.split(b'\0'):
+            key, _, value = record.partition(b'\n')
+            settings[key] = value
+        drivers = set()
+        for key, value in settings.items():
+            name, _, setting = key.removeprefix(b'filter.').rpartition(b'.')
+            if setting == b'required':
+                value = git(self.root, 'config', '--bool', '--get', os.fsdecode(key)).strip()
+                if value == b'true':
+                    drivers.add(name)
+            elif value:
+                drivers.add(name)
+        return drivers
+
+    def normalize_files(self, tree, index, stored, gaps, *, render=None):
         regular = [name for name, entry in tree.items() if name not in stored and entry.mode.startswith('100')]
         if not regular:
-            return
+            return set()
+        environment = isolated_git_env()
+        if render is not None:
+            git(render, 'init', '--quiet', '--template=', environment=environment)
+            git(render, 'config', 'core.attributesFile', os.devnull, environment=environment)
         encoded = b''.join(os.fsencode(name) + b'\0' for name in regular)
-        fields = git(self.root, 'check-attr', '-z', '--stdin', 'text', 'eol', 'crlf', 'ident',
-                     'working-tree-encoding', data=encoded).split(b'\0')
+        fields = git(render or self.root, 'check-attr', '-z', '--stdin', 'text', 'eol', 'crlf', 'ident',
+                     'working-tree-encoding', 'filter', data=encoded,
+                     environment=environment if render is not None else None).split(b'\0')
         attributes = {name: {} for name in regular}
+        filtered = set()
         for path, key, value in zip(fields[::3], fields[1::3], fields[2::3]):
-            if value != b'unspecified':
-                attributes[os.fsdecode(path)][key] = value
+            name = os.fsdecode(path)
+            if key == b'filter':
+                if value not in (b'set', b'unset', b'unspecified') and value in self.external_filters:
+                    filtered.add(name)
+            elif value != b'unspecified':
+                attributes[name][key] = value
+        if render is None:
+            for name in sorted(filtered):
+                staged = self.materialize(index.get(name))
+                if staged is None or not staged.mode.startswith('100') or staged.data != tree[name].data:
+                    gaps[name] = 'An external Git filter may transform this file and its worktree bytes differ from the index.'
         names = [name for name in regular
-                 if b'\r\n' in tree[name].data or b'working-tree-encoding' in attributes[name]
-                 or (attributes[name].get(b'ident') == b'set' and b'$Id:' in tree[name].data)]
-        if not names:
-            return
-        autocrlf = git(self.root, 'config', '--get', 'core.autocrlf', missing=(1,))
-        if autocrlf and autocrlf.strip().lower() == b'input':
-            autocrlf = b'input'
-        else:
-            autocrlf = git(self.root, 'config', '--bool', '--get', 'core.autocrlf', missing=(1,)) or b'false'
+                 if (render is not None or name not in filtered)
+                 and (b'\r\n' in tree[name].data or b'working-tree-encoding' in attributes[name]
+                      or (attributes[name].get(b'ident') == b'set' and b'$Id:' in tree[name].data))]
+        if names:
+            self.apply_builtin_clean(tree, index, gaps, names, attributes, environment, render=render is not None)
+        return filtered
+
+    def apply_builtin_clean(self, tree, index, gaps, names, attributes, environment, *, render):
+        autocrlf = b'false'
+        if not render:
+            configured = git(self.root, 'config', '--get', 'core.autocrlf', missing=(1,))
+            if configured and configured.strip().lower() == b'input':
+                autocrlf = b'input'
+            else:
+                autocrlf = git(self.root, 'config', '--bool', '--get', 'core.autocrlf', missing=(1,)) or b'false'
         # Transfer only built-in clean attributes and staged blobs into an
         # isolated repository, so no project filters or hooks can run.
-        environment = {key: value for key, value in git_env().items()
-                       if not key.startswith('GIT_CONFIG') and key != 'GIT_ATTR_SOURCE'}
-        environment.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM='1')
         with tempfile.TemporaryDirectory(prefix='project-review-clean-', dir=temporary_base(self.root)) as directory:
             scratch = Path(directory)
 
@@ -321,6 +365,8 @@ class Baseline:
     answers: dict
     tree: dict
     interface: int | None
+    clean_gaps: dict
+    filtered: set
     unavailable: str | None = None
 
 
@@ -376,7 +422,7 @@ class Provenance:
         interface = self.checker['compatible'](mirror, oid)
         destination = self.private / f'render-{len(self.baselines)}'
         user_data = {key: value for key, value in data.items() if not key.startswith('_')}
-        self.checker['render_verified'](mirror, oid, destination, data)
+        self.checker['render_verified'](mirror, oid, destination, data, environment=isolated_git_env())
         tree = rendered_tree(destination)
         generated = tree.get(ANSWERS)
         if not generated or generated.mode not in ('100644', '100755'):
@@ -395,7 +441,11 @@ class Provenance:
             if line.startswith('_commit:'):
                 lines[i] = '_commit: ' + tag + '\n'
         tree[ANSWERS] = Entry(generated.mode, ''.join(lines).encode())
-        baseline = Baseline(data, tree, interface)
+        clean_gaps = {}
+        filtered = self.project.normalize_files(tree, {}, set(), clean_gaps, render=destination)
+        if ANSWERS in clean_gaps:
+            raise ValueError(f'The verified render of {tag} has unconvertible Copier metadata.')
+        baseline = Baseline(data, tree, interface, clean_gaps, filtered)
         self.baselines[key] = baseline
         return baseline
 
@@ -427,10 +477,10 @@ class Provenance:
         except ReleaseUnavailable as error:
             # Only selected endpoints require a render. An unavailable older
             # release can instead limit proof of paths retained from it.
-            return Baseline(data, {}, None, str(error))
+            return Baseline(data, {}, None, {}, set(), str(error))
         if old is None or all(p.baseline.unavailable for p in states):
             witnesses = [name for name, entry in baseline.tree.items()
-                         if self.managed(name) and self.matches(tree, name, entry)]
+                         if self.managed(name) and name not in baseline.clean_gaps and self.matches(tree, name, entry)]
             if len(witnesses) < 2:
                 raise ValueError(f'Generated release and answers lack corroborating files at {revision}.')
         else:
@@ -441,6 +491,7 @@ class Provenance:
                 changed = {name for name in before.tree.keys() | baseline.tree.keys()
                            if self.managed(name) and before.tree.get(name) != baseline.tree.get(name)}
                 if not changed or any(tree.get(name) != parent_tree.get(name)
+                                      and name not in baseline.clean_gaps and name not in before.clean_gaps
                                       and self.matches(tree, name, baseline.tree.get(name)) for name in changed):
                     return baseline
             raise ValueError(f'Uncorroborated Copier release transition at {revision}.')
@@ -483,6 +534,8 @@ class Provenance:
             if not parents:
                 if baseline.unavailable:
                     gaps[name] = f'The original generated default cannot be reconstructed. {baseline.unavailable}'
+                elif name in baseline.clean_gaps:
+                    gaps[name] = baseline.clean_gaps[name]
                 elif self.matches(tree, name, expected):
                     defaults[name] = expected
                 elif shallow:
@@ -533,8 +586,17 @@ class Provenance:
             if not parents and (baseline.unavailable or shallow):
                 known.update(name for name in tree if self.checker['protected'](name))
             for parent in states:
-                known.update(parent.retained.keys() | parent.gaps.keys())
+                known.update(parent.retained)
+                known.update(name for name in parent.gaps if self.checker['protected'](name))
             retained, gaps = self.retained(current, tree, baseline, parents, known, shallow)
+            same_release = [p for p in states if p.baseline is baseline]
+            for name in baseline.filtered - retained.keys():
+                current_entry = self.project.materialize(tree.get(name))
+                comparable = (current_entry is not None and current_entry.mode.startswith('100')
+                              and current_entry.data == baseline.tree[name].data)
+                if not comparable and (not same_release or all(name in parent.gaps for parent in same_release)):
+                    gaps[name] = 'An external Git filter prevents corroborating the rendered default.'
+            gaps.update((name, reason) for name, reason in baseline.clean_gaps.items() if name not in retained)
             raw_lock = tree.get(LOCK)
             inherited = [parent for parent, parent_tree in parents if raw_lock == parent_tree.get(LOCK)]
             if inherited and all((p.lock, p.lock_gap) == (inherited[0].lock, inherited[0].lock_gap) for p in inherited):
@@ -543,7 +605,8 @@ class Provenance:
                 lock, lock_gap = baseline.tree.get(LOCK), None
                 rendered_manifest = retained.get(MANIFEST, baseline.tree.get(MANIFEST))
                 transitioned = not parents or all(p.baseline is not baseline for p in states)
-                if rendered_manifest and transitioned and self.matches(tree, MANIFEST, rendered_manifest):
+                if (rendered_manifest and MANIFEST not in gaps
+                        and transitioned and self.matches(tree, MANIFEST, rendered_manifest)):
                     try:
                         lock = self.verified_lock(baseline, retained, rendered_manifest, project.materialize(raw_lock))
                     except ValueError as error:

@@ -194,7 +194,7 @@ def require_no_review_collision(root, revision):
         raise ValueError(f'Project skill collision at {PROJECT_REVIEW}. Preserve the existing skill.')
 
 
-def render_verified(source, revision, destination, data):
+def render_verified(source, revision, destination, data, *, environment=None):
     """Use isolated Copier with the same safe settings as the release tool."""
     command = (
         'import json, sys; from copier import Settings, run_copy; '
@@ -204,7 +204,7 @@ def render_verified(source, revision, destination, data):
     user_data = {key: value for key, value in data.items() if not key.startswith('_')}
     result = subprocess.run([sys.executable, '-I', '-c', command, str(source), revision, str(destination)],
                             input=json.dumps(user_data).encode(), cwd=destination.parent,
-                            env=git_environment(), capture_output=True)
+                            env=git_environment() if environment is None else environment, capture_output=True)
     if result.returncode or any(destination.rglob('.git')):
         raise ValueError(f'Copier could not safely render the verified release commit {revision}.')
 

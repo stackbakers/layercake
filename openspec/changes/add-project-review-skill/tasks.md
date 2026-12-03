@@ -19,7 +19,9 @@
 
 ## Verification
 
-- The template check target passed with 156 tests passing and four opt-in Docker host tests skipped. Shell syntax checks passed as part of the target.
-- The repair tests cover retained defaults at shallow history boundaries, exact and ambiguous template file moves, project-only renames, staged executable modes with `core.fileMode=false`, and built-in Git clean conversion with an external filter sentinel.
+- The template check target passed with 160 tests passing and four opt-in Docker host tests skipped. Shell syntax checks passed as part of the target.
+- The repair tests cover retained defaults at shallow history boundaries, template file moves with and without inherited edits, ambiguous moves, project-only renames, and staged executable modes with `core.fileMode=false`.
+- Clean-conversion tests cover Git attributes in the working tree and the verified render, corroboration of a release through normalized Git content, and comparable and unresolved paths with configured external filters. The clean, smudge, and process filter sentinels remained absent.
 - The skill package validator and strict OpenSpec validation passed. Generated-project integration tests exercised the delivered helper without an installed reviewer in the project.
 - The documented release bootstrap extracted the wrapper and its dependencies outside the project for the live delegation check on `2f2d35c`. A fresh installed `review-agent` received the captured contribution from that installation and reported one P1 at `infra/calculator.py:5` for the local CLI regression. The inherited defect was outside the findings. The review completed with no coverage gaps or working-tree drift.
+- The repeat live delegation check used a generated project with a Git `ident` attribute. The repaired helper scoped only old and new line 4 of `sample_tool.py`. The installed reviewer reported one P1 at that location for a local average calculation that returned `0` for inputs with an expected quotient of `0.5`. The review completed with no coverage gaps or working-tree drift.

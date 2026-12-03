@@ -10,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 from .test_copier_releases import REPO, commit, contents, git, release
 from .test_template_update import CHECK, check
@@ -21,6 +22,10 @@ MIXED = Path('infra/mixed.txt')
 MOVED = Path('infra/moved.txt')
 RENAMED = Path('infra/renamed.txt')
 RENAMED_DESTINATION = Path('infra/renamed-destination.txt')
+EDITED_MOVE = Path('infra/format-old.txt')
+EDITED_MOVE_DESTINATION = Path('infra/format-new.txt')
+AMBIGUOUS_MOVE = Path('infra/similar-old.txt')
+AMBIGUOUS_MOVE_DESTINATION = Path('infra/similar-new-a.txt')
 RETIRED_DEFAULT = Path('project/example.mk')
 UPDATER = Path('infra/template-update.py')
 
@@ -39,6 +44,10 @@ class ProjectReviewFixture(unittest.TestCase):
         (tree / MIXED).write_text('heading\nrelease A\nsetting=default\ntrailer\n')
         (tree / MOVED).write_text('one\nsetting\nneighbor\ntwo\nthree\nfour\nfive\nsix\nseven\n')
         (tree / RENAMED).write_text('header\nsetting=default\nneighbor=default\n')
+        (tree / EDITED_MOVE).write_text('old format header\n' + ''.join(
+            f'format field {number:02}\n' for number in range(2, 26)) + 'format setting: default\n')
+        (tree / AMBIGUOUS_MOVE).write_text('old settings header\n' + ''.join(
+            f'similar settings field {number:02}\n' for number in range(2, 12)) + 'ambiguous setting: default\n')
         for name in ('infra/duplicate-a.txt', 'infra/duplicate-b.txt'):
             (tree / name).write_text('duplicate template default\n')
         (tree / RETIRED_DEFAULT).parent.mkdir(exist_ok=True)
@@ -51,6 +60,13 @@ class ProjectReviewFixture(unittest.TestCase):
         (tree / MIXED).write_text('heading\nrelease B\nsetting=default\ntrailer\n')
         (tree / MOVED).write_text('two\nthree\nfour\nfive\nsix\nseven\none\nsetting\nneighbor\n')
         (tree / RENAMED).rename(tree / RENAMED_DESTINATION)
+        (tree / EDITED_MOVE).rename(tree / EDITED_MOVE_DESTINATION)
+        moved_file = tree / EDITED_MOVE_DESTINATION
+        moved_file.write_text(moved_file.read_text().replace('old format header\n', 'new format header\nadded note\n'))
+        old_ambiguous = (tree / AMBIGUOUS_MOVE).read_text()
+        (tree / AMBIGUOUS_MOVE).unlink()
+        for name in (AMBIGUOUS_MOVE_DESTINATION, Path('infra/similar-new-b.txt')):
+            (tree / name).write_text(old_ambiguous.replace('old settings header', f'new header for {name}'))
         for suffix in ('a', 'b'):
             (tree / f'infra/duplicate-{suffix}.txt').rename(tree / f'infra/new-duplicate-{suffix}.txt')
         (tree / RETIRED_DEFAULT).unlink()
@@ -167,18 +183,15 @@ class ProjectReviewTests(ProjectReviewFixture):
         self.assertEqual([item['path'] for item in report['scope']], ['project/local.mk'], report)
         self.assertEqual(set(report['gaps']), {RETIRED_DEFAULT.as_posix()}, report)
 
-    def test_worktree_line_endings_use_git_attributes_without_running_filters(self):
+    def test_worktree_line_endings_use_git_attributes(self):
         self.generate()
         assets = ('automatic.txt', 'explicit.txt', 'literal.txt', 'existing-crlf.txt')
         for name in assets:
             (self.project / name).write_bytes(b'baseline\r\n' if name == 'existing-crlf.txt' else b'baseline\n')
-        (self.project / '.gitattributes').write_text('explicit.txt text eol=crlf filter=unsafe\n'
+        (self.project / '.gitattributes').write_text('explicit.txt text eol=crlf filter=unconfigured\n'
                                                     'literal.txt -text\n')
         commit(self.project, 'Prepare tracked files')
-        sentinel = self.case / 'external-filter-ran'
         git(self.project, 'config', 'core.autocrlf', 'true')
-        git(self.project, 'config', 'filter.unsafe.clean', f'touch {sentinel} && cat')
-        git(self.project, 'config', 'filter.unsafe.required', 'true')
         for name in ('.copier-answers.yml', *assets):
             path = self.project / name
             data = path.read_bytes().replace(b'\r\n', b'\n')
@@ -189,19 +202,17 @@ class ProjectReviewTests(ProjectReviewFixture):
         report = self.scope('--branch', 'main')
         patch = Path(report['patch']).read_bytes()
         self.assertIn(b'+ 1 changed\n', patch)
-        self.assertFalse(sentinel.exists())
         (self.project / '.copier-answers.yml').write_bytes(
             (self.project / '.copier-answers.yml').read_bytes().replace(b'\r\n', b'\n'))
         git(self.project, 'config', 'core.autocrlf', 'false')
         (self.project / 'explicit.txt').write_bytes(b'baseline\r\n')
         report = self.scope('--branch', 'main')
         self.assertEqual([item['path'] for item in report['scope']], ['automatic.txt', 'literal.txt'], report)
-        self.assertFalse(sentinel.exists())
 
     def test_worktree_clean_conversion_handles_ident_and_working_tree_encoding(self):
         self.generate()
         (self.project / '.gitattributes').write_text(
-            'ident.txt ident filter=unsafe\nencoded.txt working-tree-encoding=UTF-16LE text eol=crlf\n')
+            'ident.txt ident\nencoded.txt working-tree-encoding=UTF-16LE text eol=crlf\n')
         ident = self.project / 'ident.txt'
         encoded = self.project / 'encoded.txt'
         ident.write_bytes(b'$Id$\noriginal\n')
@@ -212,10 +223,6 @@ class ProjectReviewTests(ProjectReviewFixture):
         git(self.project, 'checkout-index', '-f', '--', ident.name, encoded.name)
         self.assertIn(b'$Id: ', ident.read_bytes())
         self.assertNotIn(b'\r\n', ident.read_bytes())
-        sentinel = self.case / 'external-filter-ran'
-        git(self.project, 'config', 'filter.unsafe.clean', f'touch {sentinel} && cat')
-        git(self.project, 'config', 'filter.unsafe.required', 'true')
-
         report = self.scope('--branch', 'main')
         self.assertEqual(report['status'], 'empty', report)
         ident.write_bytes(ident.read_bytes().replace(b'original', b'changed'))
@@ -232,6 +239,93 @@ class ProjectReviewTests(ProjectReviewFixture):
         report = self.scope('--branch', 'main')
         self.assertEqual(list(report['gaps']), [encoded.name], report)
         self.assertEqual([item['path'] for item in report['scope']], [ident.name], report)
+
+    def test_rendered_defaults_are_cleaned_for_capture_and_release_corroboration(self):
+        source = self.case / 'source'
+        git(self.case, 'clone', '-q', str(self.source), str(source))
+        git(source, 'switch', '--detach', 'v1.0.0')
+        template = source / 'template'
+        (template / '.gitattributes').write_text(
+            'infra/identity.txt ident\ninfra/encoded.txt working-tree-encoding=UTF-16LE text eol=crlf\n')
+        ident = Path('infra/identity.txt')
+        encoded = Path('infra/encoded.txt')
+        (template / ident).write_text('$Id$\noriginal\n')
+        (template / encoded).write_bytes('café\r\n'.encode('utf-16le'))
+        commit(source, 'Add generated files with built-in clean attributes')
+        git(source, 'tag', 'v1.0.1')
+        (template / encoded).write_bytes('thé\r\n'.encode('utf-16le'))
+        commit(source, 'Change only the normalized contents of a generated file')
+        git(source, 'tag', 'v1.0.2')
+        self.generate('v1.0.1', source=source)
+        self.assertIn(b'$Id: ', (self.project / ident).read_bytes())
+        self.assertIn(b'\r\0\n\0', (self.project / encoded).read_bytes())
+        self.assertEqual(self.scope()['status'], 'empty')
+        project_ident = self.project / ident
+        pristine = project_ident.read_bytes()
+        project_ident.write_bytes(pristine.replace(b'original', b'changed'))
+        report = self.scope()
+        self.assertEqual(report['scope'], [
+            dict(path=ident.as_posix(), operation='modify', old=[[2, 2]], new=[[2, 2]], metadata=False),
+        ], report)
+        project_ident.write_bytes(pristine)
+
+        updated = self.case / 'generated-next-release'
+        release.create_output('generate', str(source), 'v1.0.2', 'review-test', updated)
+        for name in (encoded, Path('.copier-answers.yml')):
+            shutil.copyfile(updated / name, self.project / name)
+        commit(self.project, 'Adopt the release with only one normalized file change')
+        report = self.scope('--commit', 'HEAD')
+        self.assertEqual(report['status'], 'empty', report)
+
+    def test_external_filters_preserve_comparable_paths_and_report_gaps(self):
+        self.generate()
+        (self.project / '.gitattributes').write_text(
+            'infra/*.txt filter=external\ninactive.txt filter=unconfigured\nnew.txt filter=external\n')
+        (self.project / 'inactive.txt').write_text('before\n')
+        commit(self.project, 'Declare optional filters')
+        sentinel = self.case / 'external-filter-ran'
+        for name in ('clean', 'smudge', 'process'):
+            git(self.project, 'config', f'filter.external.{name}', f'touch {sentinel} && cat')
+        git(self.project, 'config', 'filter.external.required', 'true')
+        report = self.scope('--branch', 'main')
+        self.assertEqual(report['status'], 'empty', report)
+
+        (self.project / MIXED).write_text('uncomparable worktree contents\n')
+        (self.project / 'inactive.txt').write_text('changed despite its unconfigured driver\n')
+        (self.project / 'new.txt').write_text('untracked and filtered\n')
+        report = self.scope('--branch', 'main')
+        self.assertEqual([item['path'] for item in report['scope']], ['inactive.txt'], report)
+        self.assertEqual(set(report['gaps']), {MIXED.as_posix()}, report)
+        self.assertIn('external Git filter', report['gaps'][MIXED.as_posix()])
+        report = self.scope()
+        self.assertEqual(set(report['gaps']), {MIXED.as_posix(), 'new.txt'}, report)
+        self.assertFalse(sentinel.exists())
+
+    def test_render_does_not_run_external_smudge_or_assume_an_unverified_default(self):
+        source = self.case / 'source'
+        git(self.case, 'clone', '-q', str(self.source), str(source))
+        git(source, 'switch', '--detach', 'v1.0.0')
+        (source / 'template/.gitattributes').write_text(f'{MIXED} filter=external\n')
+        commit(source, 'Declare an optional filter on a generated file')
+        git(source, 'tag', 'v1.0.1')
+        self.generate('v1.0.1', source=source)
+        sentinel = self.case / 'external-smudge-ran'
+        config = self.case / 'git-config'
+        config.write_text(f'[filter "external"]\n    smudge = touch {sentinel} && cat\n')
+        with mock.patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': str(config)}):
+            report = self.scope()
+        self.assertEqual(report['status'], 'empty', report)
+        self.assertFalse(sentinel.exists())
+
+        (self.project / MIXED).write_text('unverified historical contents\n')
+        (self.project / 'app.py').write_text('local application\n')
+        git(self.project, 'add', '-A')
+        git(self.project, 'commit', '--amend', '--no-edit')
+        with mock.patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': str(config)}):
+            report = self.scope('--commit', 'HEAD')
+        self.assertEqual([item['path'] for item in report['scope']], ['app.py'], report)
+        self.assertEqual(set(report['gaps']), {MIXED.as_posix()}, report)
+        self.assertIn('corroborating the rendered default', report['gaps'][MIXED.as_posix()])
         self.assertFalse(sentinel.exists())
 
     def test_worktree_respects_index_executable_bit_when_filemode_is_disabled(self):
@@ -536,20 +630,50 @@ class ProjectReviewTests(ProjectReviewFixture):
         self.assertEqual([(item['path'], item['operation']) for item in report['scope']],
                          [(RENAMED_DESTINATION.as_posix(), 'add'), (RENAMED.as_posix(), 'delete')], report)
 
+    def test_template_file_move_with_an_edited_header_preserves_the_override(self):
+        self.generate()
+        old = self.project / EDITED_MOVE
+        old.write_text(old.read_text().replace('format setting: default', 'format setting: local'))
+        commit(self.project, 'Customize the last line of the generated file')
+        git(self.project, 'branch', 'before-edited-move')
+        self.updated('v1.1.0')
+        old.unlink(missing_ok=True)
+        new = self.project / EDITED_MOVE_DESTINATION
+        new.write_text(new.read_text().replace('format setting: default', 'format setting: local'))
+        commit(self.project, 'Retain the last line when the release moves and edits the file')
+        report = self.scope('--commit', 'HEAD')
+        self.assertEqual(report['status'], 'empty', report)
+
+        new.write_text(new.read_text().replace('format setting: local', 'format setting: revised'))
+        report = self.scope('--branch', 'before-edited-move')
+        self.assertEqual(report['scope'], [
+            dict(path=EDITED_MOVE_DESTINATION.as_posix(), operation='modify', old=[], new=[[27, 27]], metadata=False),
+            dict(path=EDITED_MOVE.as_posix(), operation='modify', old=[[26, 26]], new=[], metadata=False),
+        ], report)
+        patch = Path(report['patch']).read_text()
+        self.assertIn('- 26 format setting: local\n', patch)
+        self.assertIn('+ 27 format setting: revised\n', patch)
+        self.assertNotIn('+ 1 new format header', patch)
+
     def test_ambiguous_template_renames_report_override_paths(self):
         self.generate()
         old = self.project / 'infra/duplicate-a.txt'
         new = self.project / 'infra/new-duplicate-a.txt'
         old.write_text('customized value\n')
-        commit(self.project, 'Customize one of two identical generated files')
+        similar = self.project / AMBIGUOUS_MOVE
+        similar.write_text(similar.read_text().replace('ambiguous setting: default', 'ambiguous setting: local'))
+        commit(self.project, 'Customize files with ambiguous future replacements')
         self.updated('v1.1.0')
-        if old.exists():
-            old.unlink()
+        old.unlink(missing_ok=True)
+        similar.unlink(missing_ok=True)
         new.write_text('customized value\n')
-        commit(self.project, 'Upgrade with two possible origins for the customized file')
+        similar_new = self.project / AMBIGUOUS_MOVE_DESTINATION
+        similar_new.write_text(similar_new.read_text().replace('ambiguous setting: default', 'ambiguous setting: local'))
+        commit(self.project, 'Upgrade with multiple possible origins for each customized file')
         report = self.scope('--commit', 'HEAD')
         self.assertEqual(report['status'], 'incomplete', report)
-        self.assertEqual(set(report['gaps']), {'infra/duplicate-a.txt', 'infra/new-duplicate-a.txt'}, report)
+        self.assertEqual(set(report['gaps']), {'infra/duplicate-a.txt', 'infra/new-duplicate-a.txt',
+                                               AMBIGUOUS_MOVE.as_posix(), AMBIGUOUS_MOVE_DESTINATION.as_posix()}, report)
 
     def test_review_lifecycle_without_an_installed_reviewer(self):
         self.generate()
