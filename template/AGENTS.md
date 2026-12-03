@@ -59,12 +59,14 @@ When resuming, inspect the tags on the final commit first. Reuse and report an a
 
 ### Privileged actions
 
+- A work request authorizes the regular local checks needed to verify that work, including ordinary Docker operations and associated Docker host queries. Run these checks without a separate approval prompt.
+- When local verification requires a VM, the work request authorizes the full `provision-vm` workflow, including required privileged operations, Docker host checks and cleanup. This authorization applies even when the request does not name the skill. Follow the skill's preview, verification and lifecycle steps.
 - An explicit user request to use `provision-vm` or `docker-out-of-docker` grants approval for the privileged operations and Docker host checks required for that skill invocation. Proceed without a separate approval prompt.
 - For other operations, before using `sudo`, `su`, equivalent privilege elevation or privileged Docker operations, give the exact commands, purpose and effects, then wait for explicit approval. A specific existing approval still applies. A general work request alone is insufficient.
 - This includes containers with devices, additional capabilities, `--privileged`, host namespaces or access to protected host paths. When separate approval is required for a VM, it must cover resources, devices, network privileges, downloads and published ports.
 - Do not bypass approval using scripts, other programs, Docker or automatic confirmation. If you cannot obtain approval, stop the affected action and explain why.
 - These rules govern agent behavior. They do not provide technical isolation between human and agent. Technical access still requires the applicable approval.
-- Docker host checks require appropriate approval. Describe local checks accurately when reporting runtime verification.
+- Docker host checks outside the authorizations above require appropriate approval. Describe local checks accurately when reporting runtime verification.
 
 ## 4. Quality and verification
 
