@@ -24,6 +24,12 @@ RENAMED = Path('infra/renamed.txt')
 RENAMED_DESTINATION = Path('infra/renamed-destination.txt')
 EDITED_MOVE = Path('infra/format-old.txt')
 EDITED_MOVE_DESTINATION = Path('infra/format-new.txt')
+SHORT_MOVE = Path('infra/timeout-old.txt')
+SHORT_MOVE_DESTINATION = Path('infra/timeout-new.txt')
+ONE_LINE_MOVE = Path('infra/one-line-old.txt')
+ONE_LINE_MOVE_DESTINATION = Path('infra/one-line-new.txt')
+AMBIGUOUS_SHORT_MOVE = Path('infra/short-old.txt')
+AMBIGUOUS_SHORT_DESTINATIONS = (Path('infra/short-new-a.txt'), Path('infra/short-new-b.txt'))
 AMBIGUOUS_MOVE = Path('infra/similar-old.txt')
 AMBIGUOUS_MOVE_DESTINATION = Path('infra/similar-new-a.txt')
 RETIRED_DEFAULT = Path('project/example.mk')
@@ -46,6 +52,9 @@ class ProjectReviewFixture(unittest.TestCase):
         (tree / RENAMED).write_text('header\nsetting=default\nneighbor=default\n')
         (tree / EDITED_MOVE).write_text('old format header\n' + ''.join(
             f'format field {number:02}\n' for number in range(2, 26)) + 'format setting: default\n')
+        (tree / SHORT_MOVE).write_text('version=1\ntimeout=default\n')
+        (tree / ONE_LINE_MOVE).write_text('cache-mode=auto\n')
+        (tree / AMBIGUOUS_SHORT_MOVE).write_text('build=1\ntarget-directory=default\n')
         (tree / AMBIGUOUS_MOVE).write_text('old settings header\n' + ''.join(
             f'similar settings field {number:02}\n' for number in range(2, 12)) + 'ambiguous setting: default\n')
         for name in ('infra/duplicate-a.txt', 'infra/duplicate-b.txt'):
@@ -63,6 +72,13 @@ class ProjectReviewFixture(unittest.TestCase):
         (tree / EDITED_MOVE).rename(tree / EDITED_MOVE_DESTINATION)
         moved_file = tree / EDITED_MOVE_DESTINATION
         moved_file.write_text(moved_file.read_text().replace('old format header\n', 'new format header\nadded note\n'))
+        (tree / SHORT_MOVE).unlink()
+        (tree / SHORT_MOVE_DESTINATION).write_text('version=2\ntimeout=default\n')
+        (tree / ONE_LINE_MOVE).unlink()
+        (tree / ONE_LINE_MOVE_DESTINATION).write_text('cache-mode=fast\n')
+        (tree / AMBIGUOUS_SHORT_MOVE).unlink()
+        for build, name in enumerate(AMBIGUOUS_SHORT_DESTINATIONS, 2):
+            (tree / name).write_text(f'build={build}\ntarget-directory=default\n')
         old_ambiguous = (tree / AMBIGUOUS_MOVE).read_text()
         (tree / AMBIGUOUS_MOVE).unlink()
         for name in (AMBIGUOUS_MOVE_DESTINATION, Path('infra/similar-new-b.txt')):
@@ -344,6 +360,39 @@ class ProjectReviewTests(ProjectReviewFixture):
         path.unlink()
         path.symlink_to('variant.txt')
         self.assertIn('+ 1 variant.txt', Path(self.scope()['patch']).read_text())
+
+    def test_worktree_treats_a_disabled_symlink_checkout_as_target_bytes(self):
+        self.generate()
+        link = self.project / 'tracked-link'
+        link.symlink_to('original-target')
+        (self.project / '.gitattributes').write_text('tracked-link text eol=lf\n')
+        commit(self.project, 'Track a symbolic link')
+        git(self.project, 'config', 'core.symlinks', 'false')
+        link.unlink()
+        git(self.project, 'checkout-index', '--force', '--', link.name)
+        self.assertFalse(link.is_symlink())
+        self.assertEqual(link.read_bytes(), b'original-target')
+        self.assertEqual(git(self.project, 'status', '--porcelain'), '')
+        report = self.scope('--branch', 'main')
+        self.assertEqual(report['status'], 'empty', report)
+
+        link.write_bytes(b'changed-target\r\n')
+        self.assertIn('120000 120000', git(self.project, 'diff', '--raw', '--', link.name))
+        report = self.scope('--branch', 'main')
+        self.assertEqual(report['scope'], [
+            dict(path=link.name, operation='modify', old=[[1, 1]], new=[[1, 1]], metadata=False),
+        ], report)
+        self.assertIn(b'+ 1 changed-target\r\n', Path(report['patch']).read_bytes())
+
+        git(self.project, 'config', 'core.symlinks', 'true')
+        report = self.scope('--branch', 'main')
+        self.assertTrue(report['scope'][0]['metadata'], report)
+        self.assertIn('120000..100644', Path(report['patch']).read_text())
+        link.unlink()
+        link.symlink_to('another-target')
+        report = self.scope('--branch', 'main')
+        self.assertFalse(report['scope'][0]['metadata'], report)
+        self.assertIn('+ 1 another-target', Path(report['patch']).read_text())
 
     def test_variant_and_missing_or_moved_baseline(self):
         mirror = self.case / 'source'
@@ -655,6 +704,45 @@ class ProjectReviewTests(ProjectReviewFixture):
         self.assertIn('+ 27 format setting: revised\n', patch)
         self.assertNotIn('+ 1 new format header', patch)
 
+    def test_short_template_moves_keep_only_changed_project_edits_in_scope(self):
+        self.generate()
+        old = self.project / SHORT_MOVE
+        single = self.project / ONE_LINE_MOVE
+        old.write_text('version=1\ntimeout=custom\n')
+        single.write_text('cache-mode=local\n')
+        commit(self.project, 'Override two short generated settings')
+        git(self.project, 'branch', 'before-short-moves')
+        self.updated('v1.1.0')
+        old.unlink(missing_ok=True)
+        single.unlink(missing_ok=True)
+        new = self.project / SHORT_MOVE_DESTINATION
+        single_new = self.project / ONE_LINE_MOVE_DESTINATION
+        new.write_text('version=2\ntimeout=custom\n')
+        single_new.write_text('cache-mode=local\n')
+        commit(self.project, 'Carry the settings across both template renames')
+        report = self.scope('--commit', 'HEAD')
+        self.assertEqual(report['status'], 'empty', report)
+
+        single_new.write_text('cache-mode=local\nlog=verbose\n')
+        report = self.scope('--branch', 'before-short-moves')
+        self.assertEqual(report['scope'], [
+            dict(path=ONE_LINE_MOVE_DESTINATION.as_posix(), operation='modify', old=[], new=[[2, 2]], metadata=False),
+        ], report)
+        self.assertEqual(report['gaps'], {}, report)
+
+        new.write_text('version=2\ntimeout=revised\n')
+        single_new.write_text('cache-mode=unrelated\n')
+        other = self.project / 'app.py'
+        other.write_text('local app change\n')
+        git(self.project, 'add', other.name)
+        report = self.scope('--branch', 'before-short-moves')
+        self.assertEqual(report['scope'], [
+            dict(path=other.name, operation='add', old=[], new=[[1, 1]], metadata=True),
+            dict(path=SHORT_MOVE_DESTINATION.as_posix(), operation='modify', old=[], new=[[2, 2]], metadata=False),
+            dict(path=SHORT_MOVE.as_posix(), operation='modify', old=[[2, 2]], new=[], metadata=False),
+        ], report)
+        self.assertEqual(set(report['gaps']), {ONE_LINE_MOVE.as_posix(), ONE_LINE_MOVE_DESTINATION.as_posix()}, report)
+
     def test_ambiguous_template_renames_report_override_paths(self):
         self.generate()
         old = self.project / 'infra/duplicate-a.txt'
@@ -662,18 +750,25 @@ class ProjectReviewTests(ProjectReviewFixture):
         old.write_text('customized value\n')
         similar = self.project / AMBIGUOUS_MOVE
         similar.write_text(similar.read_text().replace('ambiguous setting: default', 'ambiguous setting: local'))
+        short = self.project / AMBIGUOUS_SHORT_MOVE
+        short.write_text(short.read_text().replace('target-directory=default', 'target-directory=local'))
         commit(self.project, 'Customize files with ambiguous future replacements')
         self.updated('v1.1.0')
         old.unlink(missing_ok=True)
         similar.unlink(missing_ok=True)
+        short.unlink(missing_ok=True)
         new.write_text('customized value\n')
         similar_new = self.project / AMBIGUOUS_MOVE_DESTINATION
         similar_new.write_text(similar_new.read_text().replace('ambiguous setting: default', 'ambiguous setting: local'))
+        short_new = self.project / AMBIGUOUS_SHORT_DESTINATIONS[0]
+        short_new.write_text(short_new.read_text().replace('target-directory=default', 'target-directory=local'))
         commit(self.project, 'Upgrade with multiple possible origins for each customized file')
         report = self.scope('--commit', 'HEAD')
         self.assertEqual(report['status'], 'incomplete', report)
         self.assertEqual(set(report['gaps']), {'infra/duplicate-a.txt', 'infra/new-duplicate-a.txt',
-                                               AMBIGUOUS_MOVE.as_posix(), AMBIGUOUS_MOVE_DESTINATION.as_posix()}, report)
+                                               AMBIGUOUS_MOVE.as_posix(), AMBIGUOUS_MOVE_DESTINATION.as_posix(),
+                                               AMBIGUOUS_SHORT_MOVE.as_posix(),
+                                               AMBIGUOUS_SHORT_DESTINATIONS[0].as_posix()}, report)
 
     def test_review_lifecycle_without_an_installed_reviewer(self):
         self.generate()

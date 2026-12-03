@@ -184,8 +184,30 @@ def text_hunks(name, older, newer, difference, old_scope, new_scope):
     return list(spans(old_lines)), list(spans(new_lines)), ''.join(out)
 
 
+def has_text(value):
+    return any(character.isalnum() for character in value)
+
+
+def text_move_similarity(older, newer):
+    """Distinguish a likely move from one that needs project-side evidence."""
+    comparison = compare(older, newer)
+    shared = [older[block.a + offset] for block in comparison.get_matching_blocks()
+              for offset in range(block.size)]
+    if any(has_text(line) for line in shared):
+        matched = sum(len(line.encode()) for line in shared)
+        total = sum(len(line.encode()) for line in older + newer)
+        return 'strong' if comparison.ratio() >= 0.6 or 2 * matched / total >= 0.6 else 'weak'
+    if len(older) == len(newer) == 1:
+        # A one-line setting can change its value without retaining a full line.
+        comparison = compare(older[0], newer[0])
+        if comparison.ratio() >= 0.6 and any(has_text(older[0][block.a:block.a + block.size])
+                                              for block in comparison.get_matching_blocks()):
+            return 'weak'
+    return None
+
+
 def template_move_candidates(base_old, base_new):
-    """Find exact moves first, then text moves with substantial shared lines."""
+    """Find exact moves first, then plausible text moves."""
     old_names = base_old.keys() - base_new.keys()
     new_names = base_new.keys() - base_old.keys()
     removed = defaultdict(list)
@@ -205,23 +227,49 @@ def template_move_candidates(base_old, base_new):
                  if base_old[name].mode.startswith('100')}
     new_lines = {name: lines(base_new[name]) for name in new_names - sources.keys()
                  if base_new[name].mode.startswith('100')}
+    strong = set()
+    weak = set()
     for old_name, older in old_lines.items():
-        if not older or len(older) < 3:
+        if not older:
             continue
         for new_name, newer in new_lines.items():
-            if not newer or len(newer) < 3:
+            if not newer:
                 continue
-            similarity = compare(older, newer)
-            if similarity.quick_ratio() >= 0.6 and similarity.ratio() >= 0.6 and sum(
-                    block.size for block in similarity.get_matching_blocks()) >= 3:
-                destinations[old_name].add(new_name)
-                sources[new_name].add(old_name)
-    return destinations, sources
+            similarity = text_move_similarity(older, newer)
+            if similarity == 'strong':
+                strong.add((old_name, new_name))
+            elif similarity == 'weak':
+                weak.add((old_name, new_name))
+    strong_sources = {old_name for old_name, _ in strong}
+    strong_destinations = {new_name for _, new_name in strong}
+    weak = {(old_name, new_name) for old_name, new_name in weak
+            if old_name not in strong_sources and new_name not in strong_destinations}
+    for old_name, new_name in strong | weak:
+        destinations[old_name].add(new_name)
+        sources[new_name].add(old_name)
+    return destinations, sources, weak
+
+
+def carries_override(old, new, base_old, base_new):
+    """Corroborate a weak move with a retained edit at aligned defaults."""
+    older, newer, old_default, new_default = map(lines, (old, new, base_old, base_new))
+    if any(part is None for part in (older, newer, old_default, new_default)):
+        return False
+    aligned = {}
+    for tag, i, j, k, end in compare(old_default, new_default).get_opcodes():
+        if tag == 'equal' or (tag == 'replace' and len(old_default) == len(new_default) == 1):
+            aligned.update(zip(range(i, j), range(k, end)))
+    *_, old_edits = line_origin(old_default, older)
+    *_, new_edits = line_origin(new_default, newer)
+    for (_, _, k, end), (_, _, c, d) in moved_edits(old_edits, new_edits, aligned):
+        if set(line for line in older[k:end] if has_text(line)).intersection(newer[c:d]):
+            return True
+    return False
 
 
 def template_moves(project, before, after, base_old, base_new, gaps):
     """Pair unambiguous moves in the renders that the project followed."""
-    destinations, sources = template_move_candidates(base_old, base_new)
+    destinations, sources, weak = template_move_candidates(base_old, base_new)
     additions = after.keys() - before.keys()
     moves = {}
     for old_name in sorted(destinations.keys() & (before.keys() - after.keys())):
@@ -229,17 +277,22 @@ def template_moves(project, before, after, base_old, base_new, gaps):
         present = candidates & additions
         if not present:
             continue
+        old = project.materialize(before[old_name])
         if len(candidates) == 1:
             new_name = next(iter(present))
             if len(sources[new_name]) == 1:
-                moves[new_name] = old_name
-                if old_name in gaps or new_name in gaps:
-                    reason = gaps.get(old_name) or gaps[new_name]
-                    gaps.setdefault(old_name, reason)
-                    gaps.setdefault(new_name, reason)
-                continue
-        reason = 'Several template paths have matching or similar content, so this move cannot be attributed.'
-        if project.materialize(before[old_name]) != base_old[old_name]:
+                new = project.materialize(after[new_name])
+                if (old_name, new_name) not in weak or carries_override(old, new, base_old[old_name], base_new[new_name]):
+                    moves[new_name] = old_name
+                    if old_name in gaps or new_name in gaps:
+                        reason = gaps.get(old_name) or gaps[new_name]
+                        gaps.setdefault(old_name, reason)
+                        gaps.setdefault(new_name, reason)
+                    continue
+                if old == base_old[old_name] or new == base_new[new_name]:
+                    continue
+        reason = 'The rendered and project contents cannot establish an unambiguous template move.'
+        if old != base_old[old_name]:
             gaps.setdefault(old_name, reason)
         for new_name in sorted(present):
             if project.materialize(after[new_name]) != base_new[new_name]:

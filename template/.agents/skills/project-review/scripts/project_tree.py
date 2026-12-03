@@ -290,6 +290,7 @@ class Project:
         stored = set()
         flags = git(self.root, 'ls-files', '-v', '-z')
         trust_mode = git(self.root, 'config', '--bool', '--get', 'core.fileMode', missing=(1,)) != b'false\n'
+        has_symlinks = git(self.root, 'config', '--bool', '--get', 'core.symlinks', missing=(1,)) != b'false\n'
         skipped = {os.fsdecode(item[2:]) for item in flags.split(b'\0') if item.startswith((b'S ', b's '))}
         untracked = git(self.root, 'ls-files', '--others', '--exclude-standard', '-z') if include_untracked else b''
         names = {os.fsdecode(name).rstrip('/') for name in untracked.split(b'\0') if name}
@@ -301,7 +302,9 @@ class Project:
                     entry = self.materialize(staged)
                     stored.add(name)
                 if entry is not None:
-                    if not trust_mode and staged and staged.mode.startswith('100') and entry.mode.startswith('100'):
+                    if staged and entry.mode.startswith('100') and (
+                            (not has_symlinks and staged.mode == '120000')
+                            or (not trust_mode and staged.mode.startswith('100'))):
                         entry = Entry(staged.mode, entry.data)
                     tree[name] = entry
             except (OSError, ValueError) as error:
