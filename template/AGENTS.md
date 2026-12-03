@@ -13,12 +13,27 @@ Set project-specific rules in the destination project. Development budgets, chat
 ## 2. Working independently
 
 - Before editing, understand the desired outcome, relevant context and success criteria. Read the existing implementation and project conventions.
-- Carry clear requests through appropriate verification. A plan alone leaves the task incomplete.
-- Make a short plan for complex tasks. Handle simple tasks directly.
+- Carry implementation requests through appropriate verification. For a planning-only request, deliver the requested plan or proposal.
 - Make routine, reversible decisions independently. Ask when missing information would materially change the result or a required authorization is missing.
 - State relevant assumptions. While awaiting answers, continue independent work where practical.
 - After each task or subtask, identify the next meaningful step. Stop creating work once the request is fulfilled.
 - Stay within the agreed scope. Add refactoring, dependencies or features only when the outcome requires them.
+
+### Plan and assign repository changes
+
+Plan every repository change before implementation, including small edits. Keep the plan proportional to the work.
+
+- If OpenSpec is available for the project, reuse a matching change or create one from the request. Carry the decisions from any existing written plan into the matching OpenSpec change. Before the first implementation edit, ensure the change and its current planning artifacts are committed as described in section 3. Reuse an existing commit if it already contains the current plan.
+- For a committed OpenSpec change, use `delegate-change` when available and follow its implementation and independent review workflow. Otherwise, assign the committed change to an implementer using `openspec-apply-change`.
+- If OpenSpec is unavailable for the project, such as when the CLI is absent or there is no OpenSpec root, reuse a suitable written plan or write one and assign it directly to an implementer. Resolve errors in the project's OpenSpec configuration before choosing a workflow.
+
+### Review directly assigned changes
+
+For both direct assignments, use section 6 to choose a suitable available model and reasoning level from section 7 for each implementation, review and repair assignment.
+
+1. Have the implementer run the relevant checks and submit the implementation commit for review.
+2. Assign an independent reviewer to use `review-agent`. Provide the plan, the full implementation diff and the current commit. Have the reviewer assess the entire implementation against the plan.
+3. If the review reports actionable findings, assign a repair agent to fix them, run the affected checks and commit the corrections. After each repair round, repeat step 2 for a fresh independent review of the entire updated change, including the repairs. Continue until a complete review of the final commit leaves no open findings.
 
 ## 3. Changes and safety
 
@@ -32,9 +47,11 @@ Set project-specific rules in the destination project. Development budgets, chat
 
 ### Local commits and version tags
 
-After successfully implementing a feature, fix or change, stage your own changes selectively and commit them with the `commit` skill. This instruction authorizes staging those changes and completing the release locally. The skill itself operates on the existing index. If the index contains someone else's changes, there are conflicts, or user changes cannot be separated safely, stop. Preserve those changes without a reset or stash. Planning, proposals and analysis alone do not require a commit or tag.
+For an OpenSpec implementation request, commit any new or updated planning artifacts in a separate preparatory commit before implementation. Planning, proposals and analysis requested on their own do not require a commit or tag.
 
-Once all required checks pass, create exactly one annotated local `vMAJOR.MINOR.PATCH` tag on the final commit. For delegated work, obtain a complete independent review of the unchanged final commit and resolve all findings before tagging. Individual repair rounds do not receive tags. Missing checks or open findings block completion. After any further edits, repeat the relevant checks and review before tagging.
+For the planning, implementation and repair commits required by this workflow, stage your own changes selectively and commit them with the `commit` skill. This instruction authorizes staging those changes and completing the release locally. The skill itself operates on the existing index. If the index contains someone else's changes, there are conflicts, or user changes cannot be separated safely, stop. Preserve those changes without a reset or stash.
+
+Once all required checks pass and a complete independent review leaves no open findings on the final implementation commit, create exactly one annotated local `vMAJOR.MINOR.PATCH` tag on that same commit. Preparatory commits and intermediate repair rounds do not receive tags. Missing checks or open findings block completion. After any further edits, repeat the affected checks and obtain another complete independent review of the updated commit before tagging.
 
 Use the numerically highest existing stable tag matching `vMAJOR.MINOR.PATCH`. Components may have a leading zero only when the entire component is `0`. Ignore prereleases and other names. For an incompatible change, increment major and reset minor and patch to zero. For a compatible feature, increment minor and reset patch to zero. For other changes increment patch. Apply the largest applicable bump. From `v1.2.3`, an incompatible change gives `v2.0.0`, a feature with a fix gives `v1.3.0`, and a fix gives `v1.2.4`. Without a stable base tag use `v0.1.0`.
 
