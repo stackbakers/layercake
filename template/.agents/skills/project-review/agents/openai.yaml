@@ -1,0 +1,4 @@
+interface:
+  display_name: "Project Review"
+  short_description: "Review contributions to a generated project"
+  default_prompt: "Use $project-review to review this generated project’s current contributions."

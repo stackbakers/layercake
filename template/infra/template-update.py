@@ -18,7 +18,7 @@ OWNED = ['compose.yaml', 'workspace.yaml', 'workspace.lock', 'Dockerfile', 'proj
 def update(root, ref):
     if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}|v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)',ref):
         raise ValueError('Use the verified target commit or stable release')
-    managed = {'template-update', 'provision-vm'}
+    managed = {'template-update', 'provision-vm', 'project-review'}
     lock = root / '.components.lock.json'
     if lock.is_file() and 'skill:provision-vm' in json.loads(lock.read_text()).get('components', {}):
         managed.remove('provision-vm')

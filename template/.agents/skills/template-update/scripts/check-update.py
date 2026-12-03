@@ -20,6 +20,7 @@ COPIER_VERSION = '9.19.1'
 RELEASE = re.compile(r'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
 HASH = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})')
 MARKER = re.compile(rb'(?m)^(?:<{7,}|={7,}|>{7,}|\|{7,})(?: |\r?$)')
+PROJECT_REVIEW = '.agents/skills/project-review'
 
 
 def marker_conflict(data):
@@ -54,11 +55,15 @@ def diff_check(root, *args):
         raise ValueError('Git diff check failed. Check whitespace and Git diagnostics.')
 
 
-def git(root, *args):
+def git_environment():
     configured = os.environ.get('GIT_ALLOW_PROTOCOL', 'file:git:http:https:ssh').split(':')
     protocols = ':'.join(name for name in ('file', 'git', 'http', 'https', 'ssh') if name in configured)
+    return {**os.environ, 'GIT_ALLOW_PROTOCOL': protocols, 'GIT_TERMINAL_PROMPT': '0', 'GIT_NO_REPLACE_OBJECTS': '1'}
+
+
+def git(root, *args):
     result = subprocess.run(['git', '-C', str(root), *args], text=True, capture_output=True,
-                            env={**os.environ, 'GIT_ALLOW_PROTOCOL': protocols, 'GIT_TERMINAL_PROMPT': '0'})
+                            env=git_environment())
     if result.returncode:
         # Git errors can echo a credential-bearing URL; do not relay stderr.
         raise ValueError(f'Git check failed: {args[0]}')
@@ -169,7 +174,112 @@ def legacy_basis(project, old_commit):
 def protected(name):
     return (name in ('compose.yaml', 'Dockerfile', 'workspace.yaml', 'project.mk', '.devenv.json', '.components.lock.json')
             or name.startswith(('project/', '.vendor/', '.claude/'))
-            or name.startswith('.agents/skills/') and not name.startswith(('.agents/skills/template-update/', '.agents/skills/provision-vm/')))
+            or name.startswith('.agents/skills/') and not name.startswith((
+                '.agents/skills/template-update/', '.agents/skills/provision-vm/', PROJECT_REVIEW + '/')))
+
+
+def review_package(source, revision):
+    return bool(git(source, 'ls-tree', '-r', revision, '--', f'template/{PROJECT_REVIEW}/SKILL.md'))
+
+
+def require_no_review_collision(root, revision):
+    recorded = git(root, 'ls-tree', revision, '--', '.agents', '.agents/skills', PROJECT_REVIEW)
+    target = root / PROJECT_REVIEW
+    ancestors = (target.parent, target.parent.parent)
+    if (any(line.startswith(('120000 ', '160000 ')) or line.endswith('\t' + PROJECT_REVIEW)
+            for line in recorded.splitlines()) or os.path.lexists(target)
+            or any(os.path.lexists(path) and (path.is_symlink() or not path.is_dir()) for path in ancestors)):
+        raise ValueError(f'Project skill collision at {PROJECT_REVIEW}. Preserve the existing skill.')
+
+
+def render_verified(source, revision, destination, data):
+    """Use isolated Copier with the same safe settings as the release tool."""
+    command = (
+        'import json, sys; from copier import Settings, run_copy; '
+        'run_copy(sys.argv[1], sys.argv[3], vcs_ref=sys.argv[2], '
+        'data=json.load(sys.stdin), defaults=True, quiet=True, settings=Settings(), unsafe=False)'
+    )
+    user_data = {key: value for key, value in data.items() if not key.startswith('_')}
+    result = subprocess.run([sys.executable, '-I', '-c', command, str(source), revision, str(destination)],
+                            input=json.dumps(user_data).encode(), cwd=destination.parent,
+                            env=git_environment(), capture_output=True)
+    if result.returncode or any(destination.rglob('.git')):
+        raise ValueError(f'Copier could not safely render the verified release commit {revision}.')
+
+
+def project_review_adoption(state, *, revision=None, before=False):
+    """Verify first delivery using even a state record written by the old checker."""
+    tools()
+    root = Path(state['project'])
+    base = state['base_commit']
+    if not all(isinstance(oid, str) and HASH.fullmatch(oid) for oid in (base, state['target_commit'])):
+        raise ValueError('Adoption requires verified full project and source commits.')
+    recorded = answers(git(root, 'show', f'{base}:.copier-answers.yml'))
+    if (recorded['_src_path'], recorded['_commit'], recorded['_source_commit']) != (
+            state['source'], state['source_ref'], state['source_commit']):
+        raise ValueError('Adoption baseline does not match the saved update record.')
+    release_tuple(state['target_ref'])
+    with tempfile.TemporaryDirectory(prefix='template-review-adoption-') as temporary:
+        temporary = Path(temporary)
+        mirror = temporary / 'source.git'
+        git(root, 'clone', '--quiet', '--mirror', '--', recorded['_src_path'], str(mirror))
+        for ref, oid in ((state['source_ref'], state['source_commit']), (state['target_ref'], state['target_commit'])):
+            if git(mirror, 'rev-parse', '--verify', f'refs/tags/{ref}^{{commit}}') != oid:
+                raise ValueError('A recorded release moved before project-review adoption.')
+            compatible(mirror, oid)
+        if review_package(mirror, state['source_commit']) or not review_package(mirror, state['target_commit']):
+            return False
+        if before:
+            require_no_review_collision(root, base)
+            return True
+        if git(root, 'ls-tree', base, '--', PROJECT_REVIEW):
+            raise ValueError(f'Project skill collision at {PROJECT_REVIEW}. Preserve the existing skill.')
+        destination = temporary / 'rendered'
+        render_verified(mirror, state['target_commit'], destination, recorded)
+        expected = {}
+        for path in (destination / PROJECT_REVIEW).rglob('*'):
+            if path.is_symlink() or not (path.is_file() or path.is_dir()):
+                raise ValueError('The verified project-review package contains an unsupported entry.')
+            if path.is_file():
+                expected[path.relative_to(destination).as_posix()] = (
+                    '100755' if path.stat().st_mode & stat.S_IXUSR else '100644', path.read_bytes())
+        if not expected:
+            raise ValueError('The verified release did not render the project-review package.')
+        verify_review_package(root, expected, revision)
+    return True
+
+
+def verify_review_package(root, expected, revision):
+    if revision:
+        entries = git(root, 'ls-tree', '-r', '-z', revision, '--', PROJECT_REVIEW).split('\0')
+    else:
+        entries = git(root, 'ls-files', '--stage', '-z', '--', PROJECT_REVIEW).split('\0')
+    for entry in filter(None, entries):
+        info, name = entry.split('\t', 1)
+        fields = info.split()
+        mode, oid = (fields[0], fields[2] if revision else fields[1])
+        if name not in expected or mode != expected[name][0] or (not revision and fields[2] != '0'):
+            raise ValueError(f'Project-review adoption did not deliver the verified package: {name}')
+        result = subprocess.run(['git', '-C', str(root), 'cat-file', 'blob', oid],
+                                env=git_environment(), capture_output=True)
+        if result.returncode or result.stdout != expected[name][1]:
+            raise ValueError(f'Project-review adoption did not deliver the verified package: {name}')
+    if revision:
+        names = {entry.split('\t', 1)[1] for entry in filter(None, entries)}
+        if names != expected.keys():
+            raise ValueError('The integrated project-review package is incomplete.')
+        return
+    directory = root / PROJECT_REVIEW
+    actual = {}
+    if not any(path.is_symlink() for path in (directory, directory.parent, directory.parent.parent)):
+        for path in directory.rglob('*'):
+            if path.is_symlink() or (not path.is_file() and not path.is_dir()):
+                raise ValueError('Project-review adoption produced an unsupported entry.')
+            if path.is_file():
+                actual[path.relative_to(root).as_posix()] = (
+                    '100755' if path.stat().st_mode & stat.S_IXUSR else '100644', path.read_bytes())
+    if actual != expected:
+        raise ValueError('Project-review adoption did not deliver the verified package in the worktree.')
 
 
 def ownership_tree(root, ref='HEAD'):
@@ -290,6 +400,9 @@ def plan(project, target_branch=None, ref=None):
         target_interface = compatible(mirror, target_hash)
         if source_interface != target_interface and 3 in (source_interface, target_interface):
             raise ValueError('Template interface 3 requires a newly generated project.')
+        adoption = review_package(mirror, target_hash) and not review_package(mirror, old_hash)
+        if adoption:
+            require_no_review_collision(root, base)
     branches = git(root, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').splitlines()
     stem = 'chore-template-update' if 'chore' in branches else 'chore/template-update'
     update_branch = stem
@@ -303,6 +416,7 @@ def plan(project, target_branch=None, ref=None):
                 target_ref=ref, target_commit=target_hash, project_name=base_answers['project_name'],
                 update_branch=update_branch, already_current=target_hash == old_hash,
                 source_interface=source_interface, target_interface=target_interface,
+                project_review_adoption=adoption,
                 ownership_snapshot=ownership_tree(root, base))
 
 
@@ -513,6 +627,8 @@ def inspect(state, ready=False, *, verify_lock=True):
             raise ValueError('Unresolved conflicts: ' + ', '.join(sorted(paths)))
         if pair != target:
             raise ValueError('Target metadata is missing. Inspect the partial render before taking further action. Do not render again.')
+        if state.get('project_review_adoption', True):
+            project_review_adoption(state, revision=target_head if integrated else None)
         if verify_lock and state.get('target_interface') == 3:
             verify_profile_lock(root, state['base_commit'], target_head if integrated else None)
         diff_check(root)
@@ -551,7 +667,7 @@ def main():
     legacy = commands.add_parser('legacy-base')
     legacy.add_argument('--project', required=True, type=Path)
     legacy.add_argument('--old-commit', required=True)
-    for name in ('inspect', 'review', 'refresh-profile-lock'):
+    for name in ('inspect', 'review', 'refresh-profile-lock', 'preflight-project-review'):
         command = commands.add_parser(name)
         command.add_argument('--state', required=True, type=Path)
     args = parser.parse_args()
@@ -564,6 +680,8 @@ def main():
             state = json.loads(args.state.read_text())
             if args.command == 'refresh-profile-lock':
                 result = refresh_profile_lock(state)
+            elif args.command == 'preflight-project-review':
+                result = {'project_review_adoption': project_review_adoption(state, before=True)}
             else:
                 result = inspect(state, ready=args.command == 'review')
         print(json.dumps(result, indent=2, sort_keys=True))
