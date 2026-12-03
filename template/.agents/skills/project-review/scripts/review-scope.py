@@ -9,18 +9,21 @@ import shutil
 import sys
 import tempfile
 
-# The skill has no dependency on a project's Python modules; write generated
-# bytecode nowhere, including when the entry point is called without -B.
-sys.dont_write_bytecode = True
-from project_patch import scoped_patch
-from project_tree import Project, Provenance, commit, git
+SCRIPTS = Path(__file__).resolve().parent
+
+
+def require_installation(project):
+    project = project.resolve()
+    installation = SCRIPTS.parents[3]
+    if any(path.is_relative_to(project) for path in (installation, Path(sys.prefix).resolve(),
+                                                      Path(sys.executable).absolute())):
+        raise ValueError('Use independently trusted installations of the review helper and Copier outside the project.')
+    if not sys.flags.isolated:
+        raise ValueError('Run the review helper with Python isolated mode (-I).')
 
 
 def temporary(project):
-    for base in (Path(tempfile.gettempdir()), Path('/tmp'), Path('/var/tmp')):
-        if base.is_dir() and not base.resolve().is_relative_to(project.root):
-            return Path(tempfile.mkdtemp(prefix='project-review-', dir=base))
-    raise ValueError('No temporary directory is available outside the project.')
+    return Path(tempfile.mkdtemp(prefix='project-review-', dir=temporary_base(project.root)))
 
 
 def capture(project, target, private):
@@ -29,8 +32,7 @@ def capture(project, target, private):
     fingerprint = None
     if target.commit:
         revision = commit(project.root, target.commit)
-        parent = git(project.root, 'rev-list', '--parents', '-n', '1', revision).decode().split()
-        old_revision = parent[1] if len(parent) > 1 else None
+        old_revision = project.first_parent(revision)
         compare = 'commit'
     elif target.branch:
         old_revision, ref, tip = project.comparison(target.branch)
@@ -41,6 +43,7 @@ def capture(project, target, private):
         compare = 'working-tree'
     provenance = Provenance(project, private)
     base_new, gaps = provenance.effective(revision)
+    failures = {}
     if old_revision:
         base_old, old_gaps = provenance.effective(old_revision)
         gaps.update(old_gaps)
@@ -50,11 +53,14 @@ def capture(project, target, private):
         before = base_new
     if compare != 'commit':
         after, failures, fingerprint = project.working_tree(include_untracked=compare == 'working-tree')
-        gaps.update(failures)
         if commit(project.root, 'HEAD') != project.head:
             raise ValueError('The project HEAD changed while capturing the working tree.')
     else:
         after = project.tree(revision)
+    if old_revision:
+        gaps = {name: reason for name, reason in gaps.items()
+                if project.materialize(before.get(name)) != project.materialize(after.get(name))}
+    gaps.update(failures)
     scope, patch = scoped_patch(project, before, after, base_old, base_new, gaps, bounded=old_revision is not None)
     return dict(status='ready' if scope else 'incomplete' if gaps else 'empty', project=str(project.root),
                 target=compare, before=old_revision, after=revision, comparison=comparison,
@@ -90,6 +96,8 @@ def handoff(args):
         return report
     if not args.reviewer or args.reviewer.name != 'SKILL.md' or args.reviewer.parent.name != 'review-agent' or not args.reviewer.is_file():
         return {**report, 'status': 'incomplete', 'reason': 'Installed review-agent skill is unavailable.'}
+    if args.reviewer.resolve().is_relative_to(Path(report['project']).resolve()):
+        return {**report, 'status': 'incomplete', 'reason': 'Use the installed review-agent outside the review project.'}
     patch = args.scope.with_name('scope.patch').resolve()
     if not patch.is_file() or hashlib.sha256(patch.read_bytes()).hexdigest() != report.get('patch_sha256'):
         return {**report, 'status': 'incomplete', 'reason': 'The captured patch is missing or has changed.'}
@@ -164,6 +172,9 @@ def main():
     complete.add_argument('--result', type=Path)
     args = parser.parse_args()
     try:
+        project = args.project if args.command == 'prepare' else Path(read_report(args.scope)['project'])
+        require_installation(project)
+        load_tools()
         report = {'prepare': prepare, 'handoff': handoff, 'finish': finish}[args.command](args)
     except (ValueError, OSError, KeyError) as error:
         report = {'status': 'blocked' if args.command == 'prepare' else 'incomplete',
@@ -175,6 +186,16 @@ def main():
         report = {'status': 'incomplete', 'reason': 'Review preparation or verification was interrupted.'}
     print(json.dumps(report, indent=2))
     return 1 if report['status'] in ('blocked', 'incomplete') else 0
+
+
+def load_tools():
+    global scoped_patch, Project, Provenance, commit, temporary_base
+    if any((SCRIPTS / name).resolve().parent != SCRIPTS for name in ('project_patch.py', 'project_tree.py')):
+        raise ValueError('The trusted review installation must supply its own package helpers.')
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(SCRIPTS))
+    from project_patch import scoped_patch
+    from project_tree import Project, Provenance, commit, temporary_base
 
 
 if __name__ == '__main__':

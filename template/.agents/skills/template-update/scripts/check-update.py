@@ -183,11 +183,13 @@ def review_package(source, revision):
 
 
 def require_no_review_collision(root, revision):
-    recorded = git(root, 'ls-tree', revision, '--', '.agents', '.agents/skills', PROJECT_REVIEW)
+    recorded = git(root, 'ls-tree', '-z', revision, '--', '.agents', '.agents/skills', PROJECT_REVIEW)
     target = root / PROJECT_REVIEW
     ancestors = (target.parent, target.parent.parent)
-    if (any(line.startswith(('120000 ', '160000 ')) or line.endswith('\t' + PROJECT_REVIEW)
-            for line in recorded.splitlines()) or os.path.lexists(target)
+    entries = dict((name, info.split()[0]) for info, name in
+                   (entry.split('\t', 1) for entry in recorded.split('\0') if entry))
+    if (PROJECT_REVIEW in entries or any(entries.get(name, '040000') != '040000'
+                                        for name in ('.agents', '.agents/skills')) or os.path.lexists(target)
             or any(os.path.lexists(path) and (path.is_symlink() or not path.is_dir()) for path in ancestors)):
         raise ValueError(f'Project skill collision at {PROJECT_REVIEW}. Preserve the existing skill.')
 
@@ -207,7 +209,7 @@ def render_verified(source, revision, destination, data):
         raise ValueError(f'Copier could not safely render the verified release commit {revision}.')
 
 
-def project_review_adoption(state, *, revision=None, before=False):
+def project_review_adoption(state, *, revision=None, before=False, check_worktree=False):
     """Verify first delivery using even a state record written by the old checker."""
     tools()
     root = Path(state['project'])
@@ -246,6 +248,8 @@ def project_review_adoption(state, *, revision=None, before=False):
         if not expected:
             raise ValueError('The verified release did not render the project-review package.')
         verify_review_package(root, expected, revision)
+        if revision and check_worktree:
+            verify_review_package(root, expected, None)
     return True
 
 
@@ -267,7 +271,7 @@ def verify_review_package(root, expected, revision):
     if revision:
         names = {entry.split('\t', 1)[1] for entry in filter(None, entries)}
         if names != expected.keys():
-            raise ValueError('The integrated project-review package is incomplete.')
+            raise ValueError('The committed project-review package is incomplete.')
         return
     directory = root / PROJECT_REVIEW
     actual = {}
@@ -628,7 +632,9 @@ def inspect(state, ready=False, *, verify_lock=True):
         if pair != target:
             raise ValueError('Target metadata is missing. Inspect the partial render before taking further action. Do not render again.')
         if state.get('project_review_adoption', True):
-            project_review_adoption(state, revision=target_head if integrated else None)
+            reviewed_head = target_head if integrated else git(root, 'rev-parse', 'HEAD')
+            revision = reviewed_head if reviewed_head != state['base_commit'] else None
+            project_review_adoption(state, revision=revision, check_worktree=not integrated)
         if verify_lock and state.get('target_interface') == 3:
             verify_profile_lock(root, state['base_commit'], target_head if integrated else None)
         diff_check(root)

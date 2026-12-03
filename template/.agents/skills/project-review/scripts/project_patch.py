@@ -1,5 +1,6 @@
 """Attribute changed project lines without shifting their endpoint coordinates."""
 
+from collections import defaultdict
 from difflib import SequenceMatcher
 import json
 
@@ -30,15 +31,54 @@ def line_origin(baseline, project):
     omitted = set()
     removed = set()
     inherited = {}
+    edits = []
     for tag, i, j, k, end in compare(baseline, project).get_opcodes():
         if tag == 'equal':
             inherited.update(zip(range(k, end), range(i, j)))
         else:
+            edits.append((i, j, k, end))
             custom.update(range(k, end))
             omitted.update(range(i, j))
             if tag == 'delete':
                 removed.update(range(i, j))
-    return custom, omitted, removed, inherited
+    return custom, omitted, removed, inherited, edits
+
+
+def moved_lines(before, after, baseline_diff):
+    """Find exact inherited moves among ranges outside the baseline alignment."""
+    old_ranges = [(i, j) for tag, i, j, _, _ in baseline_diff if tag != 'equal' and i != j]
+    new_ranges = [(i, j) for tag, _, _, i, j in baseline_diff if tag != 'equal' and i != j]
+    destinations = defaultdict(set)
+    sources = defaultdict(set)
+    for i, j in old_ranges:
+        for k, end in new_ranges:
+            for block in compare(before[i:j], after[k:end]).get_matching_blocks():
+                for offset in range(block.size):
+                    old, new = i + block.a + offset, k + block.b + offset
+                    destinations[old].add(new)
+                    sources[new].add(old)
+    return {old: new for old, matches in destinations.items() if len(matches) == 1
+            for new in matches if len(sources[new]) == 1}
+
+
+def moved_edits(old_edits, new_edits, moves):
+    """Pair project edit ranges anchored to the same inherited move."""
+    new_by_range = {(i, j): (k, end) for i, j, k, end in new_edits}
+    for i, j, k, end in old_edits:
+        if i != j:
+            start = moves.get(i)
+            if start is None or any(moves.get(line) != start + line - i for line in range(i, j)):
+                continue
+            destination = (start, start + j - i)
+        else:
+            anchors = {moves[line] + offset for line, offset in ((i - 1, 1), (i, 0)) if line in moves}
+            if len(anchors) != 1:
+                continue
+            start = anchors.pop()
+            destination = (start, start)
+        match = new_by_range.get(destination)
+        if match:
+            yield (i, j, k, end), (*destination, *match)
 
 
 def spans(values):
@@ -78,18 +118,34 @@ def text_changes(before, after, base_old, base_new, *, bounded):
         # Default reviews compare the effective generation directly with the
         # working tree, so every changed line in this diff is attributed.
         return difference, set(range(len(before))), set(range(len(after)))
-    old_custom, old_omitted, old_removed, old_inherited = line_origin(base_old, before)
-    new_custom, new_omitted, _, new_inherited = line_origin(base_new, after)
     if before == base_old and after == base_new:
         return difference, set(), set()
+    old_custom, old_omitted, old_removed, old_inherited, old_edits = line_origin(base_old, before)
+    new_custom, new_omitted, _, new_inherited, new_edits = line_origin(base_new, after)
+    baseline_diff = compare(base_old, base_new).get_opcodes()
+    moves = moved_lines(base_old, base_new, baseline_diff)
+    for (i, j, k, end), (a, b, c, d) in moved_edits(old_edits, new_edits, moves):
+        older, newer = before[k:end], after[c:d]
+        # Adjacent project edits can share a single replacement range. Keep
+        # its changed lines even if a neighboring override moved unchanged.
+        for block in compare(older, newer).get_matching_blocks():
+            old_custom.difference_update(range(k + block.a, k + block.a + block.size))
+            new_custom.difference_update(range(c + block.b, c + block.b + block.size))
+        if older == newer:
+            old_omitted.difference_update(range(i, j))
+            old_removed.difference_update(range(i, j))
+            new_omitted.difference_update(range(a, b))
     old_to_new = {}
     new_to_old = {}
-    for tag, i, j, k, end in compare(base_old, base_new).get_opcodes():
+    for tag, i, j, k, end in baseline_diff:
         if tag == 'equal' or (tag == 'replace' and j - i == end - k == 1):
             old_to_new.update(zip(range(i, j), range(k, end)))
             new_to_old.update(zip(range(k, end), range(i, j)))
-        elif tag == 'replace' and (old_omitted.intersection(range(i, j)) or new_omitted.intersection(range(k, end))):
+        elif tag == 'replace' and (old_omitted.intersection(range(i, j)).difference(moves)
+                                   or new_omitted.intersection(range(k, end)).difference(moves.values())):
             raise ValueError('A removed project default overlaps a rewritten inherited range with no verified line mapping.')
+    old_to_new.update(moves)
+    new_to_old.update((new, old) for old, new in moves.items())
     # Match omitted inherited lines across the two renders. A prior override
     # has its location on the old project side. Restoring a deleted line has
     # a location only on the new project side.

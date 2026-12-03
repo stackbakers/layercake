@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,6 +18,8 @@ from .test_template_update import CHECK, check
 PACKAGE = Path('.agents/skills/project-review')
 SCRIPT = PACKAGE / 'scripts/review-scope.py'
 MIXED = Path('infra/mixed.txt')
+MOVED = Path('infra/moved.txt')
+RETIRED_DEFAULT = Path('project/example.mk')
 UPDATER = Path('infra/template-update.py')
 
 
@@ -32,12 +35,17 @@ class ProjectReviewFixture(unittest.TestCase):
         shutil.copytree(REPO / 'template', cls.source / 'template', ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         tree = cls.source / 'template'
         (tree / MIXED).write_text('heading\nrelease A\nsetting=default\ntrailer\n')
+        (tree / MOVED).write_text('one\nsetting\nneighbor\ntwo\nthree\nfour\nfive\nsix\nseven\n')
+        (tree / RETIRED_DEFAULT).parent.mkdir(exist_ok=True)
+        (tree / RETIRED_DEFAULT).write_text('value := from-template\n')
         (tree / 'infra/deleted.txt').write_text('first\nsecond\n')
         (tree / 'infra/variant.txt.jinja').write_text('{{ project_name }}:{{ variant }}\n')
         git(cls.source, 'init', '-q', '-b', 'main')
         commit(cls.source, 'Release A')
         git(cls.source, 'tag', '-a', 'v1.0.0', '-m', 'Release A')
         (tree / MIXED).write_text('heading\nrelease B\nsetting=default\ntrailer\n')
+        (tree / MOVED).write_text('two\nthree\nfour\nfive\nsix\nseven\none\nsetting\nneighbor\n')
+        (tree / RETIRED_DEFAULT).unlink()
         with (tree / 'compose.yaml.jinja').open('a') as stream:
             stream.write('# Later release default\n')
         (tree / PACKAGE / 'SKILL.md').write_text((tree / PACKAGE / 'SKILL.md').read_text() + '\nRelease B.\n')
@@ -46,6 +54,19 @@ class ProjectReviewFixture(unittest.TestCase):
         (tree / 'infra/release-c.txt').write_text('New managed file\n')
         commit(cls.source, 'Release C')
         git(cls.source, 'tag', 'v1.2.0')
+        cls.installation = cls.root / 'trusted-tools'
+        cls.installation.mkdir()
+        cls.extract_tools(cls.source, 'v1.2.0', git(cls.source, 'rev-parse', 'HEAD'), cls.installation)
+
+    @staticmethod
+    def extract_tools(source, tag, trusted_commit, destination):
+        if git(source, 'rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}') != trusted_commit:
+            raise ValueError('The fixture release must match the independently selected commit.')
+        paths = (PACKAGE, CHECK, Path('.devenv/workspace_profiles.py'))
+        archive = subprocess.check_output(['git', '--no-replace-objects', 'archive', trusted_commit, *[str(Path('template') / path)
+                                          for path in paths]], cwd=source)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
+            bundle.extractall(destination, filter='data')
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(dir=self.root, prefix='case-')
@@ -58,7 +79,8 @@ class ProjectReviewFixture(unittest.TestCase):
                               variant=variant, profile=profile)
 
     def run_scope(self, command, *args):
-        process = subprocess.run([sys.executable, '-B', str(self.project / SCRIPT), command, *map(str, args)],
+        process = subprocess.run([sys.executable, '-I', '-B', str(self.installation / 'template' / SCRIPT),
+                                  command, *map(str, args)],
                                  cwd=self.case, capture_output=True, text=True)
         self.assertIn(process.returncode, (0, 1), process.stderr)
         self.assertTrue(process.stdout, process.stderr)
@@ -84,6 +106,69 @@ class ProjectReviewFixture(unittest.TestCase):
 
 
 class ProjectReviewTests(ProjectReviewFixture):
+    def test_isolated_tools_ignore_project_python_in_worktree_and_commits(self):
+        self.generate()
+        sentinel = self.case / 'untrusted-code-ran'
+        paths = (CHECK, Path('.devenv/workspace_profiles.py'), PACKAGE / 'scripts/project_patch.py',
+                 PACKAGE / 'scripts/project_tree.py')
+        for path in paths:
+            (self.project / path).write_text(f'from pathlib import Path\nPath({str(sentinel)!r}).touch()\n')
+        commit(self.project, 'Poison project helper and dependencies')
+        for path in paths:
+            with (self.project / path).open('a') as program:
+                program.write('raise RuntimeError("Untrusted worktree code")\n')
+        report = self.scope()
+        self.assertEqual(report['status'], 'ready', report)
+        self.assertEqual({item['path'] for item in report['scope']}, {path.as_posix() for path in paths})
+        direct = subprocess.run([sys.executable, '-I', '-B', str(self.project / SCRIPT), 'prepare',
+                                 '--project', str(self.project)], cwd=self.project, capture_output=True, text=True,
+                                env={**os.environ, 'PYTHONPATH': str(self.project / PACKAGE / 'scripts')})
+        self.assertEqual(json.loads(direct.stdout)['status'], 'blocked', direct.stderr)
+        self.assertFalse(sentinel.exists())
+
+    def test_shallow_commit_does_not_pass_for_a_project_root_commit(self):
+        self.generate()
+        parent = git(self.project, 'rev-parse', 'HEAD')
+        (self.project / 'app.py').write_text('application change\n')
+        commit(self.project, 'A non-root target')
+        cloned = self.case / 'shallow'
+        git(self.case, 'clone', '--depth=1', self.project.as_uri(), str(cloned))
+        self.project = cloned
+        report = self.scope('--commit', 'HEAD')
+        self.assertEqual(report['status'], 'blocked', report)
+        self.assertIn(f'first parent {parent}', report['reason'])
+
+    def test_worktree_line_endings_use_git_attributes_without_running_filters(self):
+        self.generate()
+        assets = ('automatic.txt', 'explicit.txt', 'literal.txt', 'existing-crlf.txt')
+        for name in assets:
+            (self.project / name).write_bytes(b'baseline\r\n' if name == 'existing-crlf.txt' else b'baseline\n')
+        (self.project / '.gitattributes').write_text('explicit.txt text eol=crlf filter=unsafe\n'
+                                                    'literal.txt -text\n')
+        commit(self.project, 'Prepare tracked files')
+        sentinel = self.case / 'external-filter-ran'
+        git(self.project, 'config', 'core.autocrlf', 'true')
+        git(self.project, 'config', 'filter.unsafe.clean', f'touch {sentinel} && cat')
+        git(self.project, 'config', 'filter.unsafe.required', 'true')
+        for name in ('.copier-answers.yml', *assets):
+            path = self.project / name
+            data = path.read_bytes().replace(b'\r\n', b'\n')
+            path.write_bytes(data.replace(b'\n', b'\r\n'))
+        report = self.scope('--branch', 'main')
+        self.assertEqual([item['path'] for item in report['scope']], ['literal.txt'], report)
+        (self.project / 'explicit.txt').write_bytes(b'changed\r\n')
+        report = self.scope('--branch', 'main')
+        patch = Path(report['patch']).read_bytes()
+        self.assertIn(b'+ 1 changed\n', patch)
+        self.assertFalse(sentinel.exists())
+        (self.project / '.copier-answers.yml').write_bytes(
+            (self.project / '.copier-answers.yml').read_bytes().replace(b'\r\n', b'\n'))
+        git(self.project, 'config', 'core.autocrlf', 'false')
+        (self.project / 'explicit.txt').write_bytes(b'baseline\r\n')
+        report = self.scope('--branch', 'main')
+        self.assertEqual([item['path'] for item in report['scope']], ['automatic.txt', 'literal.txt'], report)
+        self.assertFalse(sentinel.exists())
+
     def test_variant_and_missing_or_moved_baseline(self):
         mirror = self.case / 'source'
         git(self.case, 'clone', '-q', str(self.source), str(mirror))
@@ -141,6 +226,7 @@ class ProjectReviewTests(ProjectReviewFixture):
         self.assertEqual(report['status'], 'empty', report)
         git(self.project, 'switch', '--orphan', 'unproven')
         git(self.project, 'checkout', 'chore/template-update', '--', '.')
+        (self.project / RETIRED_DEFAULT).unlink()
         commit(self.project, 'Only the current snapshot was imported')
         report = self.scope()
         self.assertEqual(report['status'], 'incomplete', report)
@@ -162,8 +248,33 @@ class ProjectReviewTests(ProjectReviewFixture):
         report = self.scope()
         self.assertEqual(report['status'], 'ready', report)
         self.assertIn('v1.0.0 moved', report['gaps']['compose.yaml'])
+        self.assertIn('v1.0.0 moved', report['gaps'][RETIRED_DEFAULT.as_posix()])
         self.assertEqual([item['path'] for item in report['scope']], ['app.py'])
         self.assertEqual(self.scope('--commit', 'HEAD')['status'], 'blocked')
+        commit(self.project, 'Modify only the application')
+        bounded = self.scope('--commit', 'HEAD')
+        self.assertEqual([item['path'] for item in bounded['scope']], ['app.py'])
+        self.assertEqual(bounded['gaps'], {}, bounded)
+        (self.project / RETIRED_DEFAULT).write_text('value := updated\n')
+        commit(self.project, 'Modify an unresolved protected file')
+        bounded = self.scope('--commit', 'HEAD')
+        self.assertEqual(bounded['status'], 'incomplete', bounded)
+        self.assertEqual(set(bounded['gaps']), {RETIRED_DEFAULT.as_posix()})
+
+    def test_worktree_file_replaced_by_directory_is_a_deletion(self):
+        self.generate()
+        path = self.project / 'infra/deleted.txt'
+        path.unlink()
+        path.mkdir()
+        (path / 'new.txt').write_text('new project file\n')
+        report = self.scope()
+        self.assertEqual(report['gaps'], {}, report)
+        self.assertEqual([(item['path'], item['operation']) for item in report['scope']],
+                         [('infra/deleted.txt', 'delete'), ('infra/deleted.txt/new.txt', 'add')])
+        bounded = self.scope('--branch', 'main')
+        self.assertEqual(bounded['gaps'], {}, bounded)
+        self.assertEqual([(item['path'], item['operation']) for item in bounded['scope']],
+                         [('infra/deleted.txt', 'delete')])
 
     def test_default_captures_project_changes_and_preserves_state(self):
         self.generate()
@@ -285,6 +396,25 @@ class ProjectReviewTests(ProjectReviewFixture):
         self.assertEqual(upstream_only['comparison']['ref'], 'refs/remotes/origin/main')
         self.assertEqual(upstream_only['before'], original)
 
+    def test_template_section_move_does_not_report_an_unchanged_override(self):
+        self.generate()
+        section = self.project / MOVED
+        section.write_text(section.read_text().replace('setting\nneighbor', 'override\nold app value'))
+        commit(self.project, 'Set local override in generated section')
+        git(self.project, 'branch', 'before-move')
+        self.updated('v1.1.0')
+        section.write_text('two\nthree\nfour\nfive\nsix\nseven\none\noverride\nold app value\n')
+        commit(self.project, 'Template moves a section and retains the project override')
+        report = self.scope('--commit', 'HEAD')
+        self.assertEqual(report['status'], 'empty', report)
+        section.write_text(section.read_text().replace('five', 'project edit').replace('old app value', 'new app value'))
+        report = self.scope('--branch', 'before-move')
+        self.assertEqual(report['scope'], [dict(path=MOVED.as_posix(), operation='modify', old=[[3, 3], [7, 7]],
+                                                new=[[4, 4], [9, 9]], metadata=False)], report)
+        patch = Path(report['patch']).read_text()
+        self.assertNotIn('- 2 override', patch)
+        self.assertNotIn('+ 8 override', patch)
+
     def test_review_lifecycle_without_an_installed_reviewer(self):
         self.generate()
         self.assertFalse((self.project / '.agents/skills/review-agent').exists())
@@ -346,9 +476,12 @@ class ProjectReviewAdoptionTests(ProjectReviewFixture):
         unrelated = self.project / '.agents/skills/custom/SKILL.md'
         unrelated.parent.mkdir()
         unrelated.write_text('Project skill\n')
+        unrelated_link = self.project / '.agents/skills/another-link'
+        unrelated_link.symlink_to('custom')
         commit(self.project, 'Add a project-owned skill')
         self.assertFalse((self.project / PACKAGE).exists())
         older, state = self.old_plan()
+        self.assertTrue(check.plan(self.project, ref='v8.6.0')['project_review_adoption'])
         self.assertTrue(check.project_review_adoption(state, before=True))
         self.updated('v8.6.0', state=state)
         state_path = self.case / 'original-record.json'
@@ -371,7 +504,13 @@ class ProjectReviewAdoptionTests(ProjectReviewFixture):
         adopted.write_text('Unverified modification\n')
         self.assertIn('did not deliver the verified package', review().stderr)
         adopted.write_text(original)
-        commit(self.project, 'Adopt the verified project review skill')
+        omitted = self.project / PACKAGE / 'scripts/project_patch.py'
+        git(self.project, 'rm', '--cached', omitted.relative_to(self.project).as_posix())
+        git(self.project, 'commit', '-m', 'Incomplete adoption commit')
+        self.assertTrue(omitted.is_file())
+        self.assertIn('committed project-review package is incomplete', review().stderr)
+        git(self.project, 'add', omitted.relative_to(self.project).as_posix())
+        git(self.project, 'commit', '--amend', '-m', 'Adopt the verified project review skill')
         state['integration_commit'] = git(self.project, 'rev-parse', 'HEAD')
         git(self.project, 'switch', 'main')
         git(self.project, 'merge', '--ff-only', state['update_branch'])
@@ -384,6 +523,7 @@ class ProjectReviewAdoptionTests(ProjectReviewFixture):
         self.assertEqual(check.inspect(followup, ready=True)['phase'], 'updating')
         self.assertIn('Updated skill from the next release.', adopted.read_text())
         self.assertEqual(unrelated.read_text(), 'Project skill\n')
+        self.assertEqual(unrelated_link.readlink(), Path('custom'))
 
     def test_first_adoption_rejects_a_project_skill_with_the_same_name(self):
         self.generate('v8.5.0', source=self.old_source)
