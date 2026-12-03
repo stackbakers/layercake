@@ -1,14 +1,18 @@
 """Real Copier/Git integration outside the repository; no Docker or publication."""
+from functools import partial
 import hashlib
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+from threading import Thread
 import unittest
 from unittest.mock import patch
 
@@ -480,6 +484,36 @@ class CopierReleaseTests(unittest.TestCase):
         self.assertEqual(custom.read_text(), 'Project-owned tool with the same name\n')
         self.assertEqual(list(custom.parent.iterdir()), [custom])
         self.assertEqual((project / 'infra/fixture/update.txt').read_text(), 'release B\n')
+
+    def test_recorded_skill_baseline_supports_static_git_http(self):
+        webroot = self.case / 'static'
+        webroot.mkdir()
+        bare = webroot / 'release.git'
+        git(webroot, 'clone', '--bare', str(self.source), str(bare))
+        git(bare, 'update-server-info')
+        project = self.case / 'project'
+
+        class StaticHandler(SimpleHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+        handler = partial(StaticHandler, directory=webroot)
+        with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                source = f'http://127.0.0.1:{server.server_port}/release.git'
+                with patch.dict(os.environ, {'NO_PROXY': '127.0.0.1', 'no_proxy': '127.0.0.1'}):
+                    self.generate(project, ref='v1.1.0', source=source)
+                    check = runpy.run_path(str(project / CHECKER))['recorded_baseline_has_skill']
+                    self.assertTrue(check(project, str(BULK_SKILL)))
+                    git(bare, 'tag', '--force', 'v1.1.0', 'v1.0.0')
+                    git(bare, 'update-server-info')
+                    with self.assertRaisesRegex(ValueError, 'Base tag changed'):
+                        check(project, str(BULK_SKILL))
+            finally:
+                server.shutdown()
+                worker.join()
 
     def test_two_releases_preserve_local_changes_and_local_deletion(self):
         output = self.case / 'project'

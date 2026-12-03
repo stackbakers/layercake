@@ -158,7 +158,8 @@ class BulkTemplateUpdateTests(unittest.TestCase):
         command = [sys.executable, str(SCRIPT), '--', *map(str, paths)]
         env = dict(self.env, PATH=f'{self.bin}{os.pathsep}{self.env["PATH"]}',
                    TMPDIR=str(self.directory), FAKE_EVENTS=str(self.events),
-                   FAKE_WORKERS=json.dumps(self.modes), **overrides)
+                   FAKE_WORKERS=json.dumps(self.modes))
+        env.update(overrides)
         result = subprocess.run(command, cwd=self.directory, env=env, text=True,
                                 capture_output=True, umask=umask)
         self.assertEqual(result.returncode, expected, result.stderr + result.stdout)
@@ -197,6 +198,18 @@ class BulkTemplateUpdateTests(unittest.TestCase):
         self.assertEqual([event[:2] for event in events], [
             ['start', str(first)], ['end', str(first)], ['start', str(clone)], ['end', str(clone)],
         ])
+
+    def test_invalid_filesystem_root_does_not_exclude_private_state(self):
+        metadata = self.directory / 'external-metadata'
+        target = self.repo('project', metadata=metadata)
+        blocked, current = self.batch('/', target, expected=1, TMPDIR=str(metadata),
+                                      TEMP=str(self.directory))
+        self.assertEqual(blocked['input'], '/')
+        self.assertEqual(blocked['outcome'], 'blocked')
+        self.assertEqual(current['outcome'], 'already current')
+        state = Path(current['state_directory'])
+        self.assertEqual(state.parent.parent, self.directory)
+        self.assertFalse(state.is_relative_to(metadata))
 
     def test_serial_same_basename_workers_and_git_environment(self):
         first = self.repo('one/project', 'updated')

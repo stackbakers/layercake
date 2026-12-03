@@ -195,7 +195,8 @@ def recorded_baseline_has_skill(root, package):
         mirror = Path(temporary)
         hash_format = ['--object-format=sha256'] if len(commit) == 64 else []
         git(mirror, 'init', '--bare', *hash_format)
-        git(mirror, 'fetch', '--depth=1', '--no-tags', '--', recorded['_src_path'], f'{ref}:{ref}')
+        # Static HTTP repositories can serve a pinned tag without shallow negotiation.
+        git(mirror, 'fetch', '--no-tags', '--', recorded['_src_path'], f'{ref}:{ref}')
         if git(mirror, 'rev-parse', '--verify', f'{ref}^{{commit}}') != commit:
             raise ValueError('Base tag changed or provenance could not be verified. Stop the update.')
         return has_skill(mirror, commit, package)

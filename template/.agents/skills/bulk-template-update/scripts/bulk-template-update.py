@@ -59,6 +59,10 @@ class Identity:
     common_dir: Path
     filesystem_ids: tuple
 
+    @property
+    def ownership_paths(self):
+        return self.root, self.git_dir, self.common_dir
+
 
 @dataclass
 class Entry:
@@ -126,8 +130,7 @@ def preflight(paths, env):
         if a.filesystem_ids[-1] == b.filesystem_ids[-1]:
             conflict = 'The Git common directory is shared with'
         elif any(x.is_relative_to(y) or y.is_relative_to(x)
-                 for x in (a.root, a.git_dir, a.common_dir)
-                 for y in (b.root, b.git_dir, b.common_dir)):
+                 for x in a.ownership_paths for y in b.ownership_paths):
             conflict = 'The Git worktree or metadata overlaps'
         else:
             continue
@@ -138,9 +141,8 @@ def preflight(paths, env):
 
 
 def batch_directory(entries):
-    excluded = {entry.root for entry in entries if entry.root is not None}
-    excluded.update(path for entry in entries if entry.identity is not None
-                    for path in (entry.identity.git_dir, entry.identity.common_dir))
+    excluded = {path for entry in entries if entry.identity is not None
+                for path in entry.identity.ownership_paths}
     candidates = [os.environ[name] for name in ('TMPDIR', 'TEMP', 'TMP') if os.environ.get(name)]
     for candidate in (*candidates, '/tmp', '/var/tmp'):
         try:
