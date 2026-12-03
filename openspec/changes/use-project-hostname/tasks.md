@@ -7,4 +7,4 @@
 
 ## 2. Verify the generated workspace
 
-- [ ] 2.1 Run the template test suite. In a disposable generated tmux workspace with project name `maintenance`, verify that both `hostname` and `tmux display-message -p '#h'` print `maintenance`.
+- [x] 2.1 Run the template test suite. In a disposable generated tmux workspace with project name `maintenance`, verify that both `hostname` and `tmux display-message -p '#h'` print `maintenance`.
