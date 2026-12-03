@@ -1,0 +1,4 @@
+interface:
+  display_name: "Bulk Template Update"
+  short_description: "Update generated checkouts one at a time"
+  default_prompt: "Use $bulk-template-update to update this ordered list of repository roots and report each checkout's outcome."

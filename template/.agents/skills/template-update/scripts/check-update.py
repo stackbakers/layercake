@@ -21,6 +21,7 @@ RELEASE = re.compile(r'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
 HASH = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})')
 MARKER = re.compile(rb'(?m)^(?:<{7,}|={7,}|>{7,}|\|{7,})(?: |\r?$)')
 PROJECT_REVIEW = '.agents/skills/project-review'
+BULK_TEMPLATE_UPDATE = '.agents/skills/bulk-template-update'
 
 
 def marker_conflict(data):
@@ -171,27 +172,29 @@ def legacy_basis(project, old_commit):
 
 
 
-def protected(name):
+def protected(name, *, managed_bulk=True):
+    if managed_bulk and name.startswith(BULK_TEMPLATE_UPDATE + '/'):
+        return False
     return (name in ('compose.yaml', 'Dockerfile', 'workspace.yaml', 'project.mk', '.devenv.json', '.components.lock.json')
             or name.startswith(('project/', '.vendor/', '.claude/'))
             or name.startswith('.agents/skills/') and not name.startswith((
                 '.agents/skills/template-update/', '.agents/skills/provision-vm/', PROJECT_REVIEW + '/')))
 
 
-def review_package(source, revision):
-    return bool(git(source, 'ls-tree', '-r', revision, '--', f'template/{PROJECT_REVIEW}/SKILL.md'))
+def has_skill(source, revision, package):
+    return bool(git(source, 'ls-tree', '-r', revision, '--', f'template/{package}/SKILL.md'))
 
 
-def require_no_review_collision(root, revision):
-    recorded = git(root, 'ls-tree', '-z', revision, '--', '.agents', '.agents/skills', PROJECT_REVIEW)
-    target = root / PROJECT_REVIEW
+def require_no_skill_collision(root, revision, package):
+    recorded = git(root, 'ls-tree', '-z', revision, '--', '.agents', '.agents/skills', package)
+    target = root / package
     ancestors = (target.parent, target.parent.parent)
     entries = dict((name, info.split()[0]) for info, name in
                    (entry.split('\t', 1) for entry in recorded.split('\0') if entry))
-    if (PROJECT_REVIEW in entries or any(entries.get(name, '040000') != '040000'
+    if (package in entries or any(entries.get(name, '040000') != '040000'
                                         for name in ('.agents', '.agents/skills')) or os.path.lexists(target)
             or any(os.path.lexists(path) and (path.is_symlink() or not path.is_dir()) for path in ancestors)):
-        raise ValueError(f'Project skill collision at {PROJECT_REVIEW}. Preserve the existing skill.')
+        raise ValueError(f'Project skill collision at {package}. Preserve the existing skill.')
 
 
 def render_verified(source, revision, destination, data, *, environment=None):
@@ -209,7 +212,7 @@ def render_verified(source, revision, destination, data, *, environment=None):
         raise ValueError(f'Copier could not safely render the verified release commit {revision}.')
 
 
-def project_review_adoption(state, *, revision=None, before=False, check_worktree=False):
+def skill_adoption(state, package, *, revision=None, before=False, check_worktree=False):
     """Verify first delivery using even a state record written by the old checker."""
     tools()
     root = Path(state['project'])
@@ -221,91 +224,96 @@ def project_review_adoption(state, *, revision=None, before=False, check_worktre
             state['source'], state['source_ref'], state['source_commit']):
         raise ValueError('Adoption baseline does not match the saved update record.')
     release_tuple(state['target_ref'])
-    with tempfile.TemporaryDirectory(prefix='template-review-adoption-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='template-skill-adoption-') as temporary:
         temporary = Path(temporary)
         mirror = temporary / 'source.git'
         git(root, 'clone', '--quiet', '--mirror', '--', recorded['_src_path'], str(mirror))
         for ref, oid in ((state['source_ref'], state['source_commit']), (state['target_ref'], state['target_commit'])):
             if git(mirror, 'rev-parse', '--verify', f'refs/tags/{ref}^{{commit}}') != oid:
-                raise ValueError('A recorded release moved before project-review adoption.')
+                raise ValueError('A recorded release moved before skill adoption.')
             compatible(mirror, oid)
-        if review_package(mirror, state['source_commit']) or not review_package(mirror, state['target_commit']):
+        if has_skill(mirror, state['source_commit'], package) or not has_skill(mirror, state['target_commit'], package):
             return False
         if before:
-            require_no_review_collision(root, base)
+            require_no_skill_collision(root, base, package)
             return True
-        if git(root, 'ls-tree', base, '--', PROJECT_REVIEW):
-            raise ValueError(f'Project skill collision at {PROJECT_REVIEW}. Preserve the existing skill.')
+        if git(root, 'ls-tree', base, '--', package):
+            raise ValueError(f'Project skill collision at {package}. Preserve the existing skill.')
         destination = temporary / 'rendered'
         render_verified(mirror, state['target_commit'], destination, recorded)
         expected = {}
-        for path in (destination / PROJECT_REVIEW).rglob('*'):
+        for path in (destination / package).rglob('*'):
             if path.is_symlink() or not (path.is_file() or path.is_dir()):
-                raise ValueError('The verified project-review package contains an unsupported entry.')
+                raise ValueError('The verified skill package contains an unsupported entry.')
             if path.is_file():
                 expected[path.relative_to(destination).as_posix()] = (
                     '100755' if path.stat().st_mode & stat.S_IXUSR else '100644', path.read_bytes())
         if not expected:
-            raise ValueError('The verified release did not render the project-review package.')
-        verify_review_package(root, expected, revision)
+            raise ValueError('The verified release did not render the skill package.')
+        verify_skill_package(root, package, expected, revision)
         if revision and check_worktree:
-            verify_review_package(root, expected, None)
+            verify_skill_package(root, package, expected, None)
     return True
 
 
-def verify_review_package(root, expected, revision):
+def project_review_adoption(state, *, revision=None, before=False, check_worktree=False):
+    return skill_adoption(state, PROJECT_REVIEW, revision=revision, before=before,
+                          check_worktree=check_worktree)
+
+
+def verify_skill_package(root, package, expected, revision):
     if revision:
-        entries = git(root, 'ls-tree', '-r', '-z', revision, '--', PROJECT_REVIEW).split('\0')
+        entries = git(root, 'ls-tree', '-r', '-z', revision, '--', package).split('\0')
     else:
-        entries = git(root, 'ls-files', '--stage', '-z', '--', PROJECT_REVIEW).split('\0')
+        entries = git(root, 'ls-files', '--stage', '-z', '--', package).split('\0')
     for entry in filter(None, entries):
         info, name = entry.split('\t', 1)
         fields = info.split()
         mode, oid = (fields[0], fields[2] if revision else fields[1])
         if name not in expected or mode != expected[name][0] or (not revision and fields[2] != '0'):
-            raise ValueError(f'Project-review adoption did not deliver the verified package: {name}')
+            raise ValueError(f'Skill adoption did not deliver the verified package: {name}')
         result = subprocess.run(['git', '-C', str(root), 'cat-file', 'blob', oid],
                                 env=git_environment(), capture_output=True)
         if result.returncode or result.stdout != expected[name][1]:
-            raise ValueError(f'Project-review adoption did not deliver the verified package: {name}')
+            raise ValueError(f'Skill adoption did not deliver the verified package: {name}')
     if revision:
         names = {entry.split('\t', 1)[1] for entry in filter(None, entries)}
         if names != expected.keys():
-            raise ValueError('The committed project-review package is incomplete.')
+            raise ValueError(f'The committed {Path(package).name} package is incomplete.')
         return
-    directory = root / PROJECT_REVIEW
+    directory = root / package
     actual = {}
     if not any(path.is_symlink() for path in (directory, directory.parent, directory.parent.parent)):
         for path in directory.rglob('*'):
             if path.is_symlink() or (not path.is_file() and not path.is_dir()):
-                raise ValueError('Project-review adoption produced an unsupported entry.')
+                raise ValueError('Skill adoption produced an unsupported entry.')
             if path.is_file():
                 actual[path.relative_to(root).as_posix()] = (
                     '100755' if path.stat().st_mode & stat.S_IXUSR else '100644', path.read_bytes())
     if actual != expected:
-        raise ValueError('Project-review adoption did not deliver the verified package in the worktree.')
+        raise ValueError('Skill adoption did not deliver the verified package in the worktree.')
 
 
-def ownership_tree(root, ref='HEAD'):
+def ownership_tree(root, ref='HEAD', *, managed_bulk=False):
     entries = subprocess.run(['git', '-C', str(root), 'ls-tree', '-rz', ref],
                              check=True, capture_output=True).stdout.split(b'\0')
     result = {}
     for entry in filter(None, entries):
         info, filename = entry.split(b'\t', 1)
         name = filename.decode()
-        if protected(name):
+        if protected(name, managed_bulk=managed_bulk):
             result[name] = info.decode()
     return result
 
 
 
-def verify_owned_worktree(root, snapshot, migration_paths=()):
+def verify_owned_worktree(root, snapshot, migration_paths=(), *, managed_bulk=False):
     index = {}
     entries = subprocess.run(['git','-C',str(root),'ls-files','--stage','-z'],check=True,capture_output=True).stdout.split(b'\0')
     for entry in filter(None,entries):
         info, raw_name = entry.split(b'\t',1)
         mode,oid,stage = info.decode().split();name=raw_name.decode()
-        if protected(name) and name not in migration_paths and stage=='0':
+        if protected(name, managed_bulk=managed_bulk) and name not in migration_paths and stage=='0':
             index[name]=mode+' '+('commit' if mode=='160000' else 'blob')+' '+oid
     if index != snapshot:
         raise ValueError('Template update changed project-owned/imported index entries')
@@ -404,9 +412,13 @@ def plan(project, target_branch=None, ref=None):
         target_interface = compatible(mirror, target_hash)
         if source_interface != target_interface and 3 in (source_interface, target_interface):
             raise ValueError('Template interface 3 requires a newly generated project.')
-        adoption = review_package(mirror, target_hash) and not review_package(mirror, old_hash)
+        adoption = has_skill(mirror, target_hash, PROJECT_REVIEW) and not has_skill(mirror, old_hash, PROJECT_REVIEW)
         if adoption:
-            require_no_review_collision(root, base)
+            require_no_skill_collision(root, base, PROJECT_REVIEW)
+        manages_bulk = has_skill(mirror, old_hash, BULK_TEMPLATE_UPDATE)
+        adopts_bulk = not manages_bulk and has_skill(mirror, target_hash, BULK_TEMPLATE_UPDATE)
+        if adopts_bulk:
+            require_no_skill_collision(root, base, BULK_TEMPLATE_UPDATE)
     branches = git(root, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').splitlines()
     stem = 'chore-template-update' if 'chore' in branches else 'chore/template-update'
     update_branch = stem
@@ -420,8 +432,9 @@ def plan(project, target_branch=None, ref=None):
                 target_ref=ref, target_commit=target_hash, project_name=base_answers['project_name'],
                 update_branch=update_branch, already_current=target_hash == old_hash,
                 source_interface=source_interface, target_interface=target_interface,
-                project_review_adoption=adoption,
-                ownership_snapshot=ownership_tree(root, base))
+                project_review_adoption=adoption, bulk_template_update_adoption=adopts_bulk,
+                bulk_template_update_managed=manages_bulk,
+                ownership_snapshot=ownership_tree(root, base, managed_bulk=manages_bulk))
 
 
 
@@ -600,9 +613,18 @@ def inspect(state, ready=False, *, verify_lock=True):
     suspicious.extend(name.decode(errors='surrogateescape') for name in filter(None, ignored)
                       if name.endswith(b'.rej'))
     if ready or integrated:
+        revision = target_head if integrated else git(root, 'rev-parse', 'HEAD')
+        package_revision = revision if revision != state['base_commit'] else None
+        adopted_bulk = False
+        if state.get('bulk_template_update_adoption', True):
+            adopted_bulk = skill_adoption(state, BULK_TEMPLATE_UPDATE, revision=package_revision,
+                                          check_worktree=not integrated)
+        managed_bulk = adopted_bulk or state.get('bulk_template_update_managed', False)
+        # Older plans treated every entry at the new skill path as project-owned.
+        # Exclude only the verified adoption from the current ownership comparison.
         snapshot = state.get('ownership_snapshot')
         if snapshot is not None:
-            actual = ownership_tree(root, target_head if integrated else 'HEAD')
+            actual = ownership_tree(root, revision, managed_bulk=managed_bulk)
             migration_paths = ()
             if interface_migration:
                 migration_paths = ('compose.yaml', 'Dockerfile')
@@ -623,7 +645,7 @@ def inspect(state, ready=False, *, verify_lock=True):
             if actual != expected:
                 raise ValueError('Template update changed project-owned/imported files')
             if not integrated:
-                verify_owned_worktree(root, expected, migration_paths)
+                verify_owned_worktree(root, expected, migration_paths, managed_bulk=managed_bulk)
         if conflicts or suspicious:
             paths = set(suspicious)
             if conflicts:
@@ -632,9 +654,7 @@ def inspect(state, ready=False, *, verify_lock=True):
         if pair != target:
             raise ValueError('Target metadata is missing. Inspect the partial render before taking further action. Do not render again.')
         if state.get('project_review_adoption', True):
-            reviewed_head = target_head if integrated else git(root, 'rev-parse', 'HEAD')
-            revision = reviewed_head if reviewed_head != state['base_commit'] else None
-            project_review_adoption(state, revision=revision, check_worktree=not integrated)
+            project_review_adoption(state, revision=package_revision, check_worktree=not integrated)
         if verify_lock and state.get('target_interface') == 3:
             verify_profile_lock(root, state['base_commit'], target_head if integrated else None)
         diff_check(root)
@@ -673,7 +693,8 @@ def main():
     legacy = commands.add_parser('legacy-base')
     legacy.add_argument('--project', required=True, type=Path)
     legacy.add_argument('--old-commit', required=True)
-    for name in ('inspect', 'review', 'refresh-profile-lock', 'preflight-project-review'):
+    for name in ('inspect', 'review', 'refresh-profile-lock',
+                 'preflight-project-review', 'preflight-bulk-template-update'):
         command = commands.add_parser(name)
         command.add_argument('--state', required=True, type=Path)
     args = parser.parse_args()
@@ -688,6 +709,8 @@ def main():
                 result = refresh_profile_lock(state)
             elif args.command == 'preflight-project-review':
                 result = {'project_review_adoption': project_review_adoption(state, before=True)}
+            elif args.command == 'preflight-bulk-template-update':
+                result = {'bulk_template_update_adoption': skill_adoption(state, BULK_TEMPLATE_UPDATE, before=True)}
             else:
                 result = inspect(state, ready=args.command == 'review')
         print(json.dumps(result, indent=2, sort_keys=True))

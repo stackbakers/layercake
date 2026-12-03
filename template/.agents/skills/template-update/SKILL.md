@@ -69,8 +69,9 @@ private. Never commit the state file to the project. Before rendering, save
 a copy of the installed checker outside the worktree for inspection, review
 and recovery until the new state has been verified.
 
-When adopting `$project-review` from a release that does not ship it, follow
-[First adoption of project review](#first-adoption-of-project-review) before rendering.
+When the target release first delivers `$project-review` or
+`$bulk-template-update` to this project, follow
+[First adoption of template skills](#first-adoption-of-template-skills) before rendering.
 
 ## 2. Render once on a separate branch
 
@@ -165,26 +166,29 @@ When adopting `$project-review` from a release that does not ship it, follow
    remaining host steps. Leave pushing, restarting or deploying to a separate
    request.
 
-## First adoption of project review
+## First adoption of template skills
 
-The saved checker from an older release classifies the new skill directory as
-project-owned. Preserve that checker and the original JSON state. After `plan`
-verifies both releases, extract the target checker's exact Git blob from the
-verified template source commit into a private directory outside the project.
+Check the verified target release for newly delivered skills. An older checker
+can classify a newly delivered skill directory as project-owned. Preserve that
+checker and the original JSON state. After `plan` verifies both releases,
+extract the target checker's exact Git blob from the verified template source
+commit into a private directory outside the project.
 
 ```sh
 git -C <verified-source-clone> show \
   '<target_commit>:template/.agents/skills/template-update/scripts/check-update.py' \
   > <private-directory>/target-check-update.py
 "$COPIER_PYTHON" <private-directory>/target-check-update.py \
-  preflight-project-review --state <private-directory>/update.json
+  preflight-bulk-template-update --state <private-directory>/update.json
 ```
 
-Run preflight before switching branches or rendering. It verifies the recorded
-releases again and reports a collision if a local skill or other entry already
-occupies `.agents/skills/project-review/`. Preserve the existing skill and stop
-on a collision. When preflight reports first adoption, render once as usual
-with the installed updater. Use the extracted target checker with the same
+Use `preflight-project-review` for `.agents/skills/project-review/` and
+`preflight-bulk-template-update` for `.agents/skills/bulk-template-update/`.
+Run the applicable preflight before switching branches or rendering. It verifies
+the recorded releases again and checks for local entries at the new skill path.
+Preserve the existing skill and stop on a collision. When preflight reports
+first adoption, render once as usual with the installed updater. Use the
+extracted target checker with the same
 state for `inspect` and `review` through integration. Its `review` verifies
 the new package's files and modes against the pinned target render before
 accepting the adopted skill. Keep the saved older checker available for the

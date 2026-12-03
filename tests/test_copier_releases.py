@@ -17,6 +17,9 @@ from copier import run_copy, Settings
 
 
 REPO = Path(__file__).resolve().parents[1]
+BULK_SKILL = Path('.agents/skills/bulk-template-update')
+UPDATE_SKILL = Path('.agents/skills/template-update')
+CHECKER = UPDATE_SKILL / 'scripts/check-update.py'
 spec = importlib.util.spec_from_file_location('template_release', REPO / 'tools/template-release.py')
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
@@ -62,7 +65,14 @@ class CopierReleaseTests(unittest.TestCase):
                 target = base / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text('fixture-local-data\n')
-        project = cls.source / 'template/infra/fixture'
+        # Exercise first adoption with the last shipped checker that treated the
+        # bulk skill as project-owned. Keep the two package versions independent.
+        source_template = cls.source / 'template'
+        shutil.rmtree(source_template / BULK_SKILL)
+        old_checker = subprocess.check_output(
+            ['git', 'show', f'v8.6.1:template/{CHECKER}'], cwd=REPO)
+        (source_template / CHECKER).write_bytes(old_checker)
+        project = source_template / 'infra/fixture'
         project.mkdir(parents=True, exist_ok=True)
         for name in ('update.txt', 'conflict.txt', 'deleted.txt', 'user-deleted.txt', 'keep.txt'):
             (project / name).write_text('release A\n')
@@ -74,6 +84,9 @@ class CopierReleaseTests(unittest.TestCase):
         commit(cls.source, 'Fixture release A')
         git(cls.source, 'tag', 'v1.0.0')
         cls.commit_a = git(cls.source, 'rev-parse', 'HEAD')
+        shutil.copytree(REPO / 'template' / BULK_SKILL, source_template / BULK_SKILL,
+                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        shutil.copyfile(REPO / 'template' / CHECKER, source_template / CHECKER)
         (project / 'update.txt').write_text('release B\n')
         (project / 'conflict.txt').write_text('template release B\n')
         (project / 'deleted.txt').unlink()
@@ -323,6 +336,81 @@ class CopierReleaseTests(unittest.TestCase):
         self.update(output)
         self.assertEqual(contents(output), before)
         self.assertEqual(git(output, 'status', '--porcelain'), '')
+
+    def test_bulk_skill_adoption_uses_verified_target_checker(self):
+        project = self.case / 'legacy'
+        self.generate(project)
+        self.assertFalse((project / BULK_SKILL).exists())
+        self.assertTrue((project / UPDATE_SKILL / 'SKILL.md').is_file())
+        saved = self.case / 'old-checker.py'
+        shutil.copyfile(project / CHECKER, saved)
+
+        def run_checker(checker, *args):
+            return subprocess.run([sys.executable, str(checker), *args], cwd=project,
+                                  text=True, capture_output=True, umask=0o022)
+
+        plan = run_checker(saved, 'plan', '--project', str(project), '--ref', 'v1.1.0')
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        state = json.loads(plan.stdout)
+        self.assertNotIn('bulk_template_update_adoption', state)
+        state_path = self.case / 'update.json'
+        state_path.write_text(json.dumps(state))
+        checker = self.case / 'verified-target-checker.py'
+        checker.write_text(git(self.source, 'show', f"{state['target_commit']}:template/{CHECKER}"))
+        preflight = run_checker(checker, 'preflight-bulk-template-update', '--state', str(state_path))
+        self.assertEqual(preflight.returncode, 0, preflight.stderr)
+        self.assertTrue(json.loads(preflight.stdout)['bulk_template_update_adoption'])
+
+        collision = project / BULK_SKILL / 'SKILL.md'
+        collision.parent.mkdir()
+        collision.write_text('Project-owned skill\n')
+        preflight = run_checker(checker, 'preflight-bulk-template-update', '--state', str(state_path))
+        self.assertIn('Project skill collision', preflight.stderr)
+        self.assertEqual(collision.read_text(), 'Project-owned skill\n')
+        shutil.rmtree(collision.parent)
+
+        git(project, 'switch', '-c', state['update_branch'], state['base_commit'])
+        update = subprocess.run(
+            [sys.executable, 'infra/template-update.py', '--ref', state['target_commit']],
+            cwd=project, text=True, capture_output=True, umask=0o022,
+        )
+        self.assertEqual(update.returncode, 0, update.stderr)
+
+        def review(active_checker):
+            return run_checker(active_checker, 'review', '--state', str(state_path))
+
+        git(project, 'add', '--', str(BULK_SKILL))
+        self.assertIn('project-owned', review(saved).stderr)
+        reviewed = review(checker)
+        self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+        skill = project / BULK_SKILL / 'SKILL.md'
+        original = skill.read_bytes()
+        skill.write_text('Unverified modification\n')
+        self.assertIn('verified package', review(checker).stderr)
+        skill.write_bytes(original)
+        commit(project, 'Adopt the verified bulk update skill')
+        state['integration_commit'] = git(project, 'rev-parse', 'HEAD')
+        state_path.write_text(json.dumps(state))
+        git(project, 'switch', state['target_branch'])
+        git(project, 'merge', '--ff-only', state['update_branch'])
+        reviewed = review(checker)
+        self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+        self.assertEqual(json.loads(reviewed.stdout)['phase'], 'integrated')
+
+        fresh = self.case / 'fresh'
+        self.generate(fresh, ref='v1.1.0')
+        for tree in (fresh, project):
+            self.assertTrue((tree / UPDATE_SKILL / 'SKILL.md').is_file())
+            self.assertTrue((tree / UPDATE_SKILL / 'scripts/check-update.py').is_file())
+            self.assertTrue((tree / BULK_SKILL / 'SKILL.md').is_file())
+            self.assertTrue((tree / BULK_SKILL / 'agents/openai.yaml').is_file())
+            helper = tree / BULK_SKILL / 'scripts/bulk-template-update.py'
+            result = subprocess.run([sys.executable, str(helper), '--', 'missing-repository'],
+                                    cwd=tree, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            row, = json.loads(result.stdout)
+            self.assertEqual(row['outcome'], 'blocked')
+        self.assert_same_tree(fresh / BULK_SKILL, project / BULK_SKILL)
 
     def test_two_releases_preserve_local_changes_and_local_deletion(self):
         output = self.case / 'project'
