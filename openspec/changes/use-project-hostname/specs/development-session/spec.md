@@ -8,7 +8,7 @@ Developers can use the same persistent environment from the terminal or editor.
 
 ### Requirement: Project hostname
 
-The development container SHALL default to the first 64 ASCII characters of the Copier project name and SHALL honor an explicit Compose hostname for the development service.
+The development container SHALL default to the first 64 ASCII characters of the Copier project name and SHALL honor an explicit Compose hostname for the development service. The template SHALL omit the default when the resolved workspace profile sets a host UTS namespace or shares the network namespace of a service or container.
 
 #### Scenario: Identify a project in tmux
 
@@ -24,3 +24,8 @@ The development container SHALL default to the first 64 ASCII characters of the 
 
 - **WHEN** the effective project or profile configuration specifies `hostname: buildbox` for the development service
 - **THEN** the running container reports `buildbox` as its hostname.
+
+#### Scenario: Shared container namespaces
+
+- **WHEN** the effective profile sets `uts: host`, `network_mode: service:<service>`, or `network_mode: container:<container>`
+- **THEN** the template supplies no hostname default.

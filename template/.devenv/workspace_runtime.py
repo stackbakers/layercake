@@ -332,9 +332,8 @@ def used_resources(models):
     return resources
 
 
-def dev_defaults(app, project):
+def dev_defaults(app):
     return {
-        "hostname": project[:64],
         "init": True,
         "working_dir": "/workspace",
         "environment": {"HOME": "/home/dev", "COMPOSE_PROJECT_NAME": "${COMPOSE_PROJECT_NAME}"},
@@ -501,9 +500,17 @@ def paths_and_metadata(app):
 
 def compose_inputs(app, stack, name, variant, settings, image, *, project):
     uid_args = settings["build"]["args"]
-    defaults = dev_defaults(app, project)
-    root = {"name": name, "services": {"dev": defaults}, "volumes": {"home": {}}}
+    defaults = dev_defaults(app)
     fragments, mounts = compose_contributions(stack, name, defaults["volumes"], app)
+    # These scalar settings use the last fragment that supplies them.
+    namespace = {}
+    for _, model, _ in fragments:
+        dev = model.get("services", {}).get("dev", {})
+        namespace.update({key: dev[key] for key in ("uts", "network_mode") if key in dev})
+    network_mode = namespace.get("network_mode") or ""
+    if namespace.get("uts") != "host" and not network_mode.startswith(("service:", "container:")):
+        defaults["hostname"] = project[:64]
+    root = {"name": name, "services": {"dev": defaults}, "volumes": {"home": {}}}
     services = {}
     system = app / ".devenv"
     services["base"] = {"build": stage(system, system / f"Dockerfile.{variant}", uid_args),

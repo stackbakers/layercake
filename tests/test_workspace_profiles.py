@@ -287,6 +287,43 @@ class WorkspaceProfileTests(unittest.TestCase):
                 self.assertEqual(model["name"], name)
                 self.assertEqual(model["services"]["dev"]["hostname"], expected)
 
+    def test_default_dev_hostname_respects_effective_compose_namespaces(self):
+        cases = (
+            ("host-uts", "uts: host", None),
+            ("service-network", "network_mode: service:namespace-owner", None),
+            ("container-network", "network_mode: container:namespace-owner", None),
+            ("interpolated-network", "network_mode: ${DEVENV_TEST_NETWORK_MODE:-container:namespace-owner}", None),
+            ("host-network", "network_mode: host", "maintenance"),
+            ("overridden-network", "network_mode: host", "maintenance"),
+            ("reset-network", "network_mode: !reset null", "maintenance"),
+            ("explicit-hostname", "uts: host\n    hostname: maintenance", "maintenance"),
+        )
+        for case, fields, expected in cases:
+            with self.subTest(case=case):
+                app = self.repo(case)
+                (app / ".copier-answers.yml").write_text("project_name: maintenance\n")
+                layers = []
+                if case in ("overridden-network", "reset-network"):
+                    (app / "layer.yaml").write_text(
+                        "services:\n  dev:\n    network_mode: container:namespace-owner\n"
+                    )
+                    layers.append({"id": "namespace", "contributes": {"compose": "layer.yaml"}})
+                manifest(app / "workspace.yaml", layers=layers, contributes={"compose": "compose.yaml"})
+                (app / "compose.yaml").write_text(
+                    f"services:\n  dev:\n    {fields}\n  namespace-owner:\n    image: scratch\n"
+                )
+
+                stack = runtime.update_workspace(app)
+                contexts = app / ".local" / runtime.CONTEXTS
+                with patch.dict(os.environ, DEVENV_DOCKER_SOCKET=""):
+                    model, _, _ = runtime.compose_model(app, stack, contexts, ["docker", "compose"])
+
+                dev = model["services"]["dev"]
+                if expected is None:
+                    self.assertNotIn("hostname", dev)
+                else:
+                    self.assertEqual(dev["hostname"], expected)
+
     def test_dynamic_short_binds_are_anchored_and_dollars_survive_one_pass(self):
         app = self.repo("workspace app")
         layer = self.repo("layer with $dollar")

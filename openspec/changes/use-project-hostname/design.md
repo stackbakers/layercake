@@ -10,7 +10,7 @@ Provide a recognizable hostname across entry points while preserving checkout-sp
 
 ## Decisions
 
-Pass the original project name into the shared Compose defaults alongside the scoped Compose identifier. Set `services.dev.hostname` in the initial defaults so profile and project Compose contributions can override it. Use the same defaults when validating profiles. Restrict the default hostname to the first 64 characters to fit the Linux hostname limit.
+Pass the original project name into the shared Compose defaults alongside the scoped Compose identifier. Set `services.dev.hostname` in the initial defaults so profile and project Compose contributions can override it. Use the same defaults when validating profiles. Restrict the default hostname to the first 64 characters to fit the Linux hostname limit. Omit the default when the resolved profile stack sets `uts: host` or shares a service or container network namespace. A host network alone still allows a private hostname.
 
 A tmux-only change would depend on the user's status format. Setting the hostname also serves shell prompts and the existing tmux host expansion.
 
