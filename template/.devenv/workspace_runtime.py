@@ -332,8 +332,9 @@ def used_resources(models):
     return resources
 
 
-def dev_defaults(app):
+def dev_defaults(app, project):
     return {
+        "hostname": project[:64],
         "init": True,
         "working_dir": "/workspace",
         "environment": {"HOME": "/home/dev", "COMPOSE_PROJECT_NAME": "${COMPOSE_PROJECT_NAME}"},
@@ -498,9 +499,9 @@ def paths_and_metadata(app):
     return project, variant
 
 
-def compose_inputs(app, stack, name, variant, settings, image):
+def compose_inputs(app, stack, name, variant, settings, image, *, project):
     uid_args = settings["build"]["args"]
-    defaults = dev_defaults(app)
+    defaults = dev_defaults(app, project)
     root = {"name": name, "services": {"dev": defaults}, "volumes": {"home": {}}}
     fragments, mounts = compose_contributions(stack, name, defaults["volumes"], app)
     services = {}
@@ -547,13 +548,14 @@ def team_settings():
 
 
 def validate_profile_compose(stack, app):
-    name, variant = ("workspace-check", "debian")
+    project, variant = ("workspace-check", "debian")
     if (app / ".copier-answers.yml").is_file():
-        name, variant = paths_and_metadata(app)
+        project, variant = paths_and_metadata(app)
     with tempfile.TemporaryDirectory(prefix="devenv-compose-check-") as temporary:
         contexts = Path(temporary)
-        models = compose_inputs(app, stack, name, variant, team_settings(), "workspace-check:validation")
-        with compose_files(["docker", "compose"], app, name, contexts, models) as args:
+        models = compose_inputs(app, stack, project, variant, team_settings(),
+                                "workspace-check:validation", project=project)
+        with compose_files(["docker", "compose"], app, project, contexts, models) as args:
             compose_config(args, "--quiet", app=app)
 
 
@@ -564,7 +566,7 @@ def compose_model(app, stack, contexts, command, *, team_commit=None):
     profile = hashlib.sha256(repr(stack.profiles[-1].identity).encode()).hexdigest()[:16]
     image = f"{name}:{team_commit}" if team_commit else f"{name}-dev:{profile}"
     settings = team_settings() if team_commit else prepare.host_settings(command[0])
-    models = compose_inputs(app, stack, name, variant, settings, image)
+    models = compose_inputs(app, stack, name, variant, settings, image, project=project)
     with compose_files(command, app, name, contexts, models) as args:
         result = compose_json(args, "--no-interpolate", "--no-env-resolution", app=app)
         if not team_commit:

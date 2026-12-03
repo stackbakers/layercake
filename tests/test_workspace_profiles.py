@@ -253,6 +253,40 @@ class WorkspaceProfileTests(unittest.TestCase):
         commit(app, "App accepts optional absence")
         runtime.project_release(app, str(self.root / "optional-only"))
 
+    def test_dev_hostname_uses_project_name_unless_compose_overrides_it(self):
+        cases = (
+            ("default", "maintenance", "maintenance"),
+            ("underscore", "maintenance_tools", "maintenance_tools"),
+            ("at-limit", "m" * 63 + "a", "m" * 63 + "a"),
+            ("over-limit", "m" * 63 + "ab", "m" * 63 + "a"),
+            ("project-override", "maintenance", "buildbox"),
+            ("profile-override", "maintenance", "buildbox"),
+        )
+        for case, project, expected in cases:
+            with self.subTest(case=case):
+                app = self.repo(case)
+                (app / ".copier-answers.yml").write_text(f"project_name: {project}\n")
+                if case == "project-override":
+                    manifest(app / "workspace.yaml", contributes={"compose": "compose.yaml"})
+                elif case == "profile-override":
+                    manifest(app / "workspace.yaml", layers=[
+                        {"id": "hostname", "contributes": {"compose": "compose.yaml"}},
+                    ])
+                else:
+                    manifest(app / "workspace.yaml")
+                if case.endswith("-override"):
+                    (app / "compose.yaml").write_text("services:\n  dev:\n    hostname: buildbox\n")
+
+                stack = runtime.update_workspace(app)
+                command = ["docker", "compose"]
+                contexts = app / ".local" / runtime.CONTEXTS
+                with patch.dict(os.environ, DEVENV_DOCKER_SOCKET=""):
+                    model, name, _ = runtime.compose_model(app, stack, contexts, command)
+
+                self.assertRegex(name, rf"^{project}-[a-f0-9]{{16}}$")
+                self.assertEqual(model["name"], name)
+                self.assertEqual(model["services"]["dev"]["hostname"], expected)
+
     def test_dynamic_short_binds_are_anchored_and_dollars_survive_one_pass(self):
         app = self.repo("workspace app")
         layer = self.repo("layer with $dollar")
