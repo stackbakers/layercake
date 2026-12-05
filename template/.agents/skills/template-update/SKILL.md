@@ -1,6 +1,6 @@
 ---
 name: template-update
-description: Update a generated project from its recorded Copier baseline to a verified template release with $template-update. Supports interrupted updates and separately requested legacy migrations. Use other workflows for image or package updates alone.
+description: Update a generated project from its recorded Copier baseline to a verified template release with $template-update. Supports interrupted updates, requested audits of a recorded release, and separately requested legacy migrations. Use other workflows for image or package updates alone.
 ---
 
 # Update a generated project
@@ -44,12 +44,14 @@ discard others' work. Resolve conflicts individually.
    or `master`. Verify explicit choices and clarify ambiguity. Record the
    original branch. Its metadata must match the main branch. Leave feature
    branch work on that branch.
-6. Without an explicit target, the checker selects the numerically latest
+6. For a requested audit of the recorded release, follow [Audit a recorded
+   release](#audit-a-recorded-release) with the recorded tag. Otherwise, without
+   an explicit target, the checker selects the numerically latest
    stable `vMAJOR.MINOR.PATCH`, including across major versions. Report
    source, baseline and target with full commits before writing. If the
-   source commits match, report that the project is current. For an interface
-   change, compare `source_interface` with `target_interface` and read the
-   applicable migration instructions.
+   source commits match, report that the recorded release is current and stop.
+   For an interface change, compare `source_interface` with `target_interface`
+   and read the applicable migration instructions.
 
 Resolve the checker path relative to this skill. For example:
 
@@ -132,19 +134,23 @@ When the target release first delivers `$project-review` or
    only Git's `leftover conflict marker` diagnostic, which can flag RST
    underlines. All other diff errors still block integration. Leave the main
    branch at the base commit while resolving conflicts. Preserve solutions
-   and local approvals. Stage reviewed paths individually with `git add`.
+   and local approvals.
 2. Read the entire diff against `base_commit`, including staged, untracked and
-   deleted files. Select project checks from the README, AGENTS.md,
-   `project.mk` and changed components. State them before running them.
+   deleted files. Complete the [managed content review](#review-managed-content)
+   or the review for a [recorded-release correction](#audit-a-recorded-release).
+   Stage reviewed paths individually with `git add`. Select project checks
+   from the README, AGENTS.md, `project.mk` and changed components. State them
+   before running them.
    For example, check Compose configuration after a Compose change and run
    relevant application tests. Derivative projects may use other tests than
    the template. Obtain applicable approval for privileged host/runtime checks.
    Report missing checks, existing failures and new failures separately.
    A required check that cannot run blocks integration.
 3. After a failing check, stay on the update branch. Fix the issue within scope
-   or report the blocker. Rerun affected checks after edits and record the
-   associated diff or HEAD. The checker reviews Git state and metadata. Project
-   checks and authorization to integrate remain separate responsibilities.
+   or report the blocker. Repeat affected content reviews and checks after edits
+   and record the associated diff or HEAD. The checker reviews Git state and
+   metadata. Project checks and authorization to integrate remain separate
+   responsibilities.
 4. After conflicts are resolved and required checks pass, create an English
    Conventional Commit such as `chore(template): update to v1.1.0`. Run the
    hooks. If a hook changes files or the commit fails, stop and recheck the diff
@@ -165,6 +171,61 @@ When the target release first delivers `$project-review` or
    Report release, source commit, target branch, integration commit, checks and
    remaining host steps. Leave pushing, restarting or deploying to a separate
    request.
+
+## Review managed content
+
+Verify both source tags against the recorded full commits in a private source
+clone. Use the pinned Copier version to render those exact commits into separate
+temporary directories with `copier.run_copy`, `defaults=True`, `unsafe=False`
+and the corresponding non-metadata answers from `base_commit` and the candidate.
+Keep the safe rendering settings from section 1. Apply each release's template
+exclusions and the starting updater's ownership exclusions to determine managed
+paths. Use the starting project tree and the recorded first-adoption or migration
+decisions to resolve ownership. Keep temporary renders and answers private.
+
+Compare the old render, target render, starting project tree and candidate.
+Review every upstream-changed managed path, even if absent from the candidate
+diff. Include additions, removals, renames, file types and modes. Also review
+other managed changes made by the candidate. Use `base_commit` for the starting
+project, including when the update was interrupted.
+
+Apply the target semantics where the starting project matches the old render in
+meaning. Equivalent translations and rewordings can be replaced by upstream
+wording. Compare the scope, conditions and effects of instructions, including
+approval wording. Preserve deliberate project policies and existing grants
+supported by project evidence. For example, a confirmed German response default
+can remain alongside updated upstream approval wording. A translation of an
+inherited rule carries the same policy as the old render. If evidence leaves a
+material difference unresolved, ask before changing it or integrating. Keep
+project-owned and imported files protected as specified by the workflow.
+
+Record the reviewed paths, evidence of target adoption and genuine retained
+differences with their reasons in the external state. Bind the review to the
+candidate diff or commit, and report retained differences and any blockers.
+
+## Audit a recorded release
+
+For an explicit audit, run the read-only `plan` with `--ref` set to the tag
+recorded on main, even if a newer release exists. Verify `already_current` and
+use the reviewed main commit as the project snapshot. Render the verified
+recorded release outside the worktree and compare all managed content with the
+snapshot. Recover the previous baseline and the project tree immediately before
+the update from the update record or Git history when available. Verify the
+historical tag and full source commit before rendering it. Include managed paths
+removed by the recorded release when the historical baseline is available. If
+the previous baseline cannot be verified, report that limit. Use the same
+semantic criteria to assess differences, and ask about material discrepancies
+whose origin or intended policy remains unclear.
+
+Report findings from the read-only audit. For an authorized correction, verify
+the plan and a clean, unchanged base before creating its separate update branch.
+Edit only justified managed paths and record the review against the pinned
+render and audited snapshot. Verify `.copier-answers.yml` is byte-for-byte
+unchanged from `base_commit` before and after integration. Skip section 2 and
+use section 3 for conflict and ownership checks, project checks, commit review
+and verified fast-forward integration. Use the same-release plan as the review
+state and record the correction commit as `integration_commit`. This workflow
+requires no `copier update` or lock refresh.
 
 ## First adoption of template skills
 
@@ -206,7 +267,7 @@ changes intact. Do not select a new release, create a second branch or repeat
 | --- | --- |
 | Conflicts, HEAD still at base commit | Preserve resolutions on the recorded update branch. Resolve outstanding conflicts, then return to section 3. |
 | Check failed before commit | Repair the current changes and repeat affected checks. |
-| Update commit exists | Verify ancestry, all intermediate commits and diffs, and clean status. Bind checks to that commit, then check integration. |
+| Update commit exists | Verify ancestry, all intermediate commits and diffs, and clean status. Bind the managed content review and checks to that commit, then check integration. |
 | Copier succeeded, profile resolution failed | On the recorded update branch check target metadata, exit code and output. Restore access to the shared sources, run `refresh-profile-lock --state …` using the saved checker, then continue review and project checks. |
 | Copier failed, metadata still at baseline or render partial | Inspect state and diagnostics. Missing target metadata blocks review. Continue only with demonstrably complete changes. |
 | Main branch changed | Stop and preserve the update branch and its resolutions. Report both states. Agree on a new plan and repeat checks before integrating with the changed branch. Avoid an automatic rebase, reset or second render. |
