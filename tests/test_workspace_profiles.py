@@ -19,6 +19,7 @@ from .test_copier_releases import REPO, commit as commit_tree, git
 
 RUNTIME = REPO / "template/.devenv"
 sys.path.insert(0, str(RUNTIME))
+import ssh_agent
 import workspace_profiles as profiles
 import workspace_runtime as runtime
 sys.path.pop(0)
@@ -38,6 +39,21 @@ class WorkspaceProfileTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.sources = profiles.GitSources(self.root / "objects", self.root / "exports")
+
+    def test_team_model_excludes_host_ssh_agent_settings(self):
+        app = self.repo("team")
+        (app / ".copier-answers.yml").write_text("project_name: team\n")
+        manifest(app / "workspace.yaml")
+        stack = runtime.update_workspace(app)
+        relay_root = self.root / "unused-runtime"
+        relay_root.mkdir(mode=0o700)
+        with patch.dict(os.environ, DEVENV_SSH_AGENT_RUNTIME_DIR=str(relay_root), SSH_AUTH_SOCK="/agent.sock"):
+            model, _, _ = runtime.compose_model(app, stack, app / ".local" / runtime.CONTEXTS,
+                                                ["docker", "compose"], team_commit="fixture")
+        dev = model["services"]["dev"]
+        self.assertNotIn("SSH_AUTH_SOCK", dev["environment"])
+        self.assertNotIn(str(ssh_agent.MOUNT), [mount["target"] for mount in dev["volumes"]])
+        self.assertEqual(list(relay_root.iterdir()), [])
 
     def test_session_skips_build_only_when_all_runtime_services_are_running(self):
         config = {"services": {"dev": {}, "base": {"profiles": [runtime.BUILD_PROFILE]}}}

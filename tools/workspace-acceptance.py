@@ -183,6 +183,10 @@ class Fixtures:
     def down(path):
         if (path / ".local/compose.json").is_file():
             try:
+                make(path, "down")
+            except RuntimeError as error:
+                print(error, file=sys.stderr)
+            try:
                 compose(path, "down", "--volumes", "--remove-orphans")
             except RuntimeError as error:
                 print(error, file=sys.stderr)
@@ -318,6 +322,63 @@ def sessions(app, mux, shell):
             current = dev(app, *identity)
             check(bool(current) and (previous is None or current == previous), f"Reattaching to {mux} switched sessions")
             previous = current
+
+
+@contextmanager
+def reconnect_agent(directory, name):
+    agent, key = directory / f"{name}.sock", directory / name
+    command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)
+    process = subprocess.Popen(["ssh-agent", "-D", "-a", str(agent)], env=ENV,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        wait(agent.is_socket, f"Test SSH agent {name} is not listening")
+        command("ssh-add", key, env={**ENV, "SSH_AUTH_SOCK": str(agent)})
+        public = key.with_suffix(".pub")
+        yield str(agent), command("ssh-keygen", "-lf", public).split()[1], public.read_text().strip()
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+
+
+def tmux_agent_reconnect(app):
+    def identity():
+        container = compose(app, "ps", "-q", "dev")
+        started = command("docker", "inspect", "--format", "{{.State.StartedAt}}", container)
+        tmux = dev(app, "tmux", "display-message", "-t", "dev", "-p", "#{session_id}:#{pane_id}:#{pane_pid}")
+        shell, endpoint = dev(app, "cat", "/tmp/acceptance-agent-pane").splitlines()
+        check(container and started and re.fullmatch(r"\$\d+:%\d+:\d+", tmux), "Missing tmux or container identity")
+        check(shell == tmux.rsplit(":", 1)[-1], "The SSH signing check did not run in the tmux pane shell")
+        check(endpoint == "/run/devenv-ssh-agent/agent.sock", "The pane did not inherit the stable socket")
+        return container, started, tmux, shell, endpoint
+
+    def verify(output, label, fingerprint, public, old=None):
+        key = f"/tmp/acceptance-agent-{label}.pub"
+        dev(app, "sh", "-ec", 'printf "%s\\n" "$1" > "$2"', "sh", public, key)
+        actions = ["listed=$(ssh-add -l)", f"printf '%s\\n' \"$listed\" | grep -Fq -- {shlex.quote(fingerprint)}"]
+        if old is not None:
+            actions.append(f"! printf '%s\\n' \"$listed\" | grep -Fq -- {shlex.quote(old)}")
+        actions.extend([f"ssh-add -T {key}",
+                        'printf "%s\\n%s\\n" "$$" "$SSH_AUTH_SOCK" > /tmp/acceptance-agent-pane',
+                        f"printf 'ACCEPTANCE-SIGNED-%s\\n' {label}"])
+        output(f"ACCEPTANCE-SIGNED-{label}".encode(), (" && ".join(actions) + "\n").encode())
+        return identity()
+
+    keys = {"ACCEPTANCE_SESSION": "mux", "ACCEPTANCE_DETACH": "\x02d"}
+    # The relay runs in the runner's namespace. The test agents need no daemon mount.
+    with tempfile.TemporaryDirectory(prefix="wa-keys-", dir="/tmp") as temporary:
+        directory = Path(temporary)
+        with reconnect_agent(directory, "A") as (socket_a, fingerprint_a, public_a):
+            with attached(app, {**keys, "SSH_AUTH_SOCK": socket_a}) as output:
+                before = verify(output, "A", fingerprint_a, public_a)
+        with reconnect_agent(directory, "B") as (socket_b, fingerprint_b, public_b):
+            check(socket_a != socket_b and fingerprint_a != fingerprint_b, "The reconnect fixtures share an agent")
+            with attached(app, {**keys, "SSH_AUTH_SOCK": socket_b}) as output:
+                check(verify(output, "B", fingerprint_b, public_b, old=fingerprint_a) == before,
+                      "The reconnect changed the container, tmux session, pane, shell or agent environment")
+            with attached(app, keys) as output:
+                check(verify(output, "retained", fingerprint_b, public_b, old=fingerprint_a) == before,
+                      "Agentless reattachment changed the selected agent or workspace")
+    note("Verified tmux reconnect and signing in the original pane with a replacement SSH agent")
 
 
 @contextmanager
@@ -653,6 +714,8 @@ def lifecycle(fixture, host, agent_env, fingerprint):
     check(dev(anna, "cat", "/app-bind/marker") == "team-head", "Missing dynamic PWD bind mount")
     check(dev(anna, "printenv", "ACCEPTANCE_LITERAL") == literal, "Compose interpolated the value twice")
     make(ben, "up")
+    dev(ben, "sh", "-ec", 'test -z "${DISPLAY:-}" && '
+        'test "$SSH_AUTH_SOCK" = /run/devenv-ssh-agent/agent.sock && ! ssh-add -l')
     check(compose(anna, "exec", "-T", "aux", "cat", "/built-from", "/live/index.html") ==
           "aux-absolute\nanna-dynamic-service", "Additional service is missing its absolute build context or bind mount")
     check(compose(ben, "exec", "-T", "aux", "cat", "/built-from", "/live/index.html") ==
@@ -701,6 +764,7 @@ def lifecycle(fixture, host, agent_env, fingerprint):
     expect_service(host, reset_ports[0], "anna-dynamic-service")
     expect_service(host, reset_ports[1], "team-service")
     note("Started organization mounts and two concurrently published team services")
+    tmux_agent_reconnect(anna)
     sessions(anna, "tmux", "/bin/bash")
     note("Verified organization and team services, parallel checkouts, separate homes and Bash/tmux")
 
@@ -733,7 +797,8 @@ def lifecycle(fixture, host, agent_env, fingerprint):
         check(fingerprint in dev(anna, "ssh-add", "-l"), "SSH test key is missing from the container agent")
         check("dimensions:" in dev(anna, "xdpyinfo"), "Cannot reach Xvfb using Xauthority in the container")
     make(anna, "up")
-    dev(anna, "sh", "-ec", 'test -z "${DISPLAY:-}" && test -z "${SSH_AUTH_SOCK:-}"')
+    dev(anna, "sh", "-ec", 'test -z "${DISPLAY:-}"')
+    check(fingerprint in dev(anna, "ssh-add", "-l"), "Agentless startup discarded the active agent")
     dev(anna, "sh", "-ec", 'test -f .agents/skills/template-update/SKILL.md && '
         'python3 .agents/skills/template-update/scripts/check-update.py --help >/dev/null && '
         'test -f .agents/skills/provision-vm/SKILL.md && '
@@ -987,7 +1052,14 @@ def main():
     if base.is_relative_to(ROOT):
         raise RuntimeError("ACCEPTANCE_TMPDIR must be outside the template checkout")
     host = os.environ.get("ACCEPTANCE_DOCKER_HOST", "127.0.0.1")
-    with tempfile.TemporaryDirectory(prefix="wa-", dir=base) as temporary, ExitStack() as cleanup:
+    agent_base = Path(os.environ.get("DEVENV_SSH_AGENT_RUNTIME_DIR") or base)
+    with (tempfile.TemporaryDirectory(prefix="wa-", dir=base) as temporary,
+          tempfile.TemporaryDirectory(prefix="wa-relays-", dir=agent_base) as agents,
+          ExitStack() as cleanup):
+        relay_root = Path(agents)
+        ENV["DEVENV_SSH_AGENT_RUNTIME_DIR"] = agents
+        cleanup.callback(wait, lambda: not list(relay_root.glob("*/socket/agent.sock")),
+                         "Workspace fixture SSH agent relays did not retire")
         fixture = Fixtures(Path(temporary), cleanup)
         if sys.argv[1:] == ["--vms"]:
             vm_acceptance(fixture)

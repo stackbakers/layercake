@@ -9,7 +9,9 @@ endif
 override SCOPE := $(value SCOPE)
 override LAYER := $(value LAYER)
 override OUT := $(value OUT)
-export SCOPE LAYER OUT
+override SSH_AUTH_SOCK := $(value SSH_AUTH_SOCK)
+override DEVENV_SSH_AGENT_RUNTIME_DIR := $(value DEVENV_SSH_AGENT_RUNTIME_DIR)
+export SCOPE LAYER OUT SSH_AUTH_SOCK DEVENV_SSH_AGENT_RUNTIME_DIR
 
 .PHONY: tmux mux shell editor up prepare build rebuild config stop down update release
 editor: up
@@ -25,17 +27,7 @@ prepare:
 	python3 .devenv/prepare.py prepare $(COMPOSE)
 up build rebuild config:
 	python3 .devenv/prepare.py $@ $(COMPOSE)
-ifeq ($(wildcard workspace.yaml),)
-tmux mux shell: up
-endif
 tmux mux shell:
 	python3 .devenv/prepare.py $@ $(COMPOSE)
-ifneq ($(wildcard workspace.yaml),)
-stop down:
-	python3 .devenv/prepare.py $@ $(COMPOSE)
-else
-stop down:
-	$(COMPOSE) $@
-endif
-update release:
+stop down update release:
 	python3 .devenv/prepare.py $@ $(COMPOSE)

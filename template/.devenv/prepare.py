@@ -124,16 +124,42 @@ def running_bind_mounts(compose):
             for mount in json.loads(line) if mount["Type"] == "bind"]
 
 
-def host_settings(docker="docker"):
+def ssh_relay(checkout, *, create=True):
+    # The installed editor shell uses this file without the host runtime modules.
+    from ssh_agent import Relay
+
+    try:
+        return Relay.for_checkout(checkout, create=create)
+    except (OSError, ValueError) as error:
+        print(f"devenv: Cannot prepare SSH agent forwarding: {error}", file=sys.stderr)
+        return None
+
+
+def update_ssh_agent(checkout, *, clear=False):
+    relay = ssh_relay(checkout, create=False)
+    if relay is not None:
+        try:
+            if clear:
+                relay.clear()
+            else:
+                relay.refresh(os.environ.get("SSH_AUTH_SOCK"))
+        except (OSError, ValueError) as error:
+            operation = "clear" if clear else "refresh"
+            print(f"devenv: Cannot {operation} SSH agent forwarding: {error}", file=sys.stderr)
+
+
+def host_settings(docker="docker", *, checkout=None):
+    from ssh_agent import MOUNT, SOCKET
+
     uid, gid = os.getuid(), os.getgid()
     args = {"DEV_UID": str(uid), "DEV_GID": str(gid)}
     env = {}
     volumes = []
     dev = {"build": {"args": args}, "environment": env, "volumes": volumes}
-    agent = socket_path(os.environ.get("SSH_AUTH_SOCK"))
-    if agent:
-        volumes.append(bind(agent, "/run/host-ssh-agent"))
-        env["SSH_AUTH_SOCK"] = "/run/host-ssh-agent"
+    relay = ssh_relay(checkout or Path.cwd())
+    if relay is not None:
+        volumes.append(bind(relay.sockets, str(MOUNT)))
+        env["SSH_AUTH_SOCK"] = str(MOUNT / SOCKET)
 
     display = os.environ.get("DISPLAY", "")
     desktop = desktop_display(display)
@@ -181,7 +207,7 @@ def prepare(local, docker="docker"):
     atomic_write(local / "compose.json", (json.dumps(override, indent=2) + "\n").encode())
 
 
-def start(compose):
+def start(compose, *, interactive=False):
     # The nested mount needs a directory in the host workspace.
     legacy = Path(".local/desktop")
     if legacy.is_symlink():
@@ -192,7 +218,8 @@ def start(compose):
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if inspect.returncode:
         subprocess.run([*compose, "build", "dev"], check=True)
-    subprocess.run([*compose, "up", "-d", "--no-build", "--pull", "never", "dev"], check=True)
+    options = ["--no-recreate"] if interactive else []
+    subprocess.run([*compose, "up", "-d", "--no-build", "--pull", "never", *options, "dev"], check=True)
     cleanup_x11(compose)
 
 
@@ -291,9 +318,6 @@ def run(action, compose):
     if os.getuid() == 0:
         raise ValueError("Run as a regular development user")
     os.umask(0o077)
-    if action in ("tmux", "shell") and compose:
-        session(action, compose)
-        return
     local = Path(".local")
     if local.is_symlink():
         raise ValueError(".local cannot be a symlink")
@@ -304,17 +328,25 @@ def run(action, compose):
         "config": ["config", "--quiet"],
     }
     prepare_only = action == "prepare"
-    if not prepare_only and (action not in ("up", *commands) or not compose):
+    interactive = action in ("tmux", "mux", "shell")
+    if not prepare_only and (not compose or not (interactive or action in ("up", "stop", "down", *commands))):
         raise ValueError("Invalid invocation for Compose preparation")
     # Keep the lock file in place so all invocations lock the same inode.
     flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
     with os.fdopen(os.open(local / "compose.lock", flags, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        prepare(local, compose[0] if compose else "docker")
-        if action == "up":
-            start(compose)
-        elif not prepare_only:
-            subprocess.run([*compose, *commands[action]], check=True)
+        if action in ("stop", "down"):
+            subprocess.run([*compose, action], check=True)
+            update_ssh_agent(Path.cwd(), clear=True)
+        else:
+            prepare(local, compose[0] if compose else "docker")
+            if interactive or action == "up":
+                start(compose, interactive=interactive)
+                update_ssh_agent(Path.cwd())
+            elif not prepare_only:
+                subprocess.run([*compose, *commands[action]], check=True)
+    if interactive:
+        session(action, compose)
 
 
 if __name__ == "__main__":

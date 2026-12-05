@@ -597,7 +597,7 @@ def compose_model(app, stack, contexts, command, *, team_commit=None, runtime_pa
     name = f"{project}-team" if team_commit else f"{project}-{checkout}"
     profile = hashlib.sha256(repr(stack.profiles[-1].identity).encode()).hexdigest()[:16]
     image = f"{name}:{team_commit}" if team_commit else f"{name}-dev:{profile}"
-    settings = team_settings() if team_commit else prepare.host_settings(command[0])
+    settings = team_settings() if team_commit else prepare.host_settings(command[0], checkout=app)
     # A probe value records whether native merges kept the default, even
     # when the explicit hostname is exactly the Copier project name.
     hostname_probe = f"devenv-hostname-{os.urandom(16).hex()}"
@@ -851,6 +851,7 @@ def run(action, compose):
         }
         if interactive or action == "up":
             start(compose, model, session=interactive, sandbox=sandbox)
+            prepare.update_ssh_agent(app)
         elif action == "config":
             compose_config(compose, "--quiet", app=app)
         elif action in actions:
@@ -859,5 +860,7 @@ def run(action, compose):
                 remove_inactive(effective["name"], effective["services"], docker=compose[0],
                                 remove=action == "down")
             subprocess.run([*compose, *actions[action]], check=True)
+            if action in ("stop", "down"):
+                prepare.update_ssh_agent(app, clear=True)
     if interactive:
         prepare.session(action, compose, model["services"]["dev"]["environment"]["DEVENV_MULTIPLEXER"])

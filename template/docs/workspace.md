@@ -99,7 +99,10 @@ Both commands use the manifest and lock from the app's committed `HEAD`. Local p
 
 ## Host integrations
 
-- **SSH.** A local socket in `SSH_AUTH_SOCK` forwards the agent. Use `ssh-add -l` in the workspace to list available identities. To forward SSH during an image build, use Compose `build.ssh: [default]` together with a BuildKit SSH mount in the Dockerfile.
+- **SSH.** Workspace startup and terminal or editor entry accept the host socket in `SSH_AUTH_SOCK`. For example, reconnect with `ssh -A -t dev-host 'cd prj/myproject && make mux'`. The checkout shares the most recently accepted reachable agent across its running panes. Entry without a reachable agent preserves the previous selection. Use `ssh-add -l` in an existing pane to list identities.
+  - For a nested runner, set `DEVENV_SSH_AGENT_RUNTIME_DIR` to an existing absolute directory outside the checkout that the runner and Docker daemon see at the same path. Use the same setting for all commands in that checkout. By default the relay uses a private checkout directory under `/tmp`.
+  - After adopting this mount layout, schedule a one-time `make down` followed by `make up` for existing containers. The recreation ends their current sessions.
+  - To forward SSH during an image build, use Compose `build.ssh: [default]` together with a BuildKit SSH mount in the Dockerfile.
 - **X11 and XWayland.** A local display requires `DISPLAY`, its socket and `xauth`. The workspace forwards the matching Xauthority cookie. For `ssh -X` on Linux, a Compose contribution with `network_mode: host` allows `make mux` and `make shell` to use the current SSH display and cookie per session. The editor uses the local desktop display.
 - **Secrets.** Supply runtime tokens in the ignored `secrets.env`. Use [secrets.env.example](../secrets.env.example) as the starting point.
 - **Docker and KVM.** Startup mounts the local Docker socket and `/dev/kvm` when available and forwards their group IDs. Processes with socket access can control the host daemon. Set `DEVENV_DOCKER_SOCKET` to select another socket or explicitly set it to an empty value to disable forwarding.

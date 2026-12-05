@@ -22,6 +22,9 @@ spec = importlib.util.spec_from_file_location(
 prepare = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prepare)
 runtime = Path(spec.origin).parent
+sys.path.insert(0, str(runtime))
+from ssh_agent import MOUNT, SOCKET, Relay
+sys.path.pop(0)
 
 
 @unittest.skipIf(os.getuid() == 0, "Host preparation requires a non-root user")
@@ -55,23 +58,28 @@ class DesktopPreparationTests(unittest.TestCase):
             ):
                 self.assertEqual(prepare.x11_cookie(":0"), b"ffff fixture\n")
 
-    def test_prepare_mounts_available_ssh_agent_automatically(self):
+    def test_prepare_keeps_the_ssh_agent_mount_stable_without_activating_a_relay(self):
         with tempfile.TemporaryDirectory() as temporary, socket.socket(socket.AF_UNIX) as agent:
-            local = Path(temporary)
-            agent_path = local / "agent.sock"
+            parent = Path(temporary)
+            project = parent / ("much-longer-checkout-" * 10)
+            project.mkdir()
+            agent_path = parent / "fixture.sock"
             agent.bind(str(agent_path))
             agent.listen()
-            with patch.dict(os.environ, {"SSH_AUTH_SOCK": str(agent_path), "DEVENV_DOCKER_SOCKET": ""}, clear=True):
-                prepare.prepare(local)
-                dev = json.loads((local / "compose.json").read_text())["services"]["dev"]
-                self.assertEqual(dev["environment"], {"SSH_AUTH_SOCK": "/run/host-ssh-agent"})
-                self.assertEqual(dev["volumes"], [prepare.bind(agent_path, "/run/host-ssh-agent")])
-
-            with patch.dict(os.environ, {"SSH_AUTH_SOCK": str(local / "missing.sock"), "DEVENV_DOCKER_SOCKET": ""}, clear=True):
-                prepare.prepare(local)
-                dev = json.loads((local / "compose.json").read_text())["services"]["dev"]
-                self.assertEqual(dev["environment"], {})
-                self.assertEqual(dev["volumes"], [])
+            with (patch.dict(os.environ, {"DEVENV_DOCKER_SOCKET": "", "DEVENV_SSH_AGENT_RUNTIME_DIR": str(parent)},
+                             clear=True), patch.object(Path, "cwd", return_value=project)):
+                relay = Relay.for_checkout(project)
+                self.assertEqual(relay.directory.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(relay.sockets.stat().st_mode & 0o777, 0o700)
+                self.assertLess(len(os.fsencode(relay.listener)), 108)
+                for agent in ("", agent_path, parent / "missing.sock"):
+                    with patch.dict(os.environ, SSH_AUTH_SOCK=str(agent)):
+                        prepare.prepare(project)
+                    dev = json.loads((project / "compose.json").read_text())["services"]["dev"]
+                    self.assertEqual(dev["environment"], {"SSH_AUTH_SOCK": str(MOUNT / SOCKET)})
+                    self.assertEqual(dev["volumes"], [prepare.bind(relay.sockets, str(MOUNT))])
+                self.assertEqual(list(relay.directory.iterdir()), [relay.sockets])
+                self.assertEqual(list(relay.sockets.iterdir()), [])
 
     def test_standard_runtime_maps_socket_and_kvm_with_supplementary_groups(self):
         with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as sock:
@@ -206,8 +214,9 @@ class DesktopPreparationTests(unittest.TestCase):
             override = project / ".local/compose.json"
             run(compose, "tmux", TERM="unknown-client", DEVENV_TERM="", COLORTERM="truecolor")
             before = override.read_bytes()
-            self.assertEqual(json.loads(before)["services"]["dev"]["environment"], {})
-            self.assertEqual(json.loads(before)["services"]["dev"]["volumes"], [])
+            dev = json.loads(before)["services"]["dev"]
+            self.assertEqual(dev["environment"], {"SSH_AUTH_SOCK": str(MOUNT / SOCKET)})
+            self.assertEqual([mount["target"] for mount in dev["volumes"]], [str(MOUNT)])
             paths = [f"/run/devenv-ssh-x11/Xauthority-{os.getuid()}-{number}"
                      for number in (10, 11)]
             first, second = (project / Path(path).name for path in paths)
@@ -377,7 +386,7 @@ class DesktopPreparationTests(unittest.TestCase):
                         self.assertTrue(legacy_cookie.is_file())
                         self.assertTrue(cookie.is_file())
                         dev = json.loads(override.read_text())["services"]["dev"]
-                        self.assertEqual(dev["volumes"], [])
+                        self.assertEqual([mount["target"] for mount in dev["volumes"]], [str(MOUNT)])
                         self.assertNotIn("XAUTHORITY", dev["environment"])
 
                         for mounted in (legacy_desktop, credentials, None):
