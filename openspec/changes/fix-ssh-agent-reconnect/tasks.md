@@ -20,5 +20,5 @@
 
 ## Verification
 
-- `make check` passed from a daemon-visible checkout snapshot with Git history and tags. The suite ran 186 tests with four opt-in toolchain Docker tests skipped. Coverage includes same-path socket replacement, legacy `up` prerequisites and target-specific Compose and environment settings, and project defaults for unset SSH path variables.
+- `make check` passed from a daemon-visible checkout snapshot with Git history and tags. The suite ran 187 tests with four opt-in toolchain Docker tests skipped. Coverage includes double-slash runtime paths inside the checkout, same-path socket replacement, legacy `up` prerequisites and target-specific Compose and environment settings, and project defaults for unset SSH path variables.
 - `make acceptance` passed. The reconnect fixture signed with the replacement agent in the original tmux pane and matched the container ID, container start time, session ID, pane ID, shell PID and socket environment. The fresh headless check reported OpenSSH status 2. Agent retention, X11, editor and Screen checks passed. Fixture teardown verified that the relay sockets retired, and Docker removed the acceptance volume.

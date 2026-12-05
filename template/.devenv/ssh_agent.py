@@ -112,6 +112,9 @@ class Relay:
         parent = Path(os.environ.get("DEVENV_SSH_AGENT_RUNTIME_DIR") or "/tmp")
         if not parent.is_absolute() or ".." in parent.parts:
             raise ValueError("DEVENV_SSH_AGENT_RUNTIME_DIR must be an absolute path without '..'")
+        # Linux treats two leading slashes as the same root as a single slash.
+        if parent.anchor == "//":
+            parent = Path("/", *parent.parts[1:])
         if parent.is_relative_to(checkout):
             raise ValueError("The SSH agent runtime directory must be outside the checkout")
         for directory in (*reversed(parent.parents), parent):

@@ -134,6 +134,16 @@ class SSHAgentTests(unittest.TestCase):
             self.relay.sockets.unlink()
             self.relay.sockets.mkdir(mode=0o700)
 
+    def test_runtime_directory_rejects_double_slash_paths_inside_checkout(self):
+        child = self.project / "runtime"
+        child.mkdir()
+        for path in (self.project, child):
+            with (self.subTest(path=path), patch.dict(os.environ, DEVENV_SSH_AGENT_RUNTIME_DIR=f"/{path}"),
+                  self.assertRaisesRegex(ValueError, "The SSH agent runtime directory must be outside the checkout")):
+                Relay.for_checkout(self.project)
+        self.assertEqual(list(self.project.iterdir()), [child])
+        self.assertEqual(list(child.iterdir()), [])
+
     def test_switch_keeps_streams_open_and_forwards_concurrent_binary_traffic(self):
         long_parent = self.root / ("long-runtime" * 10)
         long_parent.mkdir(mode=0o700)
