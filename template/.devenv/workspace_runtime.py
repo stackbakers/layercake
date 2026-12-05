@@ -782,7 +782,7 @@ def start(compose, config, *, session=False, sandbox=None):
     prepare.cleanup_x11(compose)
 
 
-def run(action, compose):
+def run(action, compose, *, session_start=False):
     if os.getuid() == 0:
         raise ValueError("Run as a regular development user")
     os.umask(0o077)
@@ -850,7 +850,7 @@ def run(action, compose):
             "down": ["down"],
         }
         if interactive or action == "up":
-            start(compose, model, session=interactive, sandbox=sandbox)
+            start(compose, model, session=interactive or session_start, sandbox=sandbox)
             prepare.update_ssh_agent(app)
         elif action == "config":
             compose_config(compose, "--quiet", app=app)

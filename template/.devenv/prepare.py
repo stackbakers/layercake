@@ -314,10 +314,13 @@ def session(action, compose, mux="tmux"):
     os.execvp(compose[0], [*compose, "exec", *options, "dev", *command])
 
 
-def run(action, compose):
+def run(action, compose, *, session_start=False):
     if os.getuid() == 0:
         raise ValueError("Run as a regular development user")
     os.umask(0o077)
+    if action in ("tmux", "mux", "shell") and compose:
+        session(action, compose)
+        return
     local = Path(".local")
     if local.is_symlink():
         raise ValueError(".local cannot be a symlink")
@@ -328,8 +331,7 @@ def run(action, compose):
         "config": ["config", "--quiet"],
     }
     prepare_only = action == "prepare"
-    interactive = action in ("tmux", "mux", "shell")
-    if not prepare_only and (not compose or not (interactive or action in ("up", "stop", "down", *commands))):
+    if not prepare_only and (not compose or action not in ("up", "stop", "down", *commands)):
         raise ValueError("Invalid invocation for Compose preparation")
     # Keep the lock file in place so all invocations lock the same inode.
     flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
@@ -340,13 +342,11 @@ def run(action, compose):
             update_ssh_agent(Path.cwd(), clear=True)
         else:
             prepare(local, compose[0] if compose else "docker")
-            if interactive or action == "up":
-                start(compose, interactive=interactive)
+            if action == "up":
+                start(compose, interactive=session_start)
                 update_ssh_agent(Path.cwd())
             elif not prepare_only:
                 subprocess.run([*compose, *commands[action]], check=True)
-    if interactive:
-        session(action, compose)
 
 
 if __name__ == "__main__":
@@ -355,6 +355,10 @@ if __name__ == "__main__":
             editor_shell(sys.argv[1:])
         else:
             action = sys.argv[1] if len(sys.argv) > 1 else "prepare"
+            compose = sys.argv[2:]
+            session_start = action == "up" and compose[:1] == ["--no-recreate"]
+            if session_start:
+                compose = compose[1:]
             if Path(".copier-answers.yml").is_file() or Path("workspace.yaml").is_file():
                 try:
                     from workspace_runtime import run as run_workspace
@@ -362,9 +366,9 @@ if __name__ == "__main__":
                     if error.name == "yaml":
                         raise ValueError("Host Python is missing PyYAML (package python3-yaml)") from None
                     raise
-                run_workspace(action, sys.argv[2:])
+                run_workspace(action, compose, session_start=session_start)
             else:
-                run(action, sys.argv[2:])
+                run(action, compose, session_start=session_start)
     except subprocess.CalledProcessError as error:
         raise SystemExit(error.returncode if error.returncode > 0 else 128 - error.returncode) from None
     except (OSError, ValueError) as error:

@@ -140,7 +140,7 @@ class DesktopPreparationTests(unittest.TestCase):
             subprocess.run(["make", "-j2", "config", "export", "down"], cwd=project,
                            env=env, check=True)
 
-    def test_legacy_sessions_run_up_prerequisites_before_no_recreate_start(self):
+    def test_legacy_start_uses_up_prerequisites_compose_options_and_environment(self):
         with tempfile.TemporaryDirectory() as temporary:
             parent = Path(temporary)
             project = parent / "checkout"
@@ -148,10 +148,14 @@ class DesktopPreparationTests(unittest.TestCase):
             shutil.copytree(runtime, project / ".devenv")
             shutil.copyfile(runtime.parent / "Makefile", project / "Makefile")
             (project / "compose.yaml").touch()
+            (project / "start-only.yaml").touch()
             generated = project / "generated.yaml"
             launches = project / "launches"
+            entries = project / "entries"
             (project / "project.mk").write_text(
                 "COMPOSE += -f generated.yaml\n"
+                "up: COMPOSE += -f start-only.yaml\n"
+                "up: export SSH_AUTH_SOCK := /tmp/start-only.sock\n"
                 "up: generated.yaml\n"
                 "generated.yaml: prepare\n"
                 "\ttest -s .local/compose.json && touch $@\n"
@@ -161,7 +165,8 @@ class DesktopPreparationTests(unittest.TestCase):
                 '#!/bin/sh\nset -eu\n'
                 'case " $* " in\n'
                 '  *" config --images "*) test -f generated.yaml; echo fixture-image ;;\n'
-                '  *" up "*) test -f generated.yaml; printf "%s\\n" "$*" >> launches ;;\n'
+                '  *" up "*) test -f generated.yaml; printf "%s|%s\\n" "$*" "$SSH_AUTH_SOCK" >> launches ;;\n'
+                '  *" exec "*) printf "%s|%s\\n" "$*" "$SSH_AUTH_SOCK" >> entries ;;\n'
                 'esac\n'
             )
             docker.chmod(0o700)
@@ -171,12 +176,29 @@ class DesktopPreparationTests(unittest.TestCase):
                 with self.subTest(entry=entry):
                     generated.unlink(missing_ok=True)
                     launches.unlink(missing_ok=True)
+                    entries.unlink(missing_ok=True)
                     result = subprocess.run(["make", "--no-print-directory", *entry], cwd=project,
                                             env=env, capture_output=True, text=True, timeout=10)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertTrue(generated.is_file())
-                    command, = launches.read_text().splitlines()
-                    self.assertEqual("--no-recreate" in command, entry not in (["up"], ["editor"]))
+                    startup, = launches.read_text().splitlines()
+                    self.assertIn("-f start-only.yaml", startup)
+                    self.assertTrue(startup.endswith("|/tmp/start-only.sock"), startup)
+                    interactive = entry not in (["up"], ["editor"])
+                    self.assertEqual("--no-recreate" in startup, interactive)
+                    if interactive:
+                        terminal, = entries.read_text().splitlines()
+                        self.assertNotIn("start-only.yaml", terminal)
+                        self.assertTrue(terminal.endswith("|"), terminal)
+                    else:
+                        self.assertFalse(entries.exists())
+
+            launches.unlink()
+            for entry in ("mux", "tmux", "shell"):
+                subprocess.run([sys.executable, ".devenv/prepare.py", entry, "docker", "compose", "-f", "compose.yaml"],
+                               cwd=project, env=env, check=True, timeout=10)
+            self.assertFalse(launches.exists())
+            self.assertEqual(len(entries.read_text().splitlines()), 3)
 
     def test_forwarding_paths_are_literal_and_allow_project_exports(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -186,20 +208,26 @@ class DesktopPreparationTests(unittest.TestCase):
             shutil.copyfile(runtime.parent / "Makefile", project / "Makefile")
             variables = "SSH_AUTH_SOCK", "DEVENV_SSH_AGENT_RUNTIME_DIR"
             paths = ["/tmp/agent-$literal", "/tmp/runtime-$literal"]
-            env = dict(os.environ, **dict(zip(variables, paths)))
+            unset = {name: value for name, value in os.environ.items() if name not in variables}
+            env = {**unset, **dict(zip(variables, paths))}
             makefile = project / "project.mk"
             probe = "inspect:\n\t@printenv " + " ".join(variables) + "\n"
             makefile.write_text(probe)
 
-            def inspect(*args):
+            def inspect(*args, environment=env):
                 return subprocess.check_output(["make", "--no-print-directory", "inspect", *args],
-                                               cwd=project, env=env, text=True).splitlines()
+                                               cwd=project, env=environment, text=True).splitlines()
 
             self.assertEqual(inspect(), paths)
             makefile.write_text("export SSH_AUTH_SOCK := /tmp/project-$$agent\n"
                                 "export DEVENV_SSH_AGENT_RUNTIME_DIR := /tmp/project-$$runtime\n" + probe)
             self.assertEqual(inspect(), ["/tmp/project-$agent", "/tmp/project-$runtime"])
+            self.assertEqual(inspect(environment=unset), ["/tmp/project-$agent", "/tmp/project-$runtime"])
             self.assertEqual(inspect(*(f"{name}={path}" for name, path in zip(variables, paths))), paths)
+            makefile.write_text("export SSH_AUTH_SOCK ?= /tmp/default-$$agent\n"
+                                "export DEVENV_SSH_AGENT_RUNTIME_DIR ?= /tmp/default-$$runtime\n" + probe)
+            self.assertEqual(inspect(environment=unset), ["/tmp/default-$agent", "/tmp/default-$runtime"])
+            self.assertEqual(inspect(), paths)
 
     def test_workspace_make_prepares_only_for_explicit_project_prerequisites(self):
         with tempfile.TemporaryDirectory() as temporary:
