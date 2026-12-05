@@ -17,7 +17,7 @@ from unittest.mock import Mock, patch
 
 RUNTIME = Path(__file__).resolve().parents[1] / "template/.devenv"
 sys.path.insert(0, str(RUNTIME))
-from ssh_agent import Relay
+from ssh_agent import AgentSocket, Relay
 sys.path.pop(0)
 
 
@@ -186,17 +186,40 @@ class SSHAgentTests(unittest.TestCase):
             finally:
                 agent.terminate()
 
+    def test_rebound_socket_requires_explicit_selection_and_retains_existing_stream(self):
+        path = self.root / "rebound.sock"
+        with upstream(path, b"A"):
+            self.refresh(path)
+            before = self.relay.read_target()
+            with self.connect() as (existing, reader):
+                self.assertEqual(reader.read(1), b"A")
+                path.unlink()
+                with upstream(path, b"B"):
+                    with self.connect() as (_, blocked):
+                        self.assertEqual(blocked.read(1), b"")
+                    self.refresh()
+                    self.assertEqual(self.relay.read_target(), before)
+                    with self.connect() as (_, blocked):
+                        self.assertEqual(blocked.read(1), b"")
+                    self.refresh(path)
+                    self.assertNotEqual(self.relay.read_target()[0].identity, before[0].identity)
+                    with self.connect() as (_, switched):
+                        self.assertEqual(switched.read(1), b"B")
+                    existing.sendall(b"original")
+                    existing.shutdown(socket.SHUT_WR)
+                    self.assertEqual(reader.read(), b"originalfinished")
+
     def test_startup_recovers_stale_listeners_and_serializes_launches(self):
-        with upstream(self.root / "new.sock", b"N") as new:
-            preserved = self.root / "preserved.sock"
-            self.relay.publish(preserved)
+        with (upstream(self.root / "new.sock", b"N") as new,
+              upstream(self.root / "preserved.sock", b"P") as preserved):
+            self.relay.publish(AgentSocket.observe(preserved))
             self.relay.listener.touch()
             try:
                 result = self.refresh(new, check=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Unsafe SSH agent relay socket", result.stderr)
                 self.assertTrue(self.relay.listener.is_file())
-                self.assertEqual(self.relay.read_target()[0], preserved)
+                self.assertEqual(self.relay.read_target()[0].path, preserved)
             finally:
                 self.relay.listener.unlink()
             with socket.socket(socket.AF_UNIX) as stale:
@@ -209,7 +232,7 @@ class SSHAgentTests(unittest.TestCase):
 
             with ThreadPoolExecutor(max_workers=8) as callers:
                 self.assertEqual(len(set(callers.map(start, range(8)))), 1)
-            self.assertEqual(self.relay.read_target()[0], new)
+            self.assertEqual(self.relay.read_target()[0].path, new)
             with self.connect() as (_, reader):
                 self.assertEqual(reader.read(1), b"N")
 
@@ -221,16 +244,22 @@ class SSHAgentTests(unittest.TestCase):
         time.sleep(1)
         self.assertTrue(self.relay.listener.is_socket())
         selected = self.relay.read_target()
-        with upstream(self.root / "after.sock", b"B") as new:
+        next_path = self.root / "after.sock"
+        with upstream(next_path, b"B") as new:
             self.refresh(new)
             original = self.relay.listener.stat().st_ino
             server = Mock()
             self.assertFalse(self.relay.retire(selected, set(), server, -1))
             server.close.assert_not_called()
             self.assertEqual(self.relay.listener.stat().st_ino, original)
-            self.assertEqual(self.relay.read_target()[0], new)
+            selection = self.relay.read_target()
+            self.assertEqual(selection[0].path, new)
         self.wait_for(lambda: not self.relay.listener.exists(), "Relay with an unreachable target did not retire", 23)
-        with upstream(self.root / "restart.sock", b"C") as later:
+        next_path.unlink()
+        with upstream(next_path, b"C") as later:
+            self.refresh()
+            self.assertFalse(self.relay.listener.exists())
+            self.assertEqual(self.relay.read_target(), selection)
             self.refresh(later)
             self.assertEqual(self.relay.sockets.stat().st_ino, directory)
             with self.connect() as (_, reader):
@@ -289,7 +318,7 @@ class SSHAgentTests(unittest.TestCase):
                     for action, target in (("mux", first), ("tmux", second), ("", first),
                                            ("shell", second), ("editor", first), ("up", second)):
                         make(project, action, target)
-                        self.assertEqual(relay.read_target()[0], target)
+                        self.assertEqual(relay.read_target()[0].path, target)
                     chosen = relay.read_target()
                     for action in ("prepare", "config", "build", "rebuild"):
                         make(project, action, first)
@@ -302,11 +331,11 @@ class SSHAgentTests(unittest.TestCase):
                     self.assertIsNotNone(untouched)
                     for action in ("stop", "down"):
                         make(project, action, first, status=19)
-                        self.assertEqual(relay.read_target()[0], second)
+                        self.assertEqual(relay.read_target()[0].path, second)
                         make(project, action)
                         make(project, action)
                         self.assertIsNone(relay.read_target())
                         self.assertEqual(isolated.read_target(), untouched)
                         make(project, "mux", first)
-                        self.assertEqual(relay.read_target()[0], first)
+                        self.assertEqual(relay.read_target()[0].path, first)
                         make(project, "up", second)

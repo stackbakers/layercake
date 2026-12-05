@@ -714,8 +714,9 @@ def lifecycle(fixture, host, agent_env, fingerprint):
     check(dev(anna, "cat", "/app-bind/marker") == "team-head", "Missing dynamic PWD bind mount")
     check(dev(anna, "printenv", "ACCEPTANCE_LITERAL") == literal, "Compose interpolated the value twice")
     make(ben, "up")
-    dev(ben, "sh", "-ec", 'test -z "${DISPLAY:-}" && '
-        'test "$SSH_AUTH_SOCK" = /run/devenv-ssh-agent/agent.sock && ! ssh-add -l')
+    dev(ben, "sh", "-ec", 'test -z "${DISPLAY:-}"; '
+        'test "$SSH_AUTH_SOCK" = /run/devenv-ssh-agent/agent.sock; '
+        'status=0; ssh-add -l || status=$?; test "$status" -eq 2')
     check(compose(anna, "exec", "-T", "aux", "cat", "/built-from", "/live/index.html") ==
           "aux-absolute\nanna-dynamic-service", "Additional service is missing its absolute build context or bind mount")
     check(compose(ben, "exec", "-T", "aux", "cat", "/built-from", "/live/index.html") ==

@@ -1,8 +1,10 @@
 """Keep a checkout's container socket stable while its host SSH agent changes."""
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import select
@@ -43,27 +45,45 @@ def open_private(path, flags):
     raise ValueError(f"Unsafe SSH agent state file: {path}")
 
 
+def socket_identity(info):
+    return info.st_dev, info.st_ino, info.st_uid, info.st_ctime_ns
+
+
+@dataclass(frozen=True)
+class AgentSocket:
+    path: Path
+    identity: tuple[int, int, int, int]
+
+    @classmethod
+    def observe(cls, candidate):
+        path = Path(candidate).resolve(strict=True)
+        return cls(path, socket_identity(path.lstat()))
+
+
 def connect_agent(target, listener):
-    info = target.stat()
-    if not stat.S_ISSOCK(info.st_mode):
-        raise ValueError(f"Not an SSH agent socket: {target}")
+    fd = os.open(target.path, os.O_PATH | os.O_NOFOLLOW)
     try:
-        same = os.path.samestat(info, listener.stat())
-    except FileNotFoundError:
-        same = False
-    if same:
-        raise ValueError("An SSH agent relay cannot forward to itself")
-    connection = socket.socket(socket.AF_UNIX)
-    try:
-        connection.settimeout(CONNECT_TIMEOUT)
-        connection.connect(str(target))
-        if not os.path.samestat(info, target.stat()):
-            raise ValueError(f"SSH agent socket changed while connecting: {target}")
-        connection.settimeout(None)
-        return connection
-    except BaseException:
-        connection.close()
-        raise
+        info = os.fstat(fd)
+        if not stat.S_ISSOCK(info.st_mode) or socket_identity(info) != target.identity:
+            raise ValueError(f"SSH agent socket changed: {target.path}")
+        try:
+            same = os.path.samestat(info, listener.stat())
+        except FileNotFoundError:
+            same = False
+        if same:
+            raise ValueError("An SSH agent relay cannot forward to itself")
+        connection = socket.socket(socket.AF_UNIX)
+        try:
+            connection.settimeout(CONNECT_TIMEOUT)
+            # Use the verified inode even if the pathname is replaced before connect().
+            connection.connect(f"/proc/self/fd/{fd}")
+            connection.settimeout(None)
+            return connection
+        except BaseException:
+            connection.close()
+            raise
+    finally:
+        os.close(fd)
 
 
 def forward(source, destination):
@@ -131,17 +151,25 @@ class Relay:
             return None
         with os.fdopen(fd, "rb") as file:
             info = os.fstat(file.fileno())
-            target = Path(os.fsdecode(file.read()))
-            if not target.is_absolute():
-                raise ValueError(f"Invalid SSH agent target in {self.target}")
-            return target, (info.st_ino, info.st_ctime_ns)
+            saved = file.read()
+        if saved.startswith(b"/"):
+            # A path-only selection cannot establish the accepted socket's identity.
+            return None
+        try:
+            path, identity = json.loads(saved)
+            if (not isinstance(path, str) or not Path(path).is_absolute() or not isinstance(identity, list)
+                    or len(identity) != 4 or any(type(value) is not int for value in identity)):
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError(f"Invalid SSH agent target in {self.target}") from None
+        return AgentSocket(Path(path), tuple(identity)), (info.st_ino, info.st_ctime_ns)
 
     def publish(self, target):
         fd, name = tempfile.mkstemp(dir=self.directory)
         temp = Path(name)
         try:
-            with os.fdopen(fd, "wb") as output:
-                output.write(os.fsencode(target))
+            with os.fdopen(fd, "w", encoding="ascii") as output:
+                json.dump((str(target.path), target.identity), output)
             temp.replace(self.target)
         finally:
             temp.unlink(missing_ok=True)
@@ -159,7 +187,7 @@ class Relay:
             selected = None
             if candidate:
                 try:
-                    candidate = Path(candidate).resolve(strict=True)
+                    candidate = AgentSocket.observe(candidate)
                 except (OSError, RuntimeError):
                     pass
                 else:
@@ -177,8 +205,12 @@ class Relay:
 
     def clear(self):
         with self.lock("update.lock"):
-            if self.read_target() is not None:
-                self.target.unlink()
+            try:
+                fd = open_private(self.target, os.O_RDONLY)
+            except FileNotFoundError:
+                return
+            os.close(fd)
+            self.target.unlink()
 
     def check_listener(self):
         # A daemon-visible directory can be longer than a Unix socket address.
