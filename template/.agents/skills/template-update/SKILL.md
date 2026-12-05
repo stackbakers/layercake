@@ -1,6 +1,6 @@
 ---
 name: template-update
-description: Update a generated project from its recorded Copier baseline to a verified template release with $template-update. Supports interrupted updates, requested audits of a recorded release, and separately requested legacy migrations. Use other workflows for image or package updates alone.
+description: Update a generated project from its recorded Copier baseline to a verified template release with $template-update. Supports interrupted updates, requested audits and corrections of a recorded release, and separately requested legacy migrations. Use other workflows for image or package updates alone.
 ---
 
 # Update a generated project
@@ -44,12 +44,12 @@ discard others' work. Resolve conflicts individually.
    or `master`. Verify explicit choices and clarify ambiguity. Record the
    original branch. Its metadata must match the main branch. Leave feature
    branch work on that branch.
-6. For a requested audit of the recorded release, follow [Audit a recorded
-   release](#audit-a-recorded-release) with the recorded tag. Otherwise, without
-   an explicit target, the checker selects the numerically latest
-   stable `vMAJOR.MINOR.PATCH`, including across major versions. Report
-   source, baseline and target with full commits before writing. If the
-   source commits match, report that the recorded release is current and stop.
+6. For a requested audit or correction of the recorded release, follow [Audit
+   and correct a recorded release](#audit-and-correct-a-recorded-release) with
+   the recorded tag. Otherwise, without an explicit target, the checker selects
+   the numerically latest stable `vMAJOR.MINOR.PATCH`, including across major
+   versions. Report source, baseline and target with full commits before writing.
+   If the source commits match, report that the recorded release is current and stop.
    For an interface change, compare `source_interface` with `target_interface`
    and read the applicable migration instructions.
 
@@ -137,7 +137,7 @@ When the target release first delivers `$project-review` or
    and local approvals.
 2. Read the entire diff against `base_commit`, including staged, untracked and
    deleted files. Complete the [managed content review](#review-managed-content)
-   or the review for a [recorded-release correction](#audit-a-recorded-release).
+   or the review for a [recorded-release correction](#audit-and-correct-a-recorded-release).
    Stage reviewed paths individually with `git add`. Select project checks
    from the README, AGENTS.md, `project.mk` and changed components. State them
    before running them.
@@ -185,31 +185,33 @@ decisions to resolve ownership. Keep temporary renders and answers private.
 
 Compare the old render, target render, starting project tree and candidate.
 Review every upstream-changed managed path, even if absent from the candidate
-diff. Include additions, removals, renames, file types and modes. Also review
-other managed changes made by the candidate. Use `base_commit` for the starting
-project, including when the update was interrupted.
+diff. Compare all managed paths with the verified target render to find inherited
+differences, including paths unchanged by both the release and the candidate.
+Include additions, removals, renames, file types and modes, and review other
+managed changes made by the candidate. Use `base_commit` for the starting project,
+including when the update was interrupted.
 
 Apply the target semantics where the starting project matches the old render in
 meaning. Equivalent translations and rewordings can be replaced by upstream
 wording. Compare the scope, conditions and effects of instructions, including
 approval wording. Preserve deliberate project policies and existing grants
-supported by project evidence. For example, a confirmed German response default
-can remain alongside updated upstream approval wording. A translation of an
-inherited rule carries the same policy as the old render. If evidence leaves a
-material difference unresolved, ask before changing it or integrating. Keep
-project-owned and imported files protected as specified by the workflow.
+supported by project evidence. Use verified history and project evidence to assess
+inherited differences and apply the target semantics where they establish that
+the project retained outdated template content. If evidence leaves a material
+difference unresolved, ask before changing it or integrating. Keep project-owned
+and imported files protected as specified by the workflow.
 
 Record the reviewed paths, evidence of target adoption and genuine retained
 differences with their reasons in the external state. Bind the review to the
 candidate diff or commit, and report retained differences and any blockers.
 
-## Audit a recorded release
+## Audit and correct a recorded release
 
-For an explicit audit, run the read-only `plan` with `--ref` set to the tag
-recorded on main, even if a newer release exists. Verify `already_current` and
-use the reviewed main commit as the project snapshot. Render the verified
-recorded release outside the worktree and compare all managed content with the
-snapshot. Recover the previous baseline and the project tree immediately before
+For an explicit audit or correction, run the read-only `plan` with `--ref` set
+to the tag recorded on main, even if a newer release exists. Verify
+`already_current` and use the reviewed main commit as the project snapshot.
+Render the verified recorded release outside the worktree and compare all managed
+content with the snapshot. Recover the previous baseline and project tree immediately before
 the update from the update record or Git history when available. Verify the
 historical tag and full source commit before rendering it. Include managed paths
 removed by the recorded release when the historical baseline is available. If

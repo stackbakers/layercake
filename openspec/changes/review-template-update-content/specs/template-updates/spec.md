@@ -2,7 +2,7 @@
 
 ### Requirement: Review adoption of upstream changes
 
-The template-update skill SHALL review upstream changes against the verified previous and target template contents and the starting project. The review SHALL include upstream-changed managed paths absent from the candidate diff and SHALL preserve independently evidenced project policy and approvals.
+The template-update skill SHALL review upstream changes against the verified previous and target template contents and the starting project. The review SHALL include upstream-changed managed paths absent from the candidate diff and managed paths that differ from the target render, even when unchanged by the release and the candidate. It SHALL preserve independently evidenced project policy and approvals.
 
 #### Scenario: An inherited approval rule was translated
 
@@ -14,7 +14,7 @@ The template-update skill SHALL review upstream changes against the verified pre
 - **WHEN** an overlapping substantive project change cannot be resolved from project evidence
 - **THEN** the skill asks the user before integrating the affected update.
 
-#### Scenario: The recorded release needs an audit
+#### Scenario: The recorded release needs an audit or correction
 
-- **WHEN** the user requests an audit of an update to an already recorded release
-- **THEN** the skill checks managed files against that release and only changes content under an authorized correction, leaving Copier provenance intact.
+- **WHEN** the user requests an audit or correction of an already recorded release
+- **THEN** the skill checks managed files against that release even if a newer one exists and only changes content under an authorized correction, leaving Copier provenance intact.
