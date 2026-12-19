@@ -1,0 +1,6 @@
+version: 1
+contributes:
+  mounts:
+    /opt/layercake/model-policy.md:
+      source: ./model-policy.md
+      read_only: true

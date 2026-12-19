@@ -38,6 +38,22 @@ Inside the shell, `jq -r '.[] | select(.in_stock) | .name' /opt/sample-data/cata
 
 Review and commit `workspace.yaml` and `workspace.lock` in the app. If you switched from the copied examples, you can remove their now-unused local directories. The lock pins the exact Git commits for both layers. Run `make update` again when you want to adopt the current branch revisions, then review and commit the lock changes and run `make up`. For each Git reference, choose a `branch`, a full `commit` or a stable release `major`. Normal builds use the locked revisions. See [profiles and layers](../template/docs/workspace.md#profiles-and-layers) for all supported contributions and conflict-resolution options.
 
+## Share a model policy
+
+The generated `AGENTS.md` supports provider-independent model selection. To use the optional [GPT model policy](../examples/layers/gpt-model-policy/model-policy.md), add its [layer manifest](../examples/layers/gpt-model-policy/layer.yaml) to the app's `workspace.yaml` in the same way as the Git layers above. For sibling checkouts, add this entry to the existing `layers` list (replacing `layers: []` if empty):
+
+```yaml
+layers:
+  - id: gpt-model-policy
+    source: ../layercake
+    manifest: examples/layers/gpt-model-policy/layer.yaml
+    branch: main
+```
+
+Run `make update` and `make config`, review and commit the manifest and lock, then run `make up`. In the workspace shell, `cat /opt/layercake/model-policy.md` displays the mounted read-only policy. It supplies guidance for choosing models and reasoning effort. Agents still need to verify which choices and tools are available.
+
+For a different provider or custom selection rules, copy and edit the policy as `.agents/model-policy.md` in your project root. This project policy takes precedence over the shared file and also works for agents running on the host. To share the custom policy across projects, copy the example layer into your own Git repository, edit `model-policy.md`, and reference that repository and manifest instead. Keep the mount target `/opt/layercake/model-policy.md`. Removing the layer entry and the project policy restores the default selection criteria after `make update` and `make up`.
+
 ## Install tools in the image
 
 Place project installations between `FROM base` and `USER dev` in the project Dockerfile. For example, add tools to the Debian variant with:
