@@ -12,6 +12,7 @@
 ## 3. Integration
 
 - [x] 3.1 Check changed documentation links and anchors, exercise generation and the combined layers in a temporary project through configuration, and run strict OpenSpec validation and whitespace checks. Record the checks performed and any runtime limitations.
+- [ ] 3.2 Replace only the purpose placeholders in the standard-workspace-vms, workspace-acceptance and workspace-sandbox specifications with short descriptions of their existing scope. Confirm the requirements and scenarios are unchanged and run `openspec validate --all --strict`.
 
 ## Verification
 
