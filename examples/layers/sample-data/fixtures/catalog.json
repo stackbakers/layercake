@@ -1,0 +1,5 @@
+[
+  {"name": "Notebook", "in_stock": true},
+  {"name": "Eraser", "in_stock": false},
+  {"name": "Pencil", "in_stock": true}
+]

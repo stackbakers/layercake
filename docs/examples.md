@@ -2,6 +2,42 @@
 
 Start with a [generated workspace](../README.md#usage-quickstart). Run Make targets in that checkout. The sample files linked below live in the template repository.
 
+## Combine layers from Git
+
+The [Layercake walkthrough](../README.md#try-two-layers-together) demonstrates a package layer and a read-only mount layer. Copying their files into an app is a good starting point for experimentation. To share the same layers across projects, reference their committed manifests from Git.
+
+- [JSON tools manifest](../examples/layers/json-tools/layer.yaml) and [Dockerfile](../examples/layers/json-tools/Dockerfile). The installation supports Debian and Alpine.
+- [Sample data manifest](../examples/layers/sample-data/layer.yaml) and [catalog](../examples/layers/sample-data/fixtures/catalog.json). The fixture uses synthetic data and the mount defaults to read-only.
+
+With the template and app in sibling checkouts (`layercake` and `my-app`), add the following entries to the app's `workspace.yaml` in place of `layers: []`. If you already tried the walkthrough, replace those two entries and keep any other layers and the project's `contributes` section.
+
+```yaml
+layers:
+  - id: json-tools
+    source: ../layercake
+    manifest: examples/layers/json-tools/layer.yaml
+    branch: main
+  - id: sample-data
+    source: ../layercake
+    manifest: examples/layers/sample-data/layer.yaml
+    branch: main
+```
+
+The `source` path is relative to the app manifest. The `manifest` paths are relative to the root of the source Git repository, and each manifest's contribution paths are relative to its own directory. The source branch must contain the committed example files. For other checkout layouts use the appropriate relative or absolute path. To distribute the layers to your team, use an accessible Git URL containing those manifests. A relative local path relies on the same checkout layout on each developer's machine.
+
+Validate and apply the updated configuration from the app checkout.
+
+```sh
+make update
+make config
+make up
+make shell
+```
+
+Inside the shell, `jq -r '.[] | select(.in_stock) | .name' /opt/sample-data/catalog.json` should print `Notebook` and `Pencil`, one per line. Type `exit` to return to the host.
+
+Review and commit `workspace.yaml` and `workspace.lock` in the app. If you switched from the copied examples, you can remove their now-unused local directories. The lock pins the exact Git commits for both layers. Run `make update` again when you want to adopt the current branch revisions, then review and commit the lock changes and run `make up`. For each Git reference, choose a `branch`, a full `commit` or a stable release `major`. Normal builds use the locked revisions. See [profiles and layers](../template/docs/workspace.md#profiles-and-layers) for all supported contributions and conflict-resolution options.
+
 ## Install tools in the image
 
 Place project installations between `FROM base` and `USER dev` in the project Dockerfile. For example, add tools to the Debian variant with:
