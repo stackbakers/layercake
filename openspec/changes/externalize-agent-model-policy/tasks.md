@@ -11,4 +11,4 @@
 
 ## 3. Keep model versions current
 
-- [ ] 3.1 Replace fixed GPT versions in the optional policy with `GPT ${latest} <family> <effort>`. Resolve the newest available compatible version per family at each assignment and recommendation, comparing version components numerically. Verify all 20 profiles retain their roles and effort mappings, including selection across multiple versions and handling unverifiable choices. Run strict OpenSpec validation and whitespace checks.
+- [x] 3.1 Replace fixed GPT versions in the optional policy with `GPT ${latest} <family> <effort>`. Resolve the newest available compatible version per family at each assignment and recommendation, comparing version components numerically. Verify all 20 profiles retain their roles and effort mappings, including selection across multiple versions and handling unverifiable choices. Run strict OpenSpec validation and whitespace checks.
