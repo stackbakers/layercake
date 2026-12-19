@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD. Define the purpose of the workspace-acceptance capability.
+Verify generated workspaces through live X11 and VM acceptance tests while preserving project ownership of agent tooling and checkout-specific template updates.
 
 ## Requirements
 

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD. Define the purpose of the workspace-sandbox capability.
+Support optional Bubblewrap sandboxing on compatible Linux Docker hosts through scoped AppArmor and seccomp policies, with checks during normal workspace startup, terminal entry and editor use.
 
 ## Requirements
 

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD. Define the purpose of the standard-workspace-vms capability.
+Enable VM provisioning from a standard development workspace with local Docker and KVM access, guest selection and access verification, and separate lifecycles for operator VMs and temporary test guests.
 
 ## Requirements
 
