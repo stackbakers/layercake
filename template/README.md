@@ -1,6 +1,6 @@
 # Development workspace
 
-This checkout contains the project and its Docker Compose development environment. The project is mounted at `/workspace` and the `dev` user's home persists in a named volume.
+This workspace was generated with Layercake by StackBakers. The checkout contains the project and its Docker Compose development environment. The project is mounted at `/workspace` and the `dev` user's home persists in a named volume.
 
 ## Quickstart
 

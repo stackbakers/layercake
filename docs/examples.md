@@ -100,7 +100,7 @@ Point a layer at a checkout or accessible URL of the template repository. Replac
 ```yaml
 layers:
   - id: tmux-defaults
-    source: /path/to/devenv-template
+    source: /path/to/layercake
     manifest: examples/layers/tmux/layer.yaml
     branch: main
 ```

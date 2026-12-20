@@ -1,6 +1,6 @@
 ---
 name: project-review
-description: Review a generated Base project's contributions with the installed review-agent, including local edits inside inherited files. Accepts the current working tree, a commit, or a base branch.
+description: Review contributions in a project generated with Layercake using the installed review-agent, including local edits inside inherited files. Accepts the current working tree, a commit, or a base branch.
 ---
 
 # Review project contributions

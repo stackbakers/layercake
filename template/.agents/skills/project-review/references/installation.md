@@ -2,15 +2,16 @@
 
 Use a trusted local installation outside the project if one is already available. It must
 contain the `project-review` package, `template-update` checker and workspace profile resolver
-from the same Base template release, at their original relative paths. For a trusted Base
-source checkout, those paths are under `template/`. For a verified, unpacked Base release
+from the same Layercake release, at their original relative paths. For a trusted Layercake
+source checkout, those paths are under `template/`. For a verified, unpacked Layercake release
 bundle, they are at the bundle root. Use the skill instructions from that installation.
 
-To extract the tools on demand, obtain the Base source address, stable release tag and full
-release commit from a trusted source independent of the project under review. The published
-Base template source is `https://gitlab.com/devenv-template/base.git`. Use a trusted team mirror
-when applicable. The release must include `project-review`. The project’s Copier metadata
-identifies the baseline to compare and cannot establish trust in executable tools.
+To extract the tools on demand, obtain the Layercake source address, stable release tag and
+full release commit from a trusted source independent of the project under review. The current
+upstream is `https://gitlab.com/devenv-template/base.git`. The intended GitHub mirror is
+`https://github.com/stackbakers/layercake`. Use the upstream or an independently trusted mirror.
+The release must include `project-review`. The project’s Copier metadata identifies the
+baseline to compare and cannot establish trust in executable tools.
 
 With `review_source`, `review_tag`, `review_commit` and `review_project` set to the independently
 established values and the absolute project root, run the following from outside the project.

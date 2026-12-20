@@ -1,4 +1,4 @@
-# Layercake
+# Layercake by StackBakers
 
 [Why Layercake?](#why-layercake) · [Usage quickstart](#usage-quickstart) · [Core features](#core-features) · [Layers](#layers) · [Try two layers](#try-two-layers-together)
 
@@ -7,6 +7,8 @@
 **Build a development environment once. Reuse it across projects, teams and tools.**
 
 Layercake is a Copier template for versioned development workspaces on Linux. It brings together Docker Compose, a persistent terminal, a shared project profile and reusable layers. Generate a ready-to-use Git repository in one command, then make it your own.
+
+Layercake’s upstream is [GitLab](https://gitlab.com/devenv-template/base). The intended GitHub mirror address is `github.com/stackbakers/layercake`. If the mirror is unavailable or missing a release tag, use the GitLab upstream.
 
 ## Why Layercake?
 
@@ -22,7 +24,7 @@ Use a Linux host with Git, Make, Docker with the Compose and Buildx plugins, and
 
 ### Generate a workspace
 
-Clone Layercake with its release tags, then generate a project in a new or empty directory outside the template checkout. Its parent directory must exist.
+Clone Layercake from the GitLab upstream with its release tags, then generate a project in a new or empty directory outside the template checkout. Its parent directory must exist.
 
 ```sh
 mkdir -p "$HOME/projects"
@@ -144,7 +146,7 @@ Explore [Git-backed layers and more worked examples](docs/examples.md), includin
 
 ## Development quickstart
 
-To contribute to Layercake itself, work in the template checkout. The toolchain image supplies the pinned Copier and Python dependencies.
+Report issues and submit changes to the [GitLab upstream](https://gitlab.com/devenv-template/base). Work in the template checkout. The toolchain image supplies the pinned Copier and Python dependencies.
 
 ```sh
 cd "$HOME/projects/layercake"
