@@ -8,7 +8,7 @@
 
 Layercake is a Copier template for versioned development workspaces on Linux. It brings together Docker Compose, a persistent terminal, a shared project profile and reusable layers. Generate a ready-to-use Git repository in one command, then make it your own.
 
-Layercake’s upstream is [GitLab](https://gitlab.com/devenv-template/base). The intended GitHub mirror address is `github.com/stackbakers/layercake`. If the mirror is unavailable or missing a release tag, use the GitLab upstream.
+Layercake’s upstream is [GitLab](https://gitlab.com/devenv-template/base). The public GitHub mirror is [stackbakers/layercake](https://github.com/stackbakers/layercake). If the mirror is unavailable or missing a release tag, use the GitLab upstream.
 
 ## Why Layercake?
 
@@ -141,7 +141,7 @@ Explore [Git-backed layers and more worked examples](docs/examples.md), includin
 - **Private profiles.** Keep personal settings in a separate repository and select the profile locally while preserving the agreed team stack. See [profile selection](template/docs/workspace.md#select-a-private-profile).
 - **VS Code Dev Containers.** Use **Reopen in Container** to work in the same workspace from the editor, including your configured shell.
 - **Host integrations.** Forward an SSH agent across sessions, use X11 or XWayland applications, pass runtime secrets through an ignored file and use Docker from inside the workspace. On supported hosts, KVM is available for [QEMU virtual machines](template/docs/workspace.md#host-integrations).
-- **Agent workflows.** Generated workspaces include agent skills for project reviews, template updates and VM provisioning. Supported Linux hosts can enable [Bubblewrap for the Codex sandbox](template/docs/workspace.md#bubblewrap-and-the-codex-sandbox).
+- **Agent workflows.** Generated workspaces include agent skills for project reviews, template updates and VM provisioning. The separate [Agent Skills by StackBakers](https://gitlab.com/jochen.keil/agent-skills) project provides additional optional skills, with a project-local `commit` installation example. Supported Linux hosts can enable [Bubblewrap for the Codex sandbox](template/docs/workspace.md#bubblewrap-and-the-codex-sandbox).
 - **Updates and releases.** Lock profile revisions, update inherited template files with Copier and produce release archives with commit provenance and SHA-256 checksums. See [updates and team releases](template/docs/workspace.md#updates-and-team-releases).
 
 ## Development quickstart
