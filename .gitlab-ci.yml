@@ -17,7 +17,7 @@ check:
   variables:
     GIT_DEPTH: "1"
   script:
-    - apk add --no-cache bash coreutils git make openssh-client python3 py3-virtualenv su-exec
+    - apk add --no-cache bash coreutils git make openssh-client python3 py3-packaging py3-virtualenv su-exec
     - git fetch --no-tags --depth=1 origin tag v0.1.2 tag v1.0.4 tag v8.5.0
     - adduser -D ci-tests
     - python3 -m virtualenv /opt/devenv-ci
